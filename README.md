@@ -1,0 +1,301 @@
+# MMO Project
+
+A Metin2-style MMO built to a deliberately narrow MVP:
+
+> login → character select → move around a map with server-side collision →
+> see another player move → hit a mob → mob drops item → **item survives restart**
+
+Everything else — skills, quests, guilds, trade, party, chat, shops — is content
+layered on this spine later.
+
+**Stack:** Go server (authoritative), Godot 4 client (3D, CC0 KayKit models),
+Postgres (the only thing authoritative at rest), Redis (cache only).
+
+---
+
+## Quick start
+
+```bash
+make up && make migrate && make seed && make run
+```
+
+In another terminal:
+
+```bash
+make client
+```
+
+Create an account, create a character, enter the world.
+
+For two players side by side:
+
+```bash
+make client2
+```
+
+## Controls
+
+| Key | Action |
+|---|---|
+| `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint |
+| `Q` / `E` | Rotate the camera left / right around your character |
+| Right-drag | Free look (yaw and pitch) |
+| Mouse wheel | Zoom in / out |
+| `Space` | Attack your target, or acquire the nearest mob if you have none |
+| `X` | Loot the nearest drop in range |
+| `Tab` | Cycle targets |
+| Left click | Select a target, or loot a drop directly |
+| `F1` | Toggle the debug overlay |
+| `F2` | Save a screenshot to the Godot user data directory |
+
+The camera orbits the character rather than sitting at a fixed offset behind it,
+and camera yaw is independent of facing — you can circle round to look at your
+character's face while still walking forward.
+
+## Make targets
+
+| Target | What it does |
+|---|---|
+| `make up` / `make down` | Postgres (`:5433`) and Redis (`:6380`) in Docker |
+| `make reset` | Wipe the volumes and re-migrate from scratch |
+| `make migrate` | Apply embedded SQL migrations |
+| `make seed` | Generate `server/data/maps/map01.grid` |
+| `make gen` | Regenerate both codecs from `schema/packets.yaml` |
+| `make run` | Build and run the server |
+| `make test` | Unit and integration tests |
+| `make e2e` | The acceptance test (see below) |
+| `make loadtest` | 150 bot clients random-walking one zone |
+| `make check-assets` | Verify every animation the client asks for exists in every model |
+| `make client` / `make client2` | Launch one or two Godot clients |
+
+## Architecture
+
+### One goroutine per zone
+
+A zone is an actor: a single goroutine, a `time.Ticker` at 20 Hz, and a mailbox.
+*All* entity mutation happens on that goroutine, so there are no mutexes on
+entity state and no data races by construction.
+
+Each connection gets one read goroutine and one write goroutine. The read
+goroutine decodes a frame and pushes a command into the zone's mailbox; the
+write goroutine drains an outbound queue. A client that falls too far behind is
+disconnected rather than allowed to block a broadcast.
+
+The zone never blocks — not on the database, not on a slow client, not on a
+reply channel.
+
+### Persistence: what "survives restart" means here
+
+Postgres holds everything authoritative: accounts, characters, item instances,
+inventory slots, and ground drops. Redis holds session tokens and presence, and
+losing all of it costs players nothing but a re-login.
+
+The rule that makes the headline criterion real: **an item is announced to
+clients only after its transaction has committed.**
+
+- **Mob death** → `INSERT item_instances` + `INSERT ground_items` in one
+  transaction. Only then is `GroundItemSpawn` broadcast.
+- **Pickup** → `DELETE FROM ground_items ... RETURNING item_instance_id`, then
+  `UPDATE item_instances SET owner_char_id, slot`. The `DELETE ... RETURNING` is
+  the race arbiter: when two players click the same drop, the second blocks on
+  the row lock and then sees zero rows. Exactly one wins, with no application
+  locking, correct even across multiple server processes.
+
+Because the zone must not block on Postgres, these run on a worker pool and the
+**result is posted back into the zone's own mailbox** to be applied on a later
+tick. That is the one place the clean actor model needs an exception, and
+posting into the mailbox — rather than waiting on a reply channel — is what
+keeps a slow database from stalling every player in the zone.
+
+Durable writes are only half of it. Two hydration paths read state back:
+
+- **Zone boot** loads `ground_items` for the map into the entity slab and AoI
+  grid, so a restored drop reaches clients through the ordinary spawn path.
+- **Character select** loads `item_instances` before `ENTER_WORLD` is sent.
+
+Character position and HP are checkpointed every 30 seconds and are *allowed* to
+be lossy. Item ownership never is.
+
+### Server authority on movement
+
+Two independent checks, because either one alone is a hole:
+
+1. The destination tile's attribute byte must not be `BLOCKED`. Collision alone
+   would still let a client teleport across open ground.
+2. Distance must fit inside a **movement budget** that refills at
+   `PlayerMoveSpeed` and banks at most 0.5 s of travel. A per-packet
+   elapsed-time check would wrongly reject the second and third moves in a
+   batch, since a tick drains several at once.
+
+Plus a monotonic sequence number, and a cap of `MaxMovesPerTick` (8) movement
+packets per tick so a client cannot spend the whole banked budget in one burst
+of tiny hops. A failure sends
+`MoveCorrect`, and the client hard-snaps — smoothing a correction would hide
+cheating and make walls feel spongy.
+
+### World representation
+
+`server/data/maps/map01.grid` is one attribute byte per tile
+(`BLOCKED`/`WATER`/`SAFEZONE`), 512×512, generated by `server/cmd/mapgen`.
+Landmarks in that file — the rock cluster, the river, the safezone — are named
+constants because the acceptance test walks into them.
+
+Entities live in a preallocated slab. `EntityID` packs a slab index with a
+generation counter, so an ID captured before a disconnect can never address the
+different entity that later occupies the slot. Index 0 is never handed out:
+`EntityID(0)` is the "no entity" sentinel.
+
+Area of interest is a uniform grid of 8×8-tile cells; broadcasts reach the 3×3
+neighbourhood. Moving between cells emits a spawn/despawn diff for the delta
+only, and the diff is kind-aware — players and mobs get `Spawn`, ground items
+get `GroundItemSpawn`.
+
+### Animation, driven by what you are actually holding
+
+Characters are KayKit CC0 models (see `client/assets/models/ATTRIBUTION.md`).
+Every model — player and skeleton alike — shares one rig and one set of clip
+names, so a single table in `EntityView.gd` covers all of them:
+
+| Weapon | Idle | Attack |
+|---|---|---|
+| unarmed | `Unarmed_Idle` | `Unarmed_Melee_Attack_Punch_A` |
+| sword (1H) | `Idle` | `1H_Melee_Attack_Slice_Diagonal` |
+| dagger | `Idle` | `1H_Melee_Attack_Stab` |
+| axe (2H) | `2H_Melee_Idle` | `2H_Melee_Attack_Chop` |
+| staff | `Idle` | `Spellcast_Shoot` |
+| crossbow | `1H_Ranged_Aiming` | `1H_Ranged_Shoot` |
+
+The weapon mesh is parented to the rig's `handslot.r` bone, which KayKit
+provides for exactly this.
+
+One gotcha the models bring with them: each character GLB ships **its own
+props**, already parented to the rig and visible by default — Knight.glb carries
+five shields and two swords, Mage.glb a staff, a wand and two spellbooks. Left
+alone, a mage renders its built-in staff *beside* whatever the server says it is
+holding. `EntityView` hides every mesh that is not a body part (body meshes are
+named `<Model>_Body`, `<Model>_Head`, ...; props are not), and
+`make check-assets` verifies that rule keeps a whole character in all eight
+models.
+
+Crucially, **the weapon type comes from the server**, in `Spawn` and in
+`EntityWeapon` when it changes. Observers see a two-handed chop because the
+wielder is really holding an axe, not because their client guessed. Mobs get
+their weapon type from `mobs.yaml` the same way.
+
+There is no equip UI at MVP: the server auto-equips the highest-damage weapon in
+your inventory, on login and again after every pickup. Loot a Battle Axe over an
+Iron Sword and your animation set changes for you and for everyone watching.
+`make check-assets` guards the clip-name table against typos, which would
+otherwise fail silently as a character that just stands there.
+
+### Protocol
+
+Length-prefixed binary over TCP: `uint16 payloadLen | uint16 opcode | payload`.
+
+`schema/packets.yaml` is the single source of truth. `make gen` compiles it into
+`server/internal/protocol/packets_gen.go` and `client/scripts/net/Packets.gd`,
+so the two codecs cannot drift. Protobuf was rejected deliberately: its value is
+polyglot schema evolution, which this does not need, and the GDScript protobuf
+plugin is a real dependency risk.
+
+Broadcasts encode once and share the frame across every observer's queue.
+
+### Content pipeline
+
+`server/data/protos/*.yaml` (items, mobs, drops, spawns) load into an immutable
+set published behind an `atomic.Pointer`. `kill -HUP <pid>` swaps in a new set
+with no locking; a parse error leaves the running set untouched. Cross-references
+are validated at load time, so a mob with a dangling drop table fails at boot
+rather than at the moment something dies.
+
+---
+
+## Verification
+
+### `make e2e`
+
+A headless Go client that reuses `internal/protocol` — so the test exercises the
+real codec — walks the whole spine. The harness owns the server as a child
+process so it can **SIGKILL** it:
+
+1. Account creation; duplicate username and wrong password both rejected.
+2. Character creation and select.
+3. A legal walk is accepted.
+4. Walking into the rock cluster → `MoveCorrect` *(collision)*.
+5. A 50-tile jump across walkable ground → `MoveCorrect` *(speed — a distinct
+   check from 4)*.
+6. A second client sees the first one spawn and move.
+7. Kill a mob, wait for `GroundItemSpawn` — **not** `Die`, since only the spawn
+   packet proves the transaction committed.
+8. Assert the `ground_items` row is really in Postgres before anyone loots it.
+9. **`kill -9`, restart** → the un-looted drop is still lying there.
+10. Loot it; assert ownership moved and the ground row is gone.
+11. **`kill -9`, restart** → the item is still in the inventory. ← *the headline*
+12. Two clients loot the same drop simultaneously: exactly one `ItemAdd`, exactly
+    one owned row.
+
+`kill -9` is used deliberately. A graceful stop would pass even against a broken
+write-behind design.
+
+### `make loadtest`
+
+150 bots random-walking one zone. Each bot is given its own home scattered
+around the spawn point, so the population spans many area-of-interest cells and
+bots continuously cross cell boundaries — otherwise the run measures the
+broadcast path but never the enter/leave diff, which is the part whose cost
+scales with player count.
+
+Watch the server's `zone stats` lines: tick time must stay inside the 50 ms
+budget and RSS must stay flat, which is what catches accidental allocation in
+the broadcast path.
+
+Measured at 150 concurrent clients in a single zone on an M3 Max, spread across
+roughly 100 cells: **0.16 ms average tick, 10.1 ms worst case against a 50 ms
+budget, 41 MB RSS**, with ~1.45 M packets delivered over 45 s.
+
+---
+
+## Layout
+
+```
+schema/packets.yaml          wire protocol, single source of truth
+tools/packetgen/             schema -> Go + GDScript codecs
+server/
+  cmd/gameserver/            entry point
+  cmd/mapgen/                generates the collision grid
+  cmd/loadtest/              bot client swarm
+  internal/protocol/         codec (packets_gen.go is generated)
+  internal/net/              listener, framing, per-conn goroutines
+  internal/world/            zone actor, entity slab, AoI grid, collision
+  internal/persist/          database workers, mailbox replies
+  internal/game/             session layer: packets -> zone commands
+  internal/db/               queries and the two item transactions
+  internal/gamedata/         YAML content + SIGHUP reload
+  migrations/                embedded SQL
+  data/                      map grid and content protos
+  test/                      the acceptance test
+client/
+  scripts/net/               NetClient autoload + generated codec
+  scripts/OrbitCamera.gd     Metin2-style orbit camera
+  scripts/EntityView.gd      model loading, weapon attachment, animation state
+  scripts/World.gd           prediction, targeting, input, HUD
+  assets/models/             CC0 KayKit models + ATTRIBUTION.md
+tools/
+  packetgen/                 schema -> Go + GDScript codecs
+  check_assets.py        clip-name audit across every model
+```
+
+## Environment
+
+Copy `.env.example` if you need to override anything. Defaults assume the Docker
+Compose services on `:5433` and `:6380`.
+
+For headless client testing: `MMO_AUTOLOGIN_USER`, `MMO_AUTOLOGIN_PASS`,
+`MMO_AUTOLOGIN_CHAR`, `MMO_AUTOLOGIN_REGISTER=1`.
+
+## Deliberately out of scope
+
+Skills, quests, guilds, trade, party, chat, NPC shops, equipment stats and an
+equip UI, Lua scripting, a GM web UI, multi-process sharding, and TLS. The zone
+actor, content pipeline, and packet codegen are shaped so these land as
+additions rather than rewrites.

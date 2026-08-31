@@ -1,0 +1,30 @@
+# Mob spawn regions. Mob instances are never persisted -- they are recreated
+# from this file on every boot, which is why a restart repopulates the world.
+# Placed clear of the safezone around the spawn point: combat is refused inside
+# a safezone, so a mob standing in one is unkillable.
+- map_id: 1
+  mob_vnum: 1099
+  count: 4
+  respawn_sec: 10
+  # Just outside the spawn safezone but inside area-of-interest range, so a
+  # fresh character can see and hit something without a hike. Stops short of
+  # x=142 where the rock cluster begins.
+  region: {min_x: 137, min_y: 122, max_x: 141, max_y: 134}
+
+- map_id: 1
+  mob_vnum: 1001
+  count: 12
+  respawn_sec: 15
+  region: {min_x: 150, min_y: 150, max_x: 190, max_y: 190}
+
+- map_id: 1
+  mob_vnum: 1002
+  count: 6
+  respawn_sec: 25
+  region: {min_x: 100, min_y: 170, max_x: 140, max_y: 200}
+
+- map_id: 1
+  mob_vnum: 1003
+  count: 5
+  respawn_sec: 20
+  region: {min_x: 160, min_y: 120, max_x: 190, max_y: 145}

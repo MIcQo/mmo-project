@@ -1,0 +1,621 @@
+package world
+
+import (
+	"context"
+	"log/slog"
+	"math"
+	"math/rand/v2"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"mmo/server/internal/db"
+	"mmo/server/internal/gamedata"
+	inet "mmo/server/internal/net"
+	"mmo/server/internal/persist"
+	"mmo/server/internal/protocol"
+)
+
+// Tuning constants for the MVP. Player combat stats are flat because equipment
+// and skills are out of scope; mob stats come from mobs.yaml.
+const (
+	PlayerMoveSpeed = 5.0 // world units per second
+
+	// MoveBudgetSeconds is how much travel a player may bank while idle.
+	// Movement is validated against this budget rather than against the elapsed
+	// time of a single packet: a tick drains several queued moves at once, and
+	// per-packet timing would reject the later ones as zero-elapsed teleports.
+	MoveBudgetSeconds = 0.5
+
+	// MaxMovesPerTick rate-limits movement packets so a client cannot spend the
+	// whole budget in one burst of tiny hops.
+	MaxMovesPerTick = 8
+
+	PlayerAttackRange    = 2.0
+	PlayerAttackCooldown = 800 * time.Millisecond
+	PlayerAttackMin      = 5
+	PlayerAttackMax      = 12
+	PlayerDefense        = 2
+	PlayerMaxHP          = 100
+
+	PickupRange = 3.0
+
+	// CheckpointInterval is how often a player's position is written back.
+	// This write is allowed to be lossy; item ownership writes are not.
+	CheckpointInterval = 30 * time.Second
+
+	inboundQueue = 4096
+	replyQueue   = 4096
+
+	maxSpawnPlacementTries = 32
+)
+
+// ---------------------------------------------------------------- commands
+
+// Cmd is a message from a connection's read goroutine into the zone actor.
+// Every mutation of entity state happens on the zone goroutine as a result of
+// one of these, which is what makes the whole zone lock-free.
+type Cmd interface{ isCmd() }
+
+type CmdEnter struct {
+	Conn *inet.Conn
+	Char db.Character
+	Inv  []db.InventoryItem
+}
+
+type CmdLeave struct{ ConnID uint64 }
+
+type CmdMove struct {
+	ConnID uint64
+	Seq    uint32
+	X, Y   float32
+	Yaw    float32
+	Moving bool
+	RecvAt time.Time
+}
+
+type CmdAttack struct {
+	ConnID   uint64
+	TargetID uint32
+}
+
+type CmdPickup struct {
+	ConnID   uint64
+	GroundID uint32
+}
+
+func (CmdEnter) isCmd()  {}
+func (CmdLeave) isCmd()  {}
+func (CmdMove) isCmd()   {}
+func (CmdAttack) isCmd() {}
+func (CmdPickup) isCmd() {}
+
+// ---------------------------------------------------------------- zone
+
+type spawnSlot struct {
+	spawn     gamedata.Spawn
+	mob       EntityID
+	respawnAt time.Time
+	pending   bool // dead and waiting to respawn
+}
+
+// Zone is one map, driven by a single goroutine. Nothing outside that goroutine
+// touches entity state; the outside world communicates through In and replies.
+type Zone struct {
+	MapID int
+
+	coll *CollisionMap
+	grid *Grid
+	slab *Slab
+	data *gamedata.Store
+	wr   *persist.Writer
+	pool *pgxpool.Pool
+	rng  *rand.Rand
+
+	// in carries client commands and may be dropped when full (the offending
+	// client is disconnected). replies carries committed database outcomes and
+	// is never dropped: losing one would leave a row in Postgres that no player
+	// can see until the next restart.
+	in      chan Cmd
+	replies chan persist.Result
+
+	byConn  map[uint64]EntityID
+	byChar  map[int64]EntityID
+	spawns  []spawnSlot
+	tickDur time.Duration
+
+	// Tick health. A tick that regularly exceeds its budget means the zone is
+	// falling behind and every player in it feels it, so it is reported rather
+	// than left to be inferred from lag complaints.
+	tickCount   int
+	tickSum     time.Duration
+	tickMax     time.Duration
+	lastStatsAt time.Time
+
+	// Scratch buffers reused every tick so broadcasting allocates nothing.
+	cellsA  []int
+	cellsB  []int
+	idsBuf  []EntityID
+	deadBuf []EntityID
+}
+
+func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Writer,
+	pool *pgxpool.Pool, tick time.Duration, capacity int) *Zone {
+
+	return &Zone{
+		MapID:   mapID,
+		coll:    coll,
+		grid:    NewGrid(coll.Width, coll.Height, coll.TileSize),
+		slab:    NewSlab(capacity),
+		data:    data,
+		wr:      wr,
+		pool:    pool,
+		rng:     rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(mapID))),
+		in:      make(chan Cmd, inboundQueue),
+		replies: make(chan persist.Result, replyQueue),
+		byConn:  make(map[uint64]EntityID),
+		byChar:  make(map[int64]EntityID),
+		tickDur: tick,
+		cellsA:  make([]int, 0, 9),
+		cellsB:  make([]int, 0, 9),
+		idsBuf:  make([]EntityID, 0, 64),
+		deadBuf: make([]EntityID, 0, 16),
+	}
+}
+
+// Submit queues a command. It reports false when the zone's mailbox is full,
+// which the caller must treat as grounds for disconnecting that client --
+// blocking here would stall every player in the zone.
+func (z *Zone) Submit(c Cmd) bool {
+	select {
+	case z.in <- c:
+		return true
+	default:
+		return false
+	}
+}
+
+// Boot loads persisted state and populates the world. It runs before the tick
+// loop starts and is the read half of durability: without the ground-item load,
+// drops committed before a restart would sit in Postgres invisible to everyone.
+func (z *Zone) Boot(ctx context.Context) error {
+	ground, err := db.LoadGroundItems(ctx, z.pool, z.MapID)
+	if err != nil {
+		return err
+	}
+	set := z.data.Current()
+	for _, g := range ground {
+		name := itemName(set, g.Vnum)
+		if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name, g.X, g.Y); e == nil {
+			slog.Warn("zone: slab full while restoring ground items", "map", z.MapID)
+			break
+		}
+	}
+	slog.Info("zone: restored ground items", "map", z.MapID, "count", len(ground))
+
+	for _, sp := range set.Spawns {
+		if sp.MapID != z.MapID {
+			continue
+		}
+		for i := 0; i < sp.Count; i++ {
+			slot := spawnSlot{spawn: sp}
+			idx := len(z.spawns)
+			z.spawns = append(z.spawns, slot)
+			z.respawnMob(idx)
+		}
+	}
+	slog.Info("zone: spawned mobs", "map", z.MapID, "count", len(z.spawns))
+	return nil
+}
+
+// Run is the actor loop. Commands are handled as they arrive rather than
+// batched, so input latency is not tied to the tick rate; the tick drives
+// simulation (mob AI, budget refill, checkpoints).
+func (z *Zone) Run(ctx context.Context) {
+	ticker := time.NewTicker(z.tickDur)
+	defer ticker.Stop()
+
+	slog.Info("zone running", "map", z.MapID, "tick", z.tickDur)
+	for {
+		select {
+		case <-ctx.Done():
+			z.shutdown()
+			return
+		case cmd := <-z.in:
+			z.handleCmd(cmd)
+		case res := <-z.replies:
+			z.handleReply(res)
+		case <-ticker.C:
+			started := time.Now()
+			z.tick()
+			z.recordTick(time.Since(started), started)
+		}
+	}
+}
+
+// StatsInterval is how often zone tick health is logged.
+const StatsInterval = 10 * time.Second
+
+func (z *Zone) recordTick(d time.Duration, now time.Time) {
+	z.tickCount++
+	z.tickSum += d
+	if d > z.tickMax {
+		z.tickMax = d
+	}
+	if z.lastStatsAt.IsZero() {
+		z.lastStatsAt = now
+		return
+	}
+	if now.Sub(z.lastStatsAt) < StatsInterval {
+		return
+	}
+
+	avg := z.tickSum / time.Duration(z.tickCount)
+	players := len(z.byConn)
+	over := ""
+	if z.tickMax > z.tickDur {
+		over = " (budget exceeded)"
+	}
+	slog.Info("zone stats"+over,
+		"map", z.MapID,
+		"players", players,
+		"entities", z.slab.Live(),
+		"tick_avg_ms", float64(avg.Microseconds())/1000,
+		"tick_max_ms", float64(z.tickMax.Microseconds())/1000,
+		"budget_ms", float64(z.tickDur.Microseconds())/1000,
+	)
+	z.tickCount, z.tickSum, z.tickMax, z.lastStatsAt = 0, 0, 0, now
+}
+
+func (z *Zone) handleCmd(cmd Cmd) {
+	switch c := cmd.(type) {
+	case CmdEnter:
+		z.onEnter(c)
+	case CmdLeave:
+		z.onLeave(c)
+	case CmdMove:
+		z.onMove(c)
+	case CmdAttack:
+		z.onAttack(c)
+	case CmdPickup:
+		z.onPickup(c)
+	}
+}
+
+// ---------------------------------------------------------------- entering
+
+func (z *Zone) onEnter(c CmdEnter) {
+	// A character already in the world (a reconnect that raced the old
+	// connection's cleanup) is evicted first, so one character is never two
+	// entities.
+	if prev, ok := z.byChar[c.Char.ID]; ok {
+		z.removeEntity(prev, true)
+	}
+
+	e := z.slab.Alloc()
+	if e == nil {
+		c.Conn.Send(&protocol.ServerError{Code: 1, Message: "world is full"})
+		c.Conn.Close()
+		return
+	}
+	e.Kind = KindPlayer
+	e.Name = c.Char.Name
+	// vnum is the entity's content identity, which on the client selects the
+	// model. Mobs use their proto vnum; players use a stable appearance index.
+	e.Vnum = int(PlayerAppearance(c.Char.Name))
+	e.X, e.Y = c.Char.X, c.Char.Y
+	e.HP, e.MaxHP = c.Char.HP, c.Char.MaxHP
+	e.level = c.Char.Level
+	e.conn = c.Conn
+	e.connID = c.Conn.ID
+	e.charID = c.Char.ID
+	e.accountID = c.Char.AccountID
+	e.moveBudget = PlayerMoveSpeed * MoveBudgetSeconds
+	e.pendingPickups = make(map[int64]bool)
+	e.lastSaveAt = time.Now()
+
+	set := z.data.Current()
+	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
+	for _, it := range c.Inv {
+		e.inventory = append(e.inventory, InventoryEntry{
+			InstanceID: it.InstanceID, Vnum: it.Vnum, Count: it.Count, Slot: it.Slot,
+		})
+	}
+	e.Weapon = bestWeapon(set, e.inventory)
+
+	// A character whose stored position has since become blocked (a map edit,
+	// or a logout inside a mob) would otherwise be stuck forever.
+	if !z.coll.Walkable(e.X, e.Y) {
+		e.X, e.Y = z.coll.SpawnX, z.coll.SpawnY
+	}
+
+	e.cellIdx = z.grid.CellAt(e.X, e.Y)
+	z.grid.Add(e.cellIdx, e.ID)
+	z.byConn[c.Conn.ID] = e.ID
+	z.byChar[c.Char.ID] = e.ID
+
+	c.Conn.Send(&protocol.EnterWorld{
+		MapID:    uint16(z.MapID),
+		SelfID:   uint32(e.ID),
+		X:        e.X,
+		Y:        e.Y,
+		MapW:     uint16(z.coll.Width),
+		MapH:     uint16(z.coll.Height),
+		TileSize: z.coll.TileSize,
+		Vnum:     uint32(e.Vnum),
+		Weapon:   uint8(e.Weapon),
+	})
+
+	// Inventory is sent before anything else so the bag is populated the moment
+	// the world appears. The rows were read during character select.
+	slots := make([]protocol.InvSlot, 0, len(c.Inv))
+	for _, it := range c.Inv {
+		slots = append(slots, protocol.InvSlot{
+			Slot:       uint16(it.Slot),
+			InstanceID: uint64(it.InstanceID),
+			Vnum:       uint32(it.Vnum),
+			Count:      uint32(it.Count),
+			Name:       itemName(set, it.Vnum),
+		})
+	}
+	c.Conn.Send(&protocol.Inventory{Slots: slots})
+
+	// Tell the newcomer about its surroundings, and its surroundings about it.
+	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
+	z.sendVisible(e, z.cellsA)
+	z.broadcastToCells(z.cellsA, spawnPacketFor(e), e.ID)
+
+	slog.Info("player entered", "map", z.MapID, "char", e.Name, "entity", uint32(e.ID))
+}
+
+func (z *Zone) onLeave(c CmdLeave) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	z.removeEntity(id, false)
+}
+
+// removeEntity despawns a player and checkpoints their position. The final
+// checkpoint is still lossy by design -- it is position, not item ownership.
+func (z *Zone) removeEntity(id EntityID, closeConn bool) {
+	e := z.slab.Get(id)
+	if e == nil {
+		return
+	}
+	if e.Kind == KindPlayer {
+		z.wr.SaveCharacter(e.charID, e.X, e.Y, e.HP)
+		delete(z.byConn, e.connID)
+		delete(z.byChar, e.charID)
+		if closeConn && e.conn != nil {
+			e.conn.Close()
+		}
+	}
+
+	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
+	z.broadcastToCells(z.cellsA, despawnPacketFor(e), id)
+	z.grid.Remove(e.cellIdx, id)
+	z.slab.Free(id)
+}
+
+// ---------------------------------------------------------------- movement
+
+func (z *Zone) onMove(c CmdMove) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	e := z.slab.Get(id)
+	if e == nil || e.Kind != KindPlayer {
+		return
+	}
+
+	// Out-of-order or replayed packets are ignored outright.
+	if c.Seq <= e.lastMoveSeq {
+		return
+	}
+	e.movesInTick++
+	if e.movesInTick > MaxMovesPerTick {
+		z.rejectMove(e, c.Seq)
+		return
+	}
+	e.lastMoveSeq = c.Seq
+
+	// Server authority is two independent checks. Collision alone would let a
+	// client teleport across walkable ground; speed alone would let it walk
+	// through walls.
+	if !z.coll.Walkable(c.X, c.Y) {
+		z.rejectMove(e, c.Seq)
+		return
+	}
+	dist := dist2D(e.X, e.Y, c.X, c.Y)
+	if dist > e.moveBudget {
+		z.rejectMove(e, c.Seq)
+		return
+	}
+
+	e.moveBudget -= dist
+	e.X, e.Y, e.Yaw = c.X, c.Y, c.Yaw
+	z.moveEntity(e, &protocol.EntityMove{
+		ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: c.Moving,
+	})
+}
+
+func (z *Zone) rejectMove(e *Entity, seq uint32) {
+	if e.conn != nil {
+		e.conn.Send(&protocol.MoveCorrect{Seq: seq, X: e.X, Y: e.Y})
+	}
+}
+
+// moveEntity rebuckets an entity, emits the enter/leave diff if it changed
+// cell, and broadcasts the movement packet to whoever can see it.
+func (z *Zone) moveEntity(e *Entity, move protocol.Packet) {
+	newCell := z.grid.CellAt(e.X, e.Y)
+	if newCell == e.cellIdx {
+		z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
+		z.broadcastToCells(z.cellsA, move, e.ID)
+		return
+	}
+
+	oldCell := e.cellIdx
+	z.grid.Remove(oldCell, e.ID)
+	z.grid.Add(newCell, e.ID)
+	e.cellIdx = newCell
+
+	oldN := z.grid.Neighbourhood(oldCell, z.cellsA)
+	newN := z.grid.Neighbourhood(newCell, z.cellsB)
+
+	// Observers that just lost sight of this entity, and those that just gained
+	// it. Cells present in both sets need no packet.
+	z.forEachPlayerInDiff(oldN, newN, func(other *Entity) {
+		other.conn.Send(despawnPacketFor(e))
+	})
+	z.forEachPlayerInDiff(newN, oldN, func(other *Entity) {
+		other.conn.Send(spawnPacketFor(e))
+	})
+
+	// If the mover is a player, its own view changes symmetrically.
+	if e.Kind == KindPlayer && e.conn != nil {
+		z.forEachEntityInDiff(oldN, newN, e.ID, func(other *Entity) {
+			e.conn.Send(despawnPacketFor(other))
+		})
+		z.forEachEntityInDiff(newN, oldN, e.ID, func(other *Entity) {
+			e.conn.Send(spawnPacketFor(other))
+		})
+	}
+
+	z.broadcastToCells(newN, move, e.ID)
+}
+
+// forEachPlayerInDiff visits players in cells that are in `from` but not in `to`.
+func (z *Zone) forEachPlayerInDiff(from, to []int, fn func(*Entity)) {
+	for _, cell := range from {
+		if Contains(to, cell) {
+			continue
+		}
+		z.grid.ForEach([]int{cell}, func(id EntityID) {
+			other := z.slab.Get(id)
+			if other != nil && other.Kind == KindPlayer && other.conn != nil {
+				fn(other)
+			}
+		})
+	}
+}
+
+// forEachEntityInDiff visits every entity (any kind) in cells that are in
+// `from` but not in `to`, skipping `self`.
+func (z *Zone) forEachEntityInDiff(from, to []int, self EntityID, fn func(*Entity)) {
+	for _, cell := range from {
+		if Contains(to, cell) {
+			continue
+		}
+		z.grid.ForEach([]int{cell}, func(id EntityID) {
+			if id == self {
+				return
+			}
+			if other := z.slab.Get(id); other != nil {
+				fn(other)
+			}
+		})
+	}
+}
+
+// ---------------------------------------------------------------- broadcast
+
+// broadcastToCells encodes the packet once and queues the same frame on every
+// observer, instead of re-encoding per recipient.
+func (z *Zone) broadcastToCells(cells []int, p protocol.Packet, exclude EntityID) {
+	frame, err := inet.EncodeShared(p)
+	if err != nil {
+		slog.Error("zone: encode broadcast", "op", protocol.OpcodeName[p.Op()], "err", err)
+		return
+	}
+	z.grid.ForEach(cells, func(id EntityID) {
+		if id == exclude {
+			return
+		}
+		e := z.slab.Get(id)
+		if e != nil && e.Kind == KindPlayer && e.conn != nil {
+			e.conn.SendRaw(frame)
+		}
+	})
+}
+
+// broadcastAround is the common case: everything that can see `origin`.
+func (z *Zone) broadcastAround(origin *Entity, p protocol.Packet, exclude EntityID) {
+	z.cellsA = z.grid.Neighbourhood(origin.cellIdx, z.cellsA)
+	z.broadcastToCells(z.cellsA, p, exclude)
+}
+
+// sendVisible tells one player about everything already in its neighbourhood.
+func (z *Zone) sendVisible(viewer *Entity, cells []int) {
+	if viewer.conn == nil {
+		return
+	}
+	z.grid.ForEach(cells, func(id EntityID) {
+		if id == viewer.ID {
+			return
+		}
+		if other := z.slab.Get(id); other != nil {
+			viewer.conn.Send(spawnPacketFor(other))
+		}
+	})
+}
+
+// spawnPacketFor is kind-aware: ground items get their own packet, so hydrated
+// drops reach clients through the ordinary area-of-interest path rather than a
+// special restart case.
+func spawnPacketFor(e *Entity) protocol.Packet {
+	if e.Kind == KindGround {
+		return &protocol.GroundItemSpawn{
+			GroundID: uint32(e.ID), Vnum: uint32(e.Vnum),
+			Count: uint32(e.count), Name: e.Name, X: e.X, Y: e.Y,
+		}
+	}
+	return &protocol.Spawn{
+		ID: uint32(e.ID), Kind: uint8(e.Kind), Vnum: uint32(e.Vnum), Name: e.Name,
+		X: e.X, Y: e.Y, Yaw: e.Yaw, HP: int32(e.HP), MaxHP: int32(e.MaxHP),
+		Weapon: uint8(e.Weapon),
+	}
+}
+
+func despawnPacketFor(e *Entity) protocol.Packet {
+	if e.Kind == KindGround {
+		return &protocol.GroundItemRemove{GroundID: uint32(e.ID)}
+	}
+	return &protocol.Despawn{ID: uint32(e.ID)}
+}
+
+// ---------------------------------------------------------------- helpers
+
+func dist2D(x1, y1, x2, y2 float32) float32 {
+	dx := float64(x2 - x1)
+	dy := float64(y2 - y1)
+	return float32(math.Sqrt(dx*dx + dy*dy))
+}
+
+// yawTo is the heading from one point to another, in radians, matching the
+// client's convention of yaw 0 pointing along +X.
+func yawTo(x1, y1, x2, y2 float32) float32 {
+	return float32(math.Atan2(float64(y2-y1), float64(x2-x1)))
+}
+
+func itemName(set *gamedata.Set, vnum int) string {
+	if it, ok := set.Items[vnum]; ok {
+		return it.Name
+	}
+	return "Unknown Item"
+}
+
+func (z *Zone) shutdown() {
+	z.slab.Each(func(e *Entity) {
+		if e.Kind == KindPlayer {
+			z.wr.SaveCharacter(e.charID, e.X, e.Y, e.HP)
+		}
+	})
+	slog.Info("zone stopped", "map", z.MapID)
+}
+
+// SpawnPoint is the map's default arrival position, used when creating a
+// character and when an existing position turns out to be unwalkable.
+func (z *Zone) SpawnPoint() (float32, float32) { return z.coll.SpawnX, z.coll.SpawnY }

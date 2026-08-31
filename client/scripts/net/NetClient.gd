@@ -1,0 +1,204 @@
+# Autoloaded singleton owning the connection to the game server.
+#
+# Frames are length-prefixed (see schema/packets.yaml); this script reassembles
+# them from the TCP stream and emits one signal per packet type. Packets.gd is
+# generated from the same schema as the server's codec, so the two cannot drift.
+extends Node
+
+signal connected
+signal connection_failed(reason: String)
+signal disconnected
+
+signal create_account_result(ok: bool, reason: String)
+signal login_result(ok: bool, reason: String, token: String)
+signal char_list(chars: Array)
+signal create_character_result(ok: bool, reason: String)
+
+signal entered_world(pkt)
+signal entity_spawned(pkt)
+signal entity_despawned(id: int)
+signal entity_moved(pkt)
+signal move_corrected(pkt)
+signal entity_weapon_changed(id: int, weapon: int)
+signal entity_damaged(pkt)
+signal entity_died(id: int)
+
+signal ground_item_spawned(pkt)
+signal ground_item_removed(ground_id: int)
+signal inventory_received(slots: Array)
+signal item_added(pkt)
+
+signal server_error(code: int, message: String)
+signal latency_updated(rtt_ms: int)
+
+const DEFAULT_HOST := "127.0.0.1"
+const DEFAULT_PORT := 7777
+
+const HEADER_SIZE := 4
+const MAX_FRAME_SIZE := 8192
+
+# The server drops connections idle for 60s. A standing player sends nothing, so
+# a heartbeat well inside that window is what keeps them online -- and it gives
+# us round-trip time for free.
+const PING_INTERVAL := 10.0
+
+var _peer := StreamPeerTCP.new()
+var _rx := PackedByteArray()
+var _status := StreamPeerTCP.STATUS_NONE
+var _ping_accum := 0.0
+
+var rtt_ms := 0
+var self_entity_id := 0
+
+
+func connect_to_server(host: String = DEFAULT_HOST, port: int = DEFAULT_PORT) -> void:
+	_rx.clear()
+	_peer = StreamPeerTCP.new()
+	var err := _peer.connect_to_host(host, port)
+	if err != OK:
+		connection_failed.emit("could not reach %s:%d" % [host, port])
+		return
+	_peer.set_no_delay(true)
+	_status = StreamPeerTCP.STATUS_CONNECTING
+
+
+func disconnect_from_server() -> void:
+	if _peer.get_status() != StreamPeerTCP.STATUS_NONE:
+		_peer.disconnect_from_host()
+	_status = StreamPeerTCP.STATUS_NONE
+	self_entity_id = 0
+
+
+func is_online() -> bool:
+	return _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+
+
+func send(pkt) -> void:
+	if not is_online():
+		return
+	var body := StreamPeerBuffer.new()
+	body.big_endian = false
+	pkt.encode(body)
+	var payload := body.data_array
+
+	if payload.size() > MAX_FRAME_SIZE:
+		push_error("NetClient: refusing to send an oversize packet (%d bytes)" % payload.size())
+		return
+
+	var frame := StreamPeerBuffer.new()
+	frame.big_endian = false
+	frame.put_u16(payload.size())
+	frame.put_u16(pkt.opcode())
+	if payload.size() > 0:
+		frame.put_data(payload)
+	_peer.put_data(frame.data_array)
+
+
+func _process(delta: float) -> void:
+	_peer.poll()
+	var status := _peer.get_status()
+
+	if status != _status:
+		_status = status
+		match status:
+			StreamPeerTCP.STATUS_CONNECTED:
+				_ping_accum = 0.0
+				connected.emit()
+			StreamPeerTCP.STATUS_ERROR:
+				connection_failed.emit("connection error")
+			StreamPeerTCP.STATUS_NONE:
+				disconnected.emit()
+
+	if status != StreamPeerTCP.STATUS_CONNECTED:
+		return
+
+	_read_available()
+	_drain_frames()
+
+	_ping_accum += delta
+	if _ping_accum >= PING_INTERVAL:
+		_ping_accum = 0.0
+		var ping := Packets.Ping.new()
+		ping.client_time = Time.get_ticks_msec()
+		send(ping)
+
+
+func _read_available() -> void:
+	var available := _peer.get_available_bytes()
+	if available <= 0:
+		return
+	var res := _peer.get_data(available)
+	if res[0] != OK:
+		return
+	_rx.append_array(res[1])
+
+
+# _drain_frames pulls every complete frame out of the receive buffer. A partial
+# frame is left in place for the next poll.
+func _drain_frames() -> void:
+	while _rx.size() >= HEADER_SIZE:
+		var length := _rx.decode_u16(0)
+		var op := _rx.decode_u16(2)
+
+		if length > MAX_FRAME_SIZE:
+			push_error("NetClient: server sent an oversize frame (%d); disconnecting" % length)
+			disconnect_from_server()
+			return
+		if _rx.size() < HEADER_SIZE + length:
+			return
+
+		var payload := _rx.slice(HEADER_SIZE, HEADER_SIZE + length)
+		_rx = _rx.slice(HEADER_SIZE + length)
+		_dispatch(op, payload)
+
+
+func _dispatch(op: int, payload: PackedByteArray) -> void:
+	var pkt = Packets.new_by_opcode(op)
+	if pkt == null:
+		push_warning("NetClient: unknown opcode 0x%04X" % op)
+		return
+
+	var r := StreamPeerBuffer.new()
+	r.big_endian = false
+	r.data_array = payload
+	pkt.decode(r)
+
+	match op:
+		Packets.OP_CREATE_ACCOUNT_RESULT:
+			create_account_result.emit(pkt.ok, pkt.reason)
+		Packets.OP_LOGIN_RESULT:
+			login_result.emit(pkt.ok, pkt.reason, pkt.token)
+		Packets.OP_CHAR_LIST:
+			char_list.emit(pkt.chars)
+		Packets.OP_CREATE_CHARACTER_RESULT:
+			create_character_result.emit(pkt.ok, pkt.reason)
+		Packets.OP_ENTER_WORLD:
+			self_entity_id = pkt.self_id
+			entered_world.emit(pkt)
+		Packets.OP_SPAWN:
+			entity_spawned.emit(pkt)
+		Packets.OP_DESPAWN:
+			entity_despawned.emit(pkt.id)
+		Packets.OP_ENTITY_MOVE:
+			entity_moved.emit(pkt)
+		Packets.OP_MOVE_CORRECT:
+			move_corrected.emit(pkt)
+		Packets.OP_ENTITY_WEAPON:
+			entity_weapon_changed.emit(pkt.id, pkt.weapon)
+		Packets.OP_DAMAGE:
+			entity_damaged.emit(pkt)
+		Packets.OP_DIE:
+			entity_died.emit(pkt.id)
+		Packets.OP_GROUND_ITEM_SPAWN:
+			ground_item_spawned.emit(pkt)
+		Packets.OP_GROUND_ITEM_REMOVE:
+			ground_item_removed.emit(pkt.ground_id)
+		Packets.OP_INVENTORY:
+			inventory_received.emit(pkt.slots)
+		Packets.OP_ITEM_ADD:
+			item_added.emit(pkt)
+		Packets.OP_PONG:
+			rtt_ms = Time.get_ticks_msec() - pkt.client_time
+			latency_updated.emit(rtt_ms)
+		Packets.OP_SERVER_ERROR:
+			server_error.emit(pkt.code, pkt.message)

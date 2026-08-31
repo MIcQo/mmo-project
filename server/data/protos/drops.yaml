@@ -1,0 +1,23 @@
+# Drop tables. `chance` is a percentage rolled independently per entry, so a
+# single kill can yield several items.
+
+- id: skeleton_minion
+  entries:
+    - {vnum: 101, chance: 60, min: 1, max: 2}
+    - {vnum: 103, chance: 25, min: 1, max: 1}
+    - {vnum: 102, chance: 12, min: 1, max: 1}
+
+- id: skeleton_warrior
+  entries:
+    - {vnum: 201, chance: 70, min: 1, max: 3}
+    - {vnum: 103, chance: 30, min: 1, max: 2}
+    - {vnum: 104, chance: 15, min: 1, max: 1}
+    - {vnum: 105, chance: 8, min: 1, max: 1}
+    - {vnum: 106, chance: 8, min: 1, max: 1}
+    - {vnum: 107, chance: 8, min: 1, max: 1}
+
+# Used by the e2e test: guarantees a drop so the acceptance run can never
+# flake on an unlucky roll.
+- id: always_drops
+  entries:
+    - {vnum: 101, chance: 100, min: 1, max: 1}

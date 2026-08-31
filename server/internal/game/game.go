@@ -1,0 +1,314 @@
+// Package game is the session layer: it turns decoded packets into database
+// work and zone commands.
+//
+// Every callback for a connection runs on that connection's own read goroutine,
+// so a blocking database call (or bcrypt) stalls only the client that asked for
+// it. Once a player is in the world, packets stop being handled here and are
+// forwarded to the zone actor instead.
+package game
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"mmo/server/internal/auth"
+	"mmo/server/internal/cache"
+	"mmo/server/internal/db"
+	"mmo/server/internal/gamedata"
+	inet "mmo/server/internal/net"
+	"mmo/server/internal/protocol"
+	"mmo/server/internal/world"
+)
+
+// maxLoginFailures closes a connection after repeated bad credentials, so an
+// attacker pays a new TCP handshake for every few guesses.
+const maxLoginFailures = 5
+
+type phase uint8
+
+const (
+	phaseAnonymous phase = iota
+	phaseAuthenticated
+	phaseInWorld
+)
+
+// session is per-connection state. It is only ever touched by that
+// connection's read goroutine, so it needs no synchronisation.
+type session struct {
+	phase     phase
+	accountID int64
+	token     string
+	charID    int64
+	mapID     int
+	failures  int
+}
+
+type Server struct {
+	ctx   context.Context
+	pool  *pgxpool.Pool
+	cache *cache.Cache
+	data  *gamedata.Store
+	zones map[int]*world.Zone
+
+	// DefaultMapID is where new characters are created.
+	DefaultMapID int
+}
+
+func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
+	data *gamedata.Store, zones map[int]*world.Zone, defaultMap int) *Server {
+
+	return &Server{ctx: ctx, pool: pool, cache: c, data: data, zones: zones, DefaultMapID: defaultMap}
+}
+
+func (s *Server) OnConnect(c *inet.Conn) { c.Session = &session{} }
+
+func (s *Server) OnDisconnect(c *inet.Conn) {
+	sess, ok := c.Session.(*session)
+	if !ok {
+		return
+	}
+	if sess.phase == phaseInWorld {
+		if z, ok := s.zones[sess.mapID]; ok {
+			z.Submit(world.CmdLeave{ConnID: c.ID})
+		}
+		_ = s.cache.MarkOffline(s.ctx, sess.charID)
+	}
+	if sess.token != "" {
+		_ = s.cache.DropSession(s.ctx, sess.token)
+	}
+	slog.Debug("client disconnected", "conn", c.ID, "char", sess.charID)
+}
+
+func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
+	sess, ok := c.Session.(*session)
+	if !ok {
+		c.Close()
+		return
+	}
+
+	switch pkt := p.(type) {
+	case *protocol.Ping:
+		c.Send(&protocol.Pong{ClientTime: pkt.ClientTime, ServerTime: uint64(time.Now().UnixMilli())})
+
+	case *protocol.CreateAccount:
+		s.handleCreateAccount(c, sess, pkt)
+	case *protocol.Login:
+		s.handleLogin(c, sess, pkt)
+	case *protocol.CharListReq:
+		s.handleCharList(c, sess)
+	case *protocol.CreateCharacter:
+		s.handleCreateCharacter(c, sess, pkt)
+	case *protocol.CharSelect:
+		s.handleCharSelect(c, sess, pkt)
+
+	// In-world packets are forwarded to the zone actor, which owns all entity
+	// state. Nothing here mutates the world.
+	case *protocol.Move:
+		s.forward(c, sess, world.CmdMove{
+			ConnID: c.ID, Seq: pkt.Seq, X: pkt.X, Y: pkt.Y,
+			Yaw: pkt.Yaw, Moving: pkt.Moving, RecvAt: recvAt,
+		})
+	case *protocol.Attack:
+		s.forward(c, sess, world.CmdAttack{ConnID: c.ID, TargetID: pkt.TargetID})
+	case *protocol.Pickup:
+		s.forward(c, sess, world.CmdPickup{ConnID: c.ID, GroundID: pkt.GroundID})
+
+	default:
+		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
+	}
+}
+
+// forward hands an in-world command to the zone. A full mailbox costs the
+// client its connection rather than stalling the zone for everyone else.
+func (s *Server) forward(c *inet.Conn, sess *session, cmd world.Cmd) {
+	if sess.phase != phaseInWorld {
+		return
+	}
+	z, ok := s.zones[sess.mapID]
+	if !ok {
+		return
+	}
+	if !z.Submit(cmd) {
+		slog.Warn("zone mailbox full, dropping client", "conn", c.ID, "map", sess.mapID)
+		c.Close()
+	}
+}
+
+// ---------------------------------------------------------------- account
+
+func (s *Server) handleCreateAccount(c *inet.Conn, sess *session, pkt *protocol.CreateAccount) {
+	if sess.phase != phaseAnonymous {
+		c.Send(&protocol.CreateAccountResult{Reason: "already signed in"})
+		return
+	}
+	if err := auth.ValidateUsername(pkt.Username); err != nil {
+		c.Send(&protocol.CreateAccountResult{Reason: err.Error()})
+		return
+	}
+	if err := auth.ValidatePassword(pkt.Password); err != nil {
+		c.Send(&protocol.CreateAccountResult{Reason: err.Error()})
+		return
+	}
+
+	hash, err := auth.HashPassword(pkt.Password)
+	if err != nil {
+		slog.Error("hash password", "err", err)
+		c.Send(&protocol.CreateAccountResult{Reason: "server error"})
+		return
+	}
+	if _, err := db.CreateAccount(s.ctx, s.pool, pkt.Username, hash); err != nil {
+		if errors.Is(err, db.ErrDuplicateUsername) {
+			c.Send(&protocol.CreateAccountResult{Reason: "that username is taken"})
+			return
+		}
+		slog.Error("create account", "err", err)
+		c.Send(&protocol.CreateAccountResult{Reason: "server error"})
+		return
+	}
+	c.Send(&protocol.CreateAccountResult{OK: true})
+	slog.Info("account created", "username", pkt.Username)
+}
+
+func (s *Server) handleLogin(c *inet.Conn, sess *session, pkt *protocol.Login) {
+	if sess.phase != phaseAnonymous {
+		c.Send(&protocol.LoginResult{Reason: "already signed in"})
+		return
+	}
+
+	acct, err := db.FindAccountByUsername(s.ctx, s.pool, pkt.Username)
+	if err == nil {
+		err = auth.VerifyPassword(acct.PasswordHash, pkt.Password)
+	}
+	if err != nil {
+		sess.failures++
+		// The same message for an unknown user and a wrong password, so the
+		// response cannot be used to enumerate accounts.
+		c.Send(&protocol.LoginResult{Reason: "invalid username or password"})
+		if sess.failures >= maxLoginFailures {
+			slog.Warn("too many failed logins, closing connection", "conn", c.ID, "remote", c.Remote)
+			c.Close()
+		}
+		return
+	}
+
+	token, err := auth.NewSessionToken()
+	if err != nil {
+		slog.Error("session token", "err", err)
+		c.Send(&protocol.LoginResult{Reason: "server error"})
+		return
+	}
+	if err := s.cache.PutSession(s.ctx, token, acct.ID); err != nil {
+		slog.Error("store session", "err", err)
+		c.Send(&protocol.LoginResult{Reason: "server error"})
+		return
+	}
+
+	sess.phase = phaseAuthenticated
+	sess.accountID = acct.ID
+	sess.token = token
+	c.Send(&protocol.LoginResult{OK: true, Token: token})
+	s.sendCharList(c, sess)
+	slog.Info("login", "username", acct.Username, "account", acct.ID)
+}
+
+// ---------------------------------------------------------------- characters
+
+func (s *Server) handleCharList(c *inet.Conn, sess *session) {
+	if sess.phase == phaseAnonymous {
+		c.Send(&protocol.ServerError{Code: 10, Message: "not signed in"})
+		return
+	}
+	s.sendCharList(c, sess)
+}
+
+func (s *Server) sendCharList(c *inet.Conn, sess *session) {
+	chars, err := db.ListCharacters(s.ctx, s.pool, sess.accountID)
+	if err != nil {
+		slog.Error("list characters", "err", err)
+		c.Send(&protocol.ServerError{Code: 11, Message: "server error"})
+		return
+	}
+	out := make([]protocol.CharSummary, 0, len(chars))
+	for _, ch := range chars {
+		out = append(out, protocol.CharSummary{
+			ID: uint64(ch.ID), Name: ch.Name, Level: uint16(ch.Level), MapID: uint16(ch.MapID),
+			X: ch.X, Y: ch.Y, HP: int32(ch.HP), MaxHP: int32(ch.MaxHP),
+		})
+	}
+	c.Send(&protocol.CharList{Chars: out})
+}
+
+func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protocol.CreateCharacter) {
+	if sess.phase != phaseAuthenticated {
+		c.Send(&protocol.CreateCharacterResult{Reason: "not signed in"})
+		return
+	}
+	if err := auth.ValidateCharacterName(pkt.Name); err != nil {
+		c.Send(&protocol.CreateCharacterResult{Reason: err.Error()})
+		return
+	}
+
+	z, ok := s.zones[s.DefaultMapID]
+	if !ok {
+		c.Send(&protocol.CreateCharacterResult{Reason: "server error"})
+		return
+	}
+	spawnX, spawnY := z.SpawnPoint()
+
+	_, err := db.CreateCharacter(s.ctx, s.pool, sess.accountID, pkt.Name,
+		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP)
+	if err != nil {
+		if errors.Is(err, db.ErrDuplicateCharName) {
+			c.Send(&protocol.CreateCharacterResult{Reason: "that name is taken"})
+			return
+		}
+		c.Send(&protocol.CreateCharacterResult{Reason: err.Error()})
+		return
+	}
+	c.Send(&protocol.CreateCharacterResult{OK: true})
+	s.sendCharList(c, sess)
+	slog.Info("character created", "name", pkt.Name, "account", sess.accountID)
+}
+
+func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.CharSelect) {
+	if sess.phase != phaseAuthenticated {
+		c.Send(&protocol.ServerError{Code: 12, Message: "not signed in"})
+		return
+	}
+
+	// The account id is part of the lookup, so a forged char_id cannot select
+	// another account's character.
+	ch, err := db.LoadCharacter(s.ctx, s.pool, sess.accountID, int64(pkt.CharID))
+	if err != nil {
+		c.Send(&protocol.ServerError{Code: 13, Message: "no such character"})
+		return
+	}
+	z, ok := s.zones[ch.MapID]
+	if !ok {
+		c.Send(&protocol.ServerError{Code: 14, Message: "that map is not running"})
+		return
+	}
+
+	// The other half of hydration: inventory rows are read before the world is
+	// entered, so items committed before a restart are in the bag on arrival.
+	inv, err := db.LoadInventory(s.ctx, s.pool, ch.ID)
+	if err != nil {
+		slog.Error("load inventory", "char", ch.ID, "err", err)
+		c.Send(&protocol.ServerError{Code: 15, Message: "server error"})
+		return
+	}
+
+	sess.phase = phaseInWorld
+	sess.charID = ch.ID
+	sess.mapID = ch.MapID
+	_ = s.cache.MarkOnline(s.ctx, ch.ID)
+
+	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv}) {
+		sess.phase = phaseAuthenticated
+		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
+	}
+}

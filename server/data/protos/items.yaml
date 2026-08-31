@@ -1,0 +1,62 @@
+# Item definitions. Rows in item_instances reference these by vnum; the
+# definition itself is content and lives in git, not in the database.
+#
+# `weapon_type` drives which attack animation the client plays, for the wielder
+# and for everyone watching. Values must match the WeaponType constants in
+# server/internal/world/weapon.go.
+
+- vnum: 101
+  name: Bone Fragment
+  type: material
+  stackable: true
+
+- vnum: 102
+  name: Rusty Dagger
+  type: weapon
+  weapon_type: dagger
+  stackable: false
+  attack_min: 3
+  attack_max: 6
+
+- vnum: 103
+  name: Small Health Potion
+  type: potion
+  stackable: true
+  heal: 50
+
+- vnum: 104
+  name: Iron Sword
+  type: weapon
+  weapon_type: sword_1h
+  stackable: false
+  attack_min: 5
+  attack_max: 10
+
+- vnum: 105
+  name: Battle Axe
+  type: weapon
+  weapon_type: axe_2h
+  stackable: false
+  attack_min: 8
+  attack_max: 15
+
+- vnum: 106
+  name: Oak Staff
+  type: weapon
+  weapon_type: staff
+  stackable: false
+  attack_min: 4
+  attack_max: 12
+
+- vnum: 107
+  name: Hunting Crossbow
+  type: weapon
+  weapon_type: crossbow
+  stackable: false
+  attack_min: 6
+  attack_max: 11
+
+- vnum: 201
+  name: Cracked Skull
+  type: material
+  stackable: true

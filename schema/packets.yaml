@@ -1,0 +1,181 @@
+# Single source of truth for the wire protocol.
+#
+# Frame layout on the socket:
+#   uint16 payloadLen (LE) | uint16 opcode (LE) | payload[payloadLen]
+#
+# `make gen` compiles this file into two codecs that cannot drift apart:
+#   server/internal/protocol/packets_gen.go   (Go)
+#   client/scripts/net/Packets.gd             (GDScript)
+#
+# Scalar types: u8 u16 u32 u64 i16 i32 i64 f32 bool string
+# `array: <StructName>` is a u16-length-prefixed list of a struct declared below.
+
+structs:
+  CharSummary:
+    - {name: id, type: u64}
+    - {name: name, type: string}
+    - {name: level, type: u16}
+    - {name: map_id, type: u16}
+    - {name: x, type: f32}
+    - {name: y, type: f32}
+    - {name: hp, type: i32}
+    - {name: max_hp, type: i32}
+
+  InvSlot:
+    - {name: slot, type: u16}
+    - {name: instance_id, type: u64}
+    - {name: vnum, type: u32}
+    - {name: count, type: u32}
+    # The display name travels with the packet so the client needs no copy of
+    # items.yaml -- content stays in one place, on the server.
+    - {name: name, type: string}
+
+packets:
+  # ---------------- client -> server ----------------
+  - {name: CreateAccount, opcode: 0x0101, dir: c2s, fields: [
+      {name: username, type: string},
+      {name: password, type: string}]}
+
+  - {name: Login, opcode: 0x0102, dir: c2s, fields: [
+      {name: username, type: string},
+      {name: password, type: string}]}
+
+  - {name: CharListReq, opcode: 0x0103, dir: c2s, fields: []}
+
+  - {name: CreateCharacter, opcode: 0x0104, dir: c2s, fields: [
+      {name: name, type: string}]}
+
+  - {name: CharSelect, opcode: 0x0105, dir: c2s, fields: [
+      {name: char_id, type: u64}]}
+
+  # Movement intent. `seq` must strictly increase; the server validates the
+  # destination against the collision bitmap AND against elapsed-time * speed.
+  - {name: Move, opcode: 0x0106, dir: c2s, fields: [
+      {name: seq, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32},
+      {name: yaw, type: f32},
+      {name: moving, type: bool}]}
+
+  - {name: Attack, opcode: 0x0107, dir: c2s, fields: [
+      {name: target_id, type: u32}]}
+
+  - {name: Pickup, opcode: 0x0108, dir: c2s, fields: [
+      {name: ground_id, type: u32}]}
+
+  - {name: RespawnReq, opcode: 0x010A, dir: c2s, fields: [
+      {name: type, type: u8}]}
+
+  - {name: Ping, opcode: 0x0109, dir: c2s, fields: [
+      {name: client_time, type: u64}]}
+
+  # ---------------- server -> client ----------------
+  - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: reason, type: string}]}
+
+  - {name: LoginResult, opcode: 0x0202, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: reason, type: string},
+      {name: token, type: string}]}
+
+  - {name: CharList, opcode: 0x0203, dir: s2c, fields: [
+      {name: chars, array: CharSummary}]}
+
+  - {name: CreateCharacterResult, opcode: 0x0204, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: reason, type: string}]}
+
+  # No Spawn is sent for your own character, so EnterWorld carries the same
+  # appearance (vnum) and weapon fields Spawn would have.
+  - {name: EnterWorld, opcode: 0x0205, dir: s2c, fields: [
+      {name: map_id, type: u16},
+      {name: self_id, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32},
+      {name: map_w, type: u16},
+      {name: map_h, type: u16},
+      {name: tile_size, type: f32},
+      {name: vnum, type: u32},
+      {name: weapon, type: u8}]}
+
+  # kind: 1 = player, 2 = mob.
+  # vnum is the entity's content identity and selects its model: a mob proto
+  # vnum for mobs, an appearance index for players.
+  # weapon selects the attack animation set -- see WeaponType in the server's
+  # world package for the values.
+  - {name: Spawn, opcode: 0x0206, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: kind, type: u8},
+      {name: vnum, type: u32},
+      {name: name, type: string},
+      {name: x, type: f32},
+      {name: y, type: f32},
+      {name: yaw, type: f32},
+      {name: hp, type: i32},
+      {name: max_hp, type: i32},
+      {name: weapon, type: u8}]}
+
+  - {name: Despawn, opcode: 0x0207, dir: s2c, fields: [
+      {name: id, type: u32}]}
+
+  - {name: EntityMove, opcode: 0x0208, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32},
+      {name: yaw, type: f32},
+      {name: moving, type: bool}]}
+
+  # Sent when a Move was rejected (blocked tile, or faster than max speed).
+  # The client hard-snaps to (x, y).
+  - {name: MoveCorrect, opcode: 0x0209, dir: s2c, fields: [
+      {name: seq, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32}]}
+
+  - {name: Damage, opcode: 0x020A, dir: s2c, fields: [
+      {name: attacker_id, type: u32},
+      {name: target_id, type: u32},
+      {name: damage, type: i32},
+      {name: target_hp, type: i32}]}
+
+  - {name: Die, opcode: 0x020B, dir: s2c, fields: [
+      {name: id, type: u32}]}
+
+  # Only broadcast after the drop's Postgres transaction has committed.
+  - {name: GroundItemSpawn, opcode: 0x020C, dir: s2c, fields: [
+      {name: ground_id, type: u32},
+      {name: vnum, type: u32},
+      {name: count, type: u32},
+      {name: name, type: string},
+      {name: x, type: f32},
+      {name: y, type: f32}]}
+
+  - {name: GroundItemRemove, opcode: 0x020D, dir: s2c, fields: [
+      {name: ground_id, type: u32}]}
+
+  - {name: Inventory, opcode: 0x020E, dir: s2c, fields: [
+      {name: slots, array: InvSlot}]}
+
+  - {name: ItemAdd, opcode: 0x020F, dir: s2c, fields: [
+      {name: slot, type: u16},
+      {name: instance_id, type: u64},
+      {name: vnum, type: u32},
+      {name: count, type: u32},
+      {name: name, type: string}]}
+
+  - {name: Pong, opcode: 0x0210, dir: s2c, fields: [
+      {name: client_time, type: u64},
+      {name: server_time, type: u64}]}
+
+  # Broadcast when a player's equipped weapon changes, so observers switch to
+  # the matching attack animation without a respawn.
+  - {name: EntityWeapon, opcode: 0x0212, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: weapon, type: u8}]}
+
+  # Named ServerError, not Error: the generated GDScript declares a class per
+  # packet, and `Error` is a built-in global enum in GDScript.
+  - {name: ServerError, opcode: 0x0211, dir: s2c, fields: [
+      {name: code, type: u16},
+      {name: message, type: string}]}

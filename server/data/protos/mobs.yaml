@@ -1,0 +1,68 @@
+# Mob definitions. `weapon_type` selects the attack animation, exactly as it
+# does for players.
+
+- vnum: 1001
+  name: Skeleton Minion
+  max_hp: 40
+  attack_min: 3
+  attack_max: 6
+  defense: 1
+  move_speed: 3.0
+  attack_range: 1.5
+  attack_speed_ms: 1200
+  aggro_range: 6.0
+  chase_range: 14.0
+  respawn_sec: 15
+  exp: 12
+  weapon_type: unarmed
+  drop_table: skeleton_minion
+
+- vnum: 1002
+  name: Skeleton Warrior
+  max_hp: 90
+  attack_min: 6
+  attack_max: 11
+  defense: 3
+  move_speed: 2.6
+  attack_range: 1.8
+  attack_speed_ms: 1500
+  aggro_range: 7.0
+  chase_range: 16.0
+  respawn_sec: 25
+  exp: 30
+  weapon_type: sword_1h
+  drop_table: skeleton_warrior
+
+- vnum: 1003
+  name: Skeleton Rogue
+  max_hp: 60
+  attack_min: 7
+  attack_max: 12
+  defense: 1
+  move_speed: 3.6
+  attack_range: 1.5
+  attack_speed_ms: 900
+  aggro_range: 8.0
+  chase_range: 18.0
+  respawn_sec: 20
+  exp: 25
+  weapon_type: dagger
+  drop_table: skeleton_warrior
+
+# Passive, weak, and always drops. The e2e test kills this one, and matches on
+# its name -- renaming it means updating server/test/e2e_test.go too.
+- vnum: 1099
+  name: Training Dummy
+  max_hp: 20
+  attack_min: 0
+  attack_max: 0
+  defense: 0
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 10
+  exp: 1
+  weapon_type: unarmed
+  drop_table: always_drops

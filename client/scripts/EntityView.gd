@@ -1,0 +1,416 @@
+# One visible entity: an animated KayKit character for players and mobs, a small
+# glowing box for ground items.
+#
+# Animations are chosen by weapon type, which the server sends in Spawn and
+# updates with EntityWeapon. That means an observer sees a two-handed axe swing
+# because the wielder is actually holding an axe, not because the client
+# guessed. Assets are CC0 by Kay Lousberg -- see assets/models/KayKit-LICENSE.txt.
+extends Node3D
+
+const INTERP_SPEED := 12.0
+const KIND_PLAYER := 1
+const KIND_MOB := 2
+const KIND_GROUND := 3
+
+# Weapon type values, mirroring world.WeaponType on the server.
+const WEAPON_UNARMED := 0
+const WEAPON_SWORD_1H := 1
+const WEAPON_DAGGER := 2
+const WEAPON_AXE_2H := 3
+const WEAPON_STAFF := 4
+const WEAPON_CROSSBOW := 5
+
+# KayKit rigs expose a `handslot.r` bone specifically for parenting a weapon.
+const WEAPON_BONE := "handslot.r"
+
+# KayKit character models ship their own props already parented to the rig --
+# Knight.glb carries five shields and two swords, Mage.glb a staff, a wand and
+# two spellbooks. All of them are visible by default, so without this the model
+# renders its built-in staff *next to* whatever the server says you are holding.
+#
+# Body meshes are named `<Model>_Body`, `<Model>_Head` and so on; props are not.
+# Matching on the body-part suffix keeps every part of the character and hides
+# everything else, across all eight models.
+const BODY_PART_SUFFIXES := [
+	"_Body", "_Head", "_Skull", "_Jaw", "_Eyes",
+	"_Hat", "_Helmet", "_Hood", "_Cape", "_Cloak",
+	"_ArmLeft", "_ArmRight", "_LegLeft", "_LegRight",
+]
+
+const PLAYER_MODELS := [
+	"res://assets/models/characters/Knight.glb",
+	"res://assets/models/characters/Rogue.glb",
+	"res://assets/models/characters/Mage.glb",
+	"res://assets/models/characters/Barbarian.glb",
+]
+
+# Mob proto vnum -> model. Unlisted vnums fall back to the minion.
+const MOB_MODELS := {
+	1001: "res://assets/models/mobs/Skeleton_Minion.glb",
+	1002: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	1003: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	1099: "res://assets/models/mobs/Skeleton_Minion.glb",
+}
+const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
+
+const WEAPON_MODELS := {
+	WEAPON_SWORD_1H: "res://assets/models/weapons/sword_1handed.gltf",
+	WEAPON_DAGGER: "res://assets/models/weapons/dagger.gltf",
+	WEAPON_AXE_2H: "res://assets/models/weapons/axe_2handed.gltf",
+	WEAPON_STAFF: "res://assets/models/weapons/staff.gltf",
+	WEAPON_CROSSBOW: "res://assets/models/weapons/crossbow_1handed.gltf",
+}
+
+# Animation set per weapon type: idle, attack. Every KayKit character ships all
+# of these, so the same table works for players and skeletons alike.
+const ANIMATIONS := {
+	WEAPON_UNARMED: {"idle": "Unarmed_Idle", "attack": "Unarmed_Melee_Attack_Punch_A"},
+	WEAPON_SWORD_1H: {"idle": "Idle", "attack": "1H_Melee_Attack_Slice_Diagonal"},
+	WEAPON_DAGGER: {"idle": "Idle", "attack": "1H_Melee_Attack_Stab"},
+	WEAPON_AXE_2H: {"idle": "2H_Melee_Idle", "attack": "2H_Melee_Attack_Chop"},
+	WEAPON_STAFF: {"idle": "Idle", "attack": "Spellcast_Shoot"},
+	WEAPON_CROSSBOW: {"idle": "1H_Ranged_Aiming", "attack": "1H_Ranged_Shoot"},
+}
+
+const ANIM_WALK := "Walking_A"
+const ANIM_RUN := "Running_A"
+const ANIM_HIT := "Hit_A"
+const ANIM_DEATH := "Death_A"
+const ANIM_PICKUP := "PickUp"
+
+const DEATH_LINGER := 1.6
+
+var entity_id := 0
+var kind := 0
+var entity_name := ""
+var hp := 0
+var max_hp := 0
+var is_local := false
+var weapon := WEAPON_UNARMED
+var appearance := 0
+
+var target_position := Vector3.ZERO
+var target_yaw := 0.0
+
+var _label: Label3D
+var _model: Node3D
+var _anim: AnimationPlayer
+var _weapon_holder: BoneAttachment3D
+var _weapon_node: Node3D
+var _target_ring: MeshInstance3D
+
+var _moving := false
+var _dying := false
+# _busy_until keeps a one-shot animation (attack, hit, pickup) on screen instead
+# of being overwritten by the locomotion state on the very next frame.
+var _busy_until := 0.0
+
+
+func _ready() -> void:
+	if kind == KIND_GROUND:
+		_build_ground_item()
+	else:
+		_build_character()
+
+	_label = Label3D.new()
+	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_label.no_depth_test = true
+	_label.font_size = 32
+	_label.pixel_size = 0.0042
+	_label.outline_size = 12
+	_label.position.y = 2.3 if kind != KIND_GROUND else 0.8
+	add_child(_label)
+
+	target_position = position
+	_refresh_label()
+
+
+# ---------------------------------------------------------------- construction
+
+func _build_ground_item() -> void:
+	var mesh := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	box.size = Vector3(0.35, 0.35, 0.35)
+	mesh.mesh = box
+	mesh.position.y = 0.25
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(1.0, 0.84, 0.2)
+	material.emission_enabled = true
+	material.emission = Color(0.7, 0.55, 0.1)
+	material.emission_energy_multiplier = 1.4
+	mesh.material_override = material
+	add_child(mesh)
+
+	# A slow spin so loot reads as interactive at a glance.
+	var tween := create_tween().set_loops()
+	tween.tween_property(mesh, "rotation:y", TAU, 2.5).from(0.0)
+
+
+func _build_character() -> void:
+	_load_model()
+	_build_target_ring()
+
+
+func _load_model() -> void:
+	var path := _model_path()
+	var packed: PackedScene = load(path)
+	if packed == null:
+		push_error("EntityView: could not load %s" % path)
+		return
+
+	if _model != null:
+		_model.queue_free()
+		# _weapon_holder is parented to the old model's Skeleton3D and is freed
+		# along with it, so it must not be carried over to the new rig.
+		_weapon_holder = null
+		_weapon_node = null
+	_model = packed.instantiate()
+	add_child(_model)
+	# Must run before the weapon is attached, so the scan cannot see it.
+	_hide_builtin_props(_model)
+
+	_anim = _find_animation_player(_model)
+	if _anim == null:
+		push_warning("EntityView: %s has no AnimationPlayer" % path)
+		return
+	# Godot 4 imports glTF animations onto the model's own AnimationPlayer;
+	# looping is a per-animation property the importer leaves off.
+	_configure_loops()
+	_attach_weapon()
+	_play_locomotion()
+
+
+func _hide_builtin_props(node: Node) -> void:
+	if node is MeshInstance3D:
+		var keep := false
+		for suffix in BODY_PART_SUFFIXES:
+			if node.name.ends_with(suffix):
+				keep = true
+				break
+		if not keep:
+			(node as MeshInstance3D).visible = false
+	for child in node.get_children():
+		_hide_builtin_props(child)
+
+
+func _model_path() -> String:
+	if kind == KIND_MOB:
+		return MOB_MODELS.get(appearance, MOB_FALLBACK_MODEL)
+	return PLAYER_MODELS[appearance % PLAYER_MODELS.size()]
+
+
+func _find_animation_player(node: Node) -> AnimationPlayer:
+	if node is AnimationPlayer:
+		return node
+	for child in node.get_children():
+		var found := _find_animation_player(child)
+		if found != null:
+			return found
+	return null
+
+
+# _configure_loops marks the looping clips as looping. One-shot clips (attacks,
+# hits, death) are deliberately left alone so they end and hand control back.
+func _configure_loops() -> void:
+	var looping := [ANIM_WALK, ANIM_RUN, "Idle", "Unarmed_Idle", "2H_Melee_Idle", "1H_Ranged_Aiming"]
+	for name in looping:
+		if not _anim.has_animation(name):
+			continue
+		var clip := _anim.get_animation(name)
+		clip.loop_mode = Animation.LOOP_LINEAR
+
+
+func _find_bone_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _find_bone_skeleton(child)
+		if found != null:
+			return found
+	return null
+
+
+func _attach_weapon() -> void:
+	if _weapon_node != null:
+		_weapon_node.queue_free()
+		_weapon_node = null
+
+	var path = WEAPON_MODELS.get(weapon, "")
+	if path == "":
+		return
+
+	if _weapon_holder == null:
+		var skeleton := _find_bone_skeleton(_model)
+		if skeleton == null:
+			return
+		var bone := skeleton.find_bone(WEAPON_BONE)
+		if bone == -1:
+			push_warning("EntityView: rig has no %s bone" % WEAPON_BONE)
+			return
+		_weapon_holder = BoneAttachment3D.new()
+		_weapon_holder.bone_idx = bone
+		skeleton.add_child(_weapon_holder)
+
+	var packed: PackedScene = load(path)
+	if packed == null:
+		return
+	_weapon_node = packed.instantiate()
+	_weapon_holder.add_child(_weapon_node)
+
+
+func _build_target_ring() -> void:
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.55
+	torus.outer_radius = 0.7
+	ring.mesh = torus
+	ring.position.y = 0.05
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(1.0, 0.35, 0.3)
+	material.emission_enabled = true
+	material.emission = Color(0.8, 0.15, 0.1)
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring.material_override = material
+	ring.visible = false
+	add_child(ring)
+	_target_ring = ring
+
+
+# ---------------------------------------------------------------- public API
+
+# set_appearance applies the model and weapon the server reported. It is called
+# after construction because Spawn carries both and _ready runs first.
+func set_appearance(model_id: int, weapon_type: int) -> void:
+	if kind == KIND_GROUND:
+		return
+	var reload := model_id != appearance
+	appearance = model_id
+	weapon = weapon_type
+	if reload:
+		_load_model()
+	else:
+		_attach_weapon()
+		_play_locomotion()
+
+
+func set_weapon(weapon_type: int) -> void:
+	if weapon == weapon_type or kind == KIND_GROUND:
+		return
+	weapon = weapon_type
+	_attach_weapon()
+	_play_locomotion()
+
+
+func set_moving(moving: bool) -> void:
+	if _moving == moving:
+		return
+	_moving = moving
+	_play_locomotion()
+
+
+func set_targeted(on: bool) -> void:
+	if _target_ring != null:
+		_target_ring.visible = on
+
+
+func set_health(current: int, maximum: int) -> void:
+	hp = current
+	max_hp = maximum
+	_refresh_label()
+
+
+func play_attack() -> void:
+	_play_once(_anim_for("attack"), 0.85)
+
+
+func play_hit() -> void:
+	# A hit reaction would fight with the attacker's own swing on a fast trade,
+	# so it is kept short and never interrupts a death.
+	_play_once(ANIM_HIT, 0.4)
+
+
+func play_pickup() -> void:
+	_play_once(ANIM_PICKUP, 0.9)
+
+
+# play_death_then_free lets the corpse finish falling over before it disappears.
+# The caller has already dropped this node from its entity map, so a respawn
+# arriving in the meantime cannot be affected by the delayed free.
+func play_death_then_free() -> void:
+	_dying = true
+	set_targeted(false)
+	if _anim != null and _anim.has_animation(ANIM_DEATH):
+		_anim.play(ANIM_DEATH, 0.15)
+	var timer := get_tree().create_timer(DEATH_LINGER)
+	timer.timeout.connect(queue_free)
+
+
+# ---------------------------------------------------------------- animation
+
+func _anim_for(role: String) -> String:
+	var set = ANIMATIONS.get(weapon, ANIMATIONS[WEAPON_UNARMED])
+	return set.get(role, "")
+
+
+func _play_locomotion() -> void:
+	if _anim == null or _dying:
+		return
+	if Time.get_ticks_msec() * 0.001 < _busy_until:
+		return
+	var wanted := ""
+	if _moving:
+		wanted = ANIM_RUN if _run_speed() else ANIM_WALK
+	else:
+		wanted = _anim_for("idle")
+	if wanted == "" or not _anim.has_animation(wanted):
+		wanted = "Idle"
+	if _anim.current_animation != wanted:
+		_anim.play(wanted, 0.2)
+
+
+# Players move at world.PlayerMoveSpeed (5 units/second) against a character
+# roughly 1.4 units tall, which reads as a run. Mobs move at 2.6-3.6 from their
+# protos, which reads as a walk. The client does not know a mob's exact speed,
+# and this split is close enough that nothing looks like it is skating.
+func _run_speed() -> bool:
+	return kind == KIND_PLAYER
+
+
+func _play_once(name: String, duration: float) -> void:
+	if _anim == null or _dying or name == "" or not _anim.has_animation(name):
+		return
+	_busy_until = Time.get_ticks_msec() * 0.001 + duration
+	_anim.play(name, 0.1)
+
+
+func _process(delta: float) -> void:
+	if _anim != null and not _dying and Time.get_ticks_msec() * 0.001 >= _busy_until:
+		# Fall back to locomotion once a one-shot clip has had its moment.
+		var expected := ANIM_RUN if (_moving and _run_speed()) else (ANIM_WALK if _moving else _anim_for("idle"))
+		if _anim.current_animation != expected:
+			_play_locomotion()
+
+	if is_local or _dying:
+		return
+	if kind != KIND_GROUND:
+		position = position.lerp(target_position, minf(1.0, delta * INTERP_SPEED))
+		rotation.y = lerp_angle(rotation.y, target_yaw, minf(1.0, delta * INTERP_SPEED))
+
+
+# current_animation is exposed for the debug overlay: "is it animating?" should
+# be answerable from the screen, not from a log.
+func current_animation() -> String:
+	return "" if _anim == null else _anim.current_animation
+
+
+func _refresh_label() -> void:
+	if _label == null:
+		return
+	if kind == KIND_GROUND:
+		_label.text = entity_name
+		_label.modulate = Color(1.0, 0.9, 0.4)
+		return
+
+	_label.text = "%s\n%d/%d" % [entity_name, hp, max_hp]
+	var ratio := 0.0 if max_hp <= 0 else float(hp) / float(max_hp)
+	_label.modulate = Color(1.0, 0.35 + 0.65 * ratio, 0.35 + 0.65 * ratio)

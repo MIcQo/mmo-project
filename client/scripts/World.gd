@@ -1,0 +1,538 @@
+# The 3D world view.
+#
+# Server coordinates are 2D (x, y); this scene maps them to Vector3(x, 0, y).
+# The client predicts the local player's movement and hard-snaps whenever the
+# server sends a MoveCorrect -- the server's collision map and speed budget are
+# the only authority on where anyone actually is.
+extends Node3D
+
+const EntityView := preload("res://scripts/EntityView.gd")
+const OrbitCamera := preload("res://scripts/OrbitCamera.gd")
+
+# Must match world.PlayerMoveSpeed on the server. Predicting faster than the
+# server allows produces constant rubber-banding.
+const MOVE_SPEED := 5.0
+const MOVE_SEND_HZ := 10.0
+
+const KIND_PLAYER := 1
+const KIND_MOB := 2
+const KIND_GROUND := 3
+
+const PICK_RADIUS_PX := 70.0
+# Mirrors world.PickupRange and world.PlayerAttackRange on the server. Used only
+# to choose what X and Space act on; the server still validates every request.
+const PICKUP_RANGE := 3.0
+const ATTACK_RANGE := 2.0
+
+var enter_packet = null
+
+var _entities := {}           # entity_id -> EntityView
+var _local: Node3D = null
+var _local_id := 0
+var _predicted := Vector2.ZERO
+# The server does not echo an accepted move back to the mover -- that would
+# double movement traffic for no gain -- so there is no live "server position"
+# to compare against. What is observable is the last rejection, which is the
+# thing worth watching anyway.
+var _last_correction := Vector2.ZERO
+var _corrections := 0
+var _yaw := 0.0
+var _seq := 0
+var _send_accum := 0.0
+var _target_id := 0
+var _next_attack_time := 0.0
+
+var _rig: Node3D
+var _camera: Camera3D
+var _inventory_label: Label
+var _debug_label: Label
+var _log_label: Label
+var _target_label: Label
+var _inventory := {}          # slot -> {name, count}
+var _debug_visible := true
+var _log_lines: Array[String] = []
+
+
+func _ready() -> void:
+	_local_id = enter_packet.self_id
+	_predicted = Vector2(enter_packet.x, enter_packet.y)
+	_last_correction = _predicted
+
+	_build_ground(enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size)
+	_build_lighting()
+
+	_rig = OrbitCamera.new() as Node3D
+	add_child(_rig)
+	_camera = _rig.camera()
+
+	_build_hud()
+
+	_local = _make_entity(_local_id, KIND_PLAYER, "You", 100, 100, _predicted, 0.0, true)
+	_local.set_appearance(enter_packet.vnum, enter_packet.weapon)
+
+	Net.entity_spawned.connect(_on_entity_spawned)
+	Net.entity_despawned.connect(_on_entity_despawned)
+	Net.entity_moved.connect(_on_entity_moved)
+	Net.move_corrected.connect(_on_move_corrected)
+	Net.entity_weapon_changed.connect(_on_entity_weapon_changed)
+	Net.entity_damaged.connect(_on_entity_damaged)
+	Net.entity_died.connect(_on_entity_died)
+	Net.ground_item_spawned.connect(_on_ground_item_spawned)
+	Net.ground_item_removed.connect(_on_ground_item_removed)
+	Net.inventory_received.connect(_on_inventory)
+	Net.item_added.connect(_on_item_added)
+	Net.server_error.connect(_on_server_error)
+
+
+# ---------------------------------------------------------------- scene setup
+
+func _build_ground(map_w: int, map_h: int, tile_size: float) -> void:
+	var width := map_w * tile_size
+	var depth := map_h * tile_size
+
+	var plane := PlaneMesh.new()
+	plane.size = Vector2(width, depth)
+
+	var ground := MeshInstance3D.new()
+	ground.mesh = plane
+	# PlaneMesh is centred on the origin; the server's grid starts at (0, 0).
+	ground.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+
+	# A grid lined up with the server's tiles, so a collision correction is
+	# visibly explainable rather than mysterious.
+	var shader := Shader.new()
+	shader.code = """
+shader_type spatial;
+render_mode unshaded;
+uniform float tile_size = 1.0;
+uniform vec3 base_color : source_color = vec3(0.17, 0.21, 0.16);
+uniform vec3 line_color : source_color = vec3(0.27, 0.33, 0.26);
+
+void fragment() {
+	vec2 world_xz = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
+	vec2 cell = fract(world_xz / tile_size);
+	float line = step(cell.x, 0.03) + step(cell.y, 0.03);
+	ALBEDO = mix(base_color, line_color, clamp(line, 0.0, 1.0));
+}
+"""
+	var mat := ShaderMaterial.new()
+	mat.shader = shader
+	mat.set_shader_parameter("tile_size", tile_size)
+	ground.material_override = mat
+	add_child(ground)
+
+
+func _build_lighting() -> void:
+	var sun := DirectionalLight3D.new()
+	sun.rotation_degrees = Vector3(-55, -35, 0)
+	sun.light_energy = 1.1
+	sun.shadow_enabled = true
+	add_child(sun)
+
+	var env := WorldEnvironment.new()
+	var e := Environment.new()
+	e.background_mode = Environment.BG_COLOR
+	e.background_color = Color(0.06, 0.08, 0.11)
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	e.ambient_light_color = Color(0.55, 0.6, 0.65)
+	e.ambient_light_energy = 0.7
+	env.environment = e
+	add_child(env)
+
+
+func _build_hud() -> void:
+	var layer := CanvasLayer.new()
+	add_child(layer)
+
+	_inventory_label = Label.new()
+	_inventory_label.position = Vector2(16, 16)
+	layer.add_child(_inventory_label)
+
+	_target_label = Label.new()
+	_target_label.position = Vector2(16, 190)
+	_target_label.modulate = Color(1.0, 0.6, 0.6)
+	layer.add_child(_target_label)
+
+	_debug_label = Label.new()
+	_debug_label.position = Vector2(16, 230)
+	_debug_label.modulate = Color(0.7, 0.9, 1.0)
+	layer.add_child(_debug_label)
+
+	_log_label = Label.new()
+	_log_label.position = Vector2(16, 390)
+	_log_label.modulate = Color(1.0, 0.95, 0.7)
+	layer.add_child(_log_label)
+
+	var help := Label.new()
+	help.position = Vector2(16, 520)
+	help.modulate = Color(0.62, 0.62, 0.62)
+	help.text = "WASD move (camera-relative)   Q/E rotate camera   right-drag look   wheel zoom\n" \
+		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   F1 debug"
+	layer.add_child(help)
+
+
+# ---------------------------------------------------------------- input
+
+func _process(delta: float) -> void:
+	_predict_local_movement(delta)
+	if _local != null:
+		_rig.update(delta, _local.position)
+	_handle_action_keys()
+	_update_target_label()
+	_update_debug()
+
+	if Input.is_action_just_pressed("toggle_debug"):
+		_debug_visible = not _debug_visible
+		_debug_label.visible = _debug_visible
+
+
+func _predict_local_movement(delta: float) -> void:
+	# Input is interpreted in the camera's yaw frame, not world axes: pressing W
+	# walks away from the camera whichever way it is facing. This is the part
+	# that makes the orbit camera feel right.
+	var strafe := Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
+	var advance := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
+
+	var direction: Vector2 = _rig.right2d() * strafe + _rig.forward2d() * advance
+	var moving: bool = direction.length_squared() > 0.0
+	if moving:
+		direction = direction.normalized()
+		_predicted += direction * MOVE_SPEED * delta
+		_yaw = atan2(direction.y, direction.x)
+		_local.position = _world_pos(_predicted)
+		# The character faces where it walks; camera yaw stays independent.
+		_local.rotation.y = -_yaw + PI * 0.5
+
+	if _local != null:
+		_local.set_moving(moving)
+
+	_send_accum += delta
+	if _send_accum < 1.0 / MOVE_SEND_HZ:
+		return
+	_send_accum = 0.0
+	# Keep sending while stationary too, so the server sees the final resting
+	# position and other clients stop the walk animation.
+	_seq += 1
+	var pkt := Packets.Move.new()
+	pkt.seq = _seq
+	pkt.x = _predicted.x
+	pkt.y = _predicted.y
+	pkt.yaw = _yaw
+	pkt.moving = moving
+	Net.send(pkt)
+
+
+func _handle_action_keys() -> void:
+	if Input.is_action_pressed("attack"):
+		_attack_current_target(Input.is_action_just_pressed("attack"))
+	if Input.is_action_just_pressed("pickup"):
+		_loot_nearest()
+	if Input.is_action_just_pressed("target_next"):
+		_cycle_target()
+
+
+func _attack_current_target(just_pressed: bool) -> void:
+	# Space attacks the current target, or acquires the nearest mob in range if
+	# there is none -- so combat needs one key, not a click first.
+	if _entities.get(_target_id) == null:
+		_target_id = _nearest_of_kind(KIND_MOB, ATTACK_RANGE + 4.0)
+	if _target_id == 0:
+		if just_pressed:
+			_log("No target in range.")
+		return
+		
+	var now := Time.get_ticks_msec() * 0.001
+	if now < _next_attack_time:
+		return
+		
+	var pkt := Packets.Attack.new()
+	pkt.target_id = _target_id
+	Net.send(pkt)
+	if _local != null:
+		_local.play_attack()
+	_next_attack_time = now + 0.85
+
+
+func _loot_nearest() -> void:
+	var id := _nearest_of_kind(KIND_GROUND, PICKUP_RANGE)
+	if id == 0:
+		_log("Nothing to pick up nearby.")
+		return
+	var pkt := Packets.Pickup.new()
+	pkt.ground_id = id
+	Net.send(pkt)
+	if _local != null:
+		_local.play_pickup()
+
+
+func _cycle_target() -> void:
+	var mobs: Array[int] = []
+	for id in _entities:
+		var view = _entities[id]
+		if view.kind == KIND_MOB:
+			mobs.append(id)
+	if mobs.is_empty():
+		_target_id = 0
+		return
+	mobs.sort()
+	var index := mobs.find(_target_id)
+	_set_target(mobs[(index + 1) % mobs.size()])
+
+
+func _nearest_of_kind(wanted_kind: int, max_range: float) -> int:
+	var best_id := 0
+	var best := max_range
+	for id in _entities:
+		var view = _entities[id]
+		if view.kind != wanted_kind:
+			continue
+		if wanted_kind == KIND_MOB and view.hp <= 0:
+			continue
+		var d := _predicted.distance_to(Vector2(view.position.x, view.position.z))
+		if d < best:
+			best = d
+			best_id = id
+	return best_id
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if _rig.handle_input(event):
+		return
+	if not (event is InputEventMouseButton):
+		return
+	var mb := event as InputEventMouseButton
+	if not mb.pressed or mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+
+	var picked := _pick_entity(mb.position)
+	if picked == null:
+		_set_target(0)
+		return
+	if picked.kind == KIND_GROUND:
+		var pickup := Packets.Pickup.new()
+		pickup.ground_id = picked.entity_id
+		Net.send(pickup)
+		if _local != null:
+			_local.play_pickup()
+	elif picked.entity_id != _local_id:
+		_set_target(picked.entity_id)
+
+
+func _set_target(id: int) -> void:
+	var previous = _entities.get(_target_id)
+	if previous != null:
+		previous.set_targeted(false)
+	_target_id = id
+	var current = _entities.get(id)
+	if current != null:
+		current.set_targeted(true)
+
+
+# _pick_entity projects every visible entity to the screen and returns the one
+# nearest the cursor. This avoids giving every entity a collision shape purely
+# so a raycast can find it.
+func _pick_entity(screen_pos: Vector2) -> Node3D:
+	var best: Node3D = null
+	var best_distance := PICK_RADIUS_PX
+	for view in _entities.values():
+		if view.entity_id == _local_id:
+			continue
+		var world: Vector3 = view.position + Vector3(0, 1.0, 0)
+		if _camera.is_position_behind(world):
+			continue
+		var d := _camera.unproject_position(world).distance_to(screen_pos)
+		if d < best_distance:
+			best_distance = d
+			best = view
+	return best
+
+
+# ---------------------------------------------------------------- net events
+
+func _on_entity_spawned(pkt) -> void:
+	if pkt.id == _local_id:
+		return
+	var view := _make_entity(pkt.id, pkt.kind, pkt.name, pkt.hp, pkt.max_hp,
+		Vector2(pkt.x, pkt.y), pkt.yaw, false)
+	view.set_appearance(pkt.vnum, pkt.weapon)
+
+
+func _on_entity_despawned(id: int) -> void:
+	if id == _target_id:
+		_target_id = 0
+	_remove_entity(id)
+
+
+func _on_entity_moved(pkt) -> void:
+	if pkt.id == _local_id:
+		return
+	var view = _entities.get(pkt.id)
+	if view == null:
+		return
+	view.target_position = _world_pos(Vector2(pkt.x, pkt.y))
+	view.target_yaw = -pkt.yaw + PI * 0.5
+	view.set_moving(pkt.moving)
+
+
+func _on_move_corrected(pkt) -> void:
+	# The server rejected a move: blocked terrain, or faster than the speed
+	# budget allows. Snap, do not smooth -- smoothing would hide cheating and
+	# make collisions feel spongy.
+	_predicted = Vector2(pkt.x, pkt.y)
+	_last_correction = _predicted
+	_corrections += 1
+	if _local != null:
+		_local.position = _world_pos(_predicted)
+
+
+func _on_entity_weapon_changed(id: int, weapon: int) -> void:
+	var view = _entities.get(id)
+	if view != null:
+		view.set_weapon(weapon)
+		if id == _local_id:
+			_log("Equipped a new weapon.")
+
+
+func _on_entity_damaged(pkt) -> void:
+	if pkt.damage > 0:
+		var attacker = _entities.get(pkt.attacker_id)
+		if attacker != null and pkt.attacker_id != _local_id:
+			attacker.play_attack()
+	var view = _entities.get(pkt.target_id)
+	if view == null:
+		return
+	view.set_health(pkt.target_hp, view.max_hp)
+	if pkt.damage > 0:
+		view.play_hit()
+
+
+func _on_entity_died(id: int) -> void:
+	if id == _target_id:
+		_target_id = 0
+	var view = _entities.get(id)
+	if view == null:
+		return
+	
+	if view.kind == KIND_PLAYER:
+		# The server respawns players instantly at the spawn point without
+		# tearing down their entity ID. Do not free them.
+		view.set_health(view.max_hp, view.max_hp)
+		return
+
+	# The server has already freed its slab slot and a respawn will arrive with
+	# a *new* entity id, so the corpse can finish its animation without ever
+	# colliding with the replacement. Free this specific node, not `_entities[id]`.
+	_entities.erase(id)
+	view.play_death_then_free()
+
+
+func _on_ground_item_spawned(pkt) -> void:
+	var label: String = "%s x%d" % [pkt.name, pkt.count] if pkt.count > 1 else pkt.name
+	_make_entity(pkt.ground_id, KIND_GROUND, label, 0, 0, Vector2(pkt.x, pkt.y), 0.0, false)
+
+
+func _on_ground_item_removed(ground_id: int) -> void:
+	_remove_entity(ground_id)
+
+
+func _on_inventory(slots: Array) -> void:
+	_inventory.clear()
+	for s in slots:
+		_inventory[s.slot] = {"name": s.name, "count": s.count}
+	_refresh_inventory()
+
+
+func _on_item_added(pkt) -> void:
+	_inventory[pkt.slot] = {"name": pkt.name, "count": pkt.count}
+	_refresh_inventory()
+	_log("Picked up %s x%d" % [pkt.name, pkt.count])
+
+
+func _on_server_error(_code: int, message: String) -> void:
+	_log(message)
+
+
+# ---------------------------------------------------------------- helpers
+
+func _make_entity(id: int, kind: int, entity_name: String, hp: int, max_hp: int,
+		pos: Vector2, yaw: float, is_local: bool) -> Node3D:
+	_remove_entity(id)
+
+	var view := EntityView.new()
+	view.entity_id = id
+	view.kind = kind
+	view.entity_name = entity_name
+	view.hp = hp
+	view.max_hp = max_hp
+	view.is_local = is_local
+	view.position = _world_pos(pos)
+	view.target_position = view.position
+	view.target_yaw = -yaw + PI * 0.5
+	view.rotation.y = view.target_yaw
+
+	add_child(view)
+	_entities[id] = view
+	return view
+
+
+func _remove_entity(id: int) -> void:
+	var view = _entities.get(id)
+	if view == null:
+		return
+	_entities.erase(id)
+	view.queue_free()
+
+
+func _world_pos(p: Vector2) -> Vector3:
+	return Vector3(p.x, 0.0, p.y)
+
+
+func _refresh_inventory() -> void:
+	var lines: Array[String] = ["Inventory (%d)" % _inventory.size()]
+	var slots := _inventory.keys()
+	slots.sort()
+	for slot in slots:
+		var it = _inventory[slot]
+		lines.append("  %2d  %s x%d" % [slot, it.name, it.count])
+	_inventory_label.text = "\n".join(lines)
+
+
+func _update_target_label() -> void:
+	var view = _entities.get(_target_id)
+	if view == null:
+		_target_label.text = ""
+		return
+	_target_label.text = "Target: %s  %d/%d" % [view.entity_name, view.hp, view.max_hp]
+
+
+func _update_debug() -> void:
+	if not _debug_visible:
+		return
+	_debug_label.text = "\n".join([
+		"position   %.2f, %.2f" % [_predicted.x, _predicted.y],
+		"last snap  %.2f, %.2f" % [_last_correction.x, _last_correction.y],
+		"snaps      %d" % _corrections,
+		"rtt        %d ms" % Net.rtt_ms,
+		"entities   %d" % _entities.size(),
+		"cam yaw    %.0f deg  dist %.1f" % [rad_to_deg(_rig.yaw), _rig.distance],
+		"anim       %s" % (_local.current_animation() if _local != null else "-"),
+		"weapon     %d" % (_local.weapon if _local != null else 0),
+		"nearest mob %s" % _nearest_mob_animation(),
+	])
+
+
+# Reports what the closest mob is playing. Useful on its own, and the cheapest
+# way to watch a remote entity's locomotion clip switch as it closes on you.
+func _nearest_mob_animation() -> String:
+	var id := _nearest_of_kind(KIND_MOB, 60.0)
+	var view = _entities.get(id)
+	if view == null:
+		return "-"
+	return "%s %s" % [view.entity_name, view.current_animation()]
+
+
+func _log(line: String) -> void:
+	_log_lines.append(line)
+	if _log_lines.size() > 6:
+		_log_lines.pop_front()
+	_log_label.text = "\n".join(_log_lines)
