@@ -97,7 +97,9 @@ packets:
       {name: map_h, type: u16},
       {name: tile_size, type: f32},
       {name: vnum, type: u32},
-      {name: weapon, type: u8}]}
+      {name: weapon, type: u8},
+      {name: hp, type: i32},
+      {name: max_hp, type: i32}]}
 
   # kind: 1 = player, 2 = mob.
   # vnum is the entity's content identity and selects its model: a mob proto
@@ -173,6 +175,10 @@ packets:
   - {name: EntityWeapon, opcode: 0x0212, dir: s2c, fields: [
       {name: id, type: u32},
       {name: weapon, type: u8}]}
+
+  - {name: SetInvisible, opcode: 0x0213, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: invisible, type: bool}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per
   # packet, and `Error` is a built-in global enum in GDScript.

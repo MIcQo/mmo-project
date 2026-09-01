@@ -52,6 +52,8 @@ var _inventory := {}          # slot -> {name, count}
 var _debug_visible := true
 var _log_lines: Array[String] = []
 
+var _respawn_panel: Panel
+
 
 func _ready() -> void:
 	_local_id = enter_packet.self_id
@@ -67,8 +69,11 @@ func _ready() -> void:
 
 	_build_hud()
 
-	_local = _make_entity(_local_id, KIND_PLAYER, "You", 100, 100, _predicted, 0.0, true)
+	_local = _make_entity(_local_id, KIND_PLAYER, "You", enter_packet.hp, enter_packet.max_hp, _predicted, 0.0, true)
 	_local.set_appearance(enter_packet.vnum, enter_packet.weapon)
+	if enter_packet.hp <= 0:
+		_local.play_death()
+		_show_respawn_ui()
 
 	Net.entity_spawned.connect(_on_entity_spawned)
 	Net.entity_despawned.connect(_on_entity_despawned)
@@ -77,6 +82,7 @@ func _ready() -> void:
 	Net.entity_weapon_changed.connect(_on_entity_weapon_changed)
 	Net.entity_damaged.connect(_on_entity_damaged)
 	Net.entity_died.connect(_on_entity_died)
+	Net.entity_invisible.connect(_on_entity_invisible)
 	Net.ground_item_spawned.connect(_on_ground_item_spawned)
 	Net.ground_item_removed.connect(_on_ground_item_removed)
 	Net.inventory_received.connect(_on_inventory)
@@ -170,6 +176,35 @@ func _build_hud() -> void:
 		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   F1 debug"
 	layer.add_child(help)
 
+	_respawn_panel = Panel.new()
+	_respawn_panel.visible = false
+	_respawn_panel.set_anchors_preset(Control.PRESET_CENTER)
+	# Center it on the screen manually if anchors aren't enough
+	_respawn_panel.custom_minimum_size = Vector2(300, 150)
+	_respawn_panel.position = Vector2(490, 285) # approximate center for 1280x720
+
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	_respawn_panel.add_child(vbox)
+	
+	var lbl := Label.new()
+	lbl.text = "You have died."
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(lbl)
+	
+	var btn_here := Button.new()
+	btn_here.text = "Restart Here"
+	btn_here.pressed.connect(_on_respawn_here)
+	vbox.add_child(btn_here)
+	
+	var btn_town := Button.new()
+	btn_town.text = "Restart in Town"
+	btn_town.pressed.connect(_on_respawn_town)
+	vbox.add_child(btn_town)
+	
+	layer.add_child(_respawn_panel)
+
 
 # ---------------------------------------------------------------- input
 
@@ -187,6 +222,9 @@ func _process(delta: float) -> void:
 
 
 func _predict_local_movement(delta: float) -> void:
+	if _local == null or _local.hp <= 0:
+		return
+
 	# Input is interpreted in the camera's yaw frame, not world axes: pressing W
 	# walks away from the camera whichever way it is facing. This is the part
 	# that makes the orbit camera feel right.
@@ -232,6 +270,9 @@ func _handle_action_keys() -> void:
 
 
 func _attack_current_target(just_pressed: bool) -> void:
+	if _local == null or _local.hp <= 0:
+		return
+
 	# Space attacks the current target, or acquires the nearest mob in range if
 	# there is none -- so combat needs one key, not a click first.
 	if _entities.get(_target_id) == null:
@@ -254,6 +295,9 @@ func _attack_current_target(just_pressed: bool) -> void:
 
 
 func _loot_nearest() -> void:
+	if _local == null or _local.hp <= 0:
+		return
+
 	var id := _nearest_of_kind(KIND_GROUND, PICKUP_RANGE)
 	if id == 0:
 		_log("Nothing to pick up nearby.")
@@ -269,7 +313,7 @@ func _cycle_target() -> void:
 	var mobs: Array[int] = []
 	for id in _entities:
 		var view = _entities[id]
-		if view.kind == KIND_MOB:
+		if view.kind == KIND_MOB and view.visible:
 			mobs.append(id)
 	if mobs.is_empty():
 		_target_id = 0
@@ -284,7 +328,7 @@ func _nearest_of_kind(wanted_kind: int, max_range: float) -> int:
 	var best := max_range
 	for id in _entities:
 		var view = _entities[id]
-		if view.kind != wanted_kind:
+		if view.kind != wanted_kind or not view.visible:
 			continue
 		if wanted_kind == KIND_MOB and view.hp <= 0:
 			continue
@@ -335,7 +379,7 @@ func _pick_entity(screen_pos: Vector2) -> Node3D:
 	var best: Node3D = null
 	var best_distance := PICK_RADIUS_PX
 	for view in _entities.values():
-		if view.entity_id == _local_id:
+		if view.entity_id == _local_id or not view.visible:
 			continue
 		var world: Vector3 = view.position + Vector3(0, 1.0, 0)
 		if _camera.is_position_behind(world):
@@ -355,6 +399,8 @@ func _on_entity_spawned(pkt) -> void:
 	var view := _make_entity(pkt.id, pkt.kind, pkt.name, pkt.hp, pkt.max_hp,
 		Vector2(pkt.x, pkt.y), pkt.yaw, false)
 	view.set_appearance(pkt.vnum, pkt.weapon)
+	if pkt.hp <= 0:
+		view.play_death()
 
 
 func _on_entity_despawned(id: int) -> void:
@@ -414,9 +460,11 @@ func _on_entity_died(id: int) -> void:
 		return
 	
 	if view.kind == KIND_PLAYER:
-		# The server respawns players instantly at the spawn point without
-		# tearing down their entity ID. Do not free them.
-		view.set_health(view.max_hp, view.max_hp)
+		# The server leaves the player dead until they request a respawn.
+		view.set_health(0, view.max_hp)
+		view.play_death()
+		if id == _local_id:
+			_show_respawn_ui()
 		return
 
 	# The server has already freed its slab slot and a respawn will arrive with
@@ -425,6 +473,10 @@ func _on_entity_died(id: int) -> void:
 	_entities.erase(id)
 	view.play_death_then_free()
 
+func _on_entity_invisible(id: int, invisible: bool) -> void:
+	var view = _entities.get(id)
+	if view != null:
+		view.set_invisible(invisible)
 
 func _on_ground_item_spawned(pkt) -> void:
 	var label: String = "%s x%d" % [pkt.name, pkt.count] if pkt.count > 1 else pkt.name
@@ -536,3 +588,22 @@ func _log(line: String) -> void:
 	if _log_lines.size() > 6:
 		_log_lines.pop_front()
 	_log_label.text = "\n".join(_log_lines)
+
+func _show_respawn_ui() -> void:
+	if _respawn_panel != null:
+		_respawn_panel.visible = true
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+
+func _on_respawn_here() -> void:
+	if _respawn_panel != null:
+		_respawn_panel.visible = false
+	var pkt := Packets.RespawnReq.new()
+	pkt.type = 0
+	Net.send(pkt)
+
+func _on_respawn_town() -> void:
+	if _respawn_panel != null:
+		_respawn_panel.visible = false
+	var pkt := Packets.RespawnReq.new()
+	pkt.type = 1
+	Net.send(pkt)

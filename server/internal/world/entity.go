@@ -95,6 +95,7 @@ type Entity struct {
 	// authoritative rows are in Postgres.
 	inventory  []InventoryEntry
 	lastSaveAt time.Time
+	invisibleUntil time.Time
 
 	// --- mob ---
 	spawnSlot    int

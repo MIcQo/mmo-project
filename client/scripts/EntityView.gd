@@ -317,6 +317,14 @@ func set_health(current: int, maximum: int) -> void:
 	hp = current
 	max_hp = maximum
 	_refresh_label()
+	if hp > 0 and _dying:
+		_dying = false
+		_play_locomotion()
+
+func set_invisible(invisible: bool) -> void:
+	# For simplicity, we just toggle visibility of the entire node.
+	# The server will clear this state when the timer expires or the player moves/attacks.
+	self.visible = not invisible
 
 
 func play_attack() -> void:
@@ -333,14 +341,17 @@ func play_pickup() -> void:
 	_play_once(ANIM_PICKUP, 0.9)
 
 
-# play_death_then_free lets the corpse finish falling over before it disappears.
-# The caller has already dropped this node from its entity map, so a respawn
-# arriving in the meantime cannot be affected by the delayed free.
-func play_death_then_free() -> void:
+func play_death() -> void:
 	_dying = true
 	set_targeted(false)
 	if _anim != null and _anim.has_animation(ANIM_DEATH):
 		_anim.play(ANIM_DEATH, 0.15)
+
+# play_death_then_free lets the corpse finish falling over before it disappears.
+# The caller has already dropped this node from its entity map, so a respawn
+# arriving in the meantime cannot be affected by the delayed free.
+func play_death_then_free() -> void:
+	play_death()
 	var timer := get_tree().create_timer(DEATH_LINGER)
 	timer.timeout.connect(queue_free)
 

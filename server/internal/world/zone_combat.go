@@ -34,6 +34,11 @@ func (z *Zone) tick() {
 			}
 			e.movesInTick = 0
 
+			if !e.invisibleUntil.IsZero() && now.After(e.invisibleUntil) {
+				e.invisibleUntil = time.Time{}
+				z.broadcastAround(e, &protocol.SetInvisible{ID: uint32(e.ID), Invisible: false}, 0)
+			}
+
 			z.tickRegen(e, dt)
 
 			if now.Sub(e.lastSaveAt) >= CheckpointInterval {
@@ -164,6 +169,9 @@ func (z *Zone) nearestPlayerWithin(e *Entity, radius float32) EntityID {
 		if z.coll.IsSafezone(other.X, other.Y) {
 			return
 		}
+		if !other.invisibleUntil.IsZero() && time.Now().Before(other.invisibleUntil) {
+			return // Invisible
+		}
 		if d := dist2D(e.X, e.Y, other.X, other.Y); d <= bestDist {
 			bestDist = d
 			best = id
@@ -205,6 +213,11 @@ func (z *Zone) onAttack(c CmdAttack) {
 		return
 	}
 	attacker.lastAttackAt = now
+
+	if !attacker.invisibleUntil.IsZero() {
+		attacker.invisibleUntil = time.Time{}
+		z.broadcastAround(attacker, &protocol.SetInvisible{ID: uint32(attacker.ID), Invisible: false}, 0)
+	}
 
 	set := z.data.Current()
 	def := 0
@@ -292,6 +305,51 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 func (z *Zone) onPlayerDeath(p *Entity) {
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
 	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+}
+
+func (z *Zone) onRespawnReq(c CmdRespawnReq) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer || p.HP > 0 {
+		return
+	}
+
+	p.HP = p.MaxHP / 2
+	if p.HP < 1 {
+		p.HP = 1
+	}
+
+	if c.Type == 1 { // 1 = Town, 0 = Here
+		p.X, p.Y = z.coll.SpawnX, z.coll.SpawnY
+	} else {
+		// Restart Here: 5 seconds of invisibility
+		p.invisibleUntil = time.Now().Add(5 * time.Second)
+	}
+	
+	p.moveBudget = PlayerMoveSpeed * MoveBudgetSeconds
+	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+
+	// Send MoveCorrect before broadcast to snap the client to the right place immediately
+	if p.conn != nil {
+		p.conn.Send(&protocol.MoveCorrect{Seq: p.lastMoveSeq, X: p.X, Y: p.Y})
+	}
+	// Broadcast movement so everyone sees them at the new location
+	z.moveEntity(p, &protocol.EntityMove{ID: uint32(p.ID), X: p.X, Y: p.Y, Yaw: p.Yaw})
+
+	// Broadcast negative damage (healing) to signal resurrection to the client and observers
+	z.broadcastAround(p, &protocol.Damage{
+		AttackerID: 0,
+		TargetID:   uint32(p.ID),
+		Damage:     -int32(p.HP),
+		TargetHP:   int32(p.HP),
+	}, 0)
+
+	if !p.invisibleUntil.IsZero() {
+		z.broadcastAround(p, &protocol.SetInvisible{ID: uint32(p.ID), Invisible: true}, 0)
+	}
 }
 
 // ---------------------------------------------------------------- pickup

@@ -30,6 +30,7 @@ const OP_INVENTORY := 0x020E
 const OP_ITEM_ADD := 0x020F
 const OP_PONG := 0x0210
 const OP_ENTITY_WEAPON := 0x0212
+const OP_SET_INVISIBLE := 0x0213
 const OP_SERVER_ERROR := 0x0211
 
 const OPCODE_NAME := {
@@ -60,6 +61,7 @@ const OPCODE_NAME := {
 	0x020F: "ItemAdd",
 	0x0210: "Pong",
 	0x0212: "EntityWeapon",
+	0x0213: "SetInvisible",
 	0x0211: "ServerError",
 }
 
@@ -358,6 +360,8 @@ class EnterWorld extends RefCounted:
 	var tile_size: float = 0.0
 	var vnum: int = 0
 	var weapon: int = 0
+	var hp: int = 0
+	var max_hp: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -372,6 +376,8 @@ class EnterWorld extends RefCounted:
 		w.put_float(tile_size)
 		w.put_u32(vnum)
 		w.put_u8(weapon)
+		w.put_32(hp)
+		w.put_32(max_hp)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		map_id = r.get_u16()
@@ -383,6 +389,8 @@ class EnterWorld extends RefCounted:
 		tile_size = r.get_float()
 		vnum = r.get_u32()
 		weapon = r.get_u8()
+		hp = r.get_32()
+		max_hp = r.get_32()
 
 class Spawn extends RefCounted:
 	const OPCODE := 0x0206
@@ -634,6 +642,22 @@ class EntityWeapon extends RefCounted:
 		id = r.get_u32()
 		weapon = r.get_u8()
 
+class SetInvisible extends RefCounted:
+	const OPCODE := 0x0213
+	var id: int = 0
+	var invisible: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(id)
+		w.put_u8(1 if invisible else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		id = r.get_u32()
+		invisible = r.get_u8() != 0
+
 class ServerError extends RefCounted:
 	const OPCODE := 0x0211
 	var code: int = 0
@@ -705,6 +729,8 @@ static func new_by_opcode(op: int):
 		return Packets.Pong.new()
 	elif op == 0x0212:
 		return Packets.EntityWeapon.new()
+	elif op == 0x0213:
+		return Packets.SetInvisible.new()
 	elif op == 0x0211:
 		return Packets.ServerError.new()
 	return null

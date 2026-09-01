@@ -84,11 +84,17 @@ type CmdPickup struct {
 	GroundID uint32
 }
 
-func (CmdEnter) isCmd()  {}
-func (CmdLeave) isCmd()  {}
-func (CmdMove) isCmd()   {}
-func (CmdAttack) isCmd() {}
-func (CmdPickup) isCmd() {}
+type CmdRespawnReq struct {
+	ConnID uint64
+	Type   uint8
+}
+
+func (CmdEnter) isCmd()      {}
+func (CmdLeave) isCmd()      {}
+func (CmdMove) isCmd()       {}
+func (CmdAttack) isCmd()     {}
+func (CmdPickup) isCmd()     {}
+func (CmdRespawnReq) isCmd() {}
 
 // ---------------------------------------------------------------- zone
 
@@ -279,6 +285,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onAttack(c)
 	case CmdPickup:
 		z.onPickup(c)
+	case CmdRespawnReq:
+		z.onRespawnReq(c)
 	}
 }
 
@@ -344,6 +352,8 @@ func (z *Zone) onEnter(c CmdEnter) {
 		TileSize: z.coll.TileSize,
 		Vnum:     uint32(e.Vnum),
 		Weapon:   uint8(e.Weapon),
+		HP:       int32(e.HP),
+		MaxHP:    int32(e.MaxHP),
 	})
 
 	// Inventory is sent before anything else so the bag is populated the moment
@@ -406,7 +416,7 @@ func (z *Zone) onMove(c CmdMove) {
 		return
 	}
 	e := z.slab.Get(id)
-	if e == nil || e.Kind != KindPlayer {
+	if e == nil || e.HP <= 0 || e.Kind != KindPlayer {
 		return
 	}
 
@@ -420,6 +430,11 @@ func (z *Zone) onMove(c CmdMove) {
 		return
 	}
 	e.lastMoveSeq = c.Seq
+
+	if !e.invisibleUntil.IsZero() && c.Moving {
+		e.invisibleUntil = time.Time{}
+		z.broadcastAround(e, &protocol.SetInvisible{ID: uint32(e.ID), Invisible: false}, 0)
+	}
 
 	// Server authority is two independent checks. Collision alone would let a
 	// client teleport across walkable ground; speed alone would let it walk

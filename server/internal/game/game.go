@@ -116,6 +116,8 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 		s.forward(c, sess, world.CmdAttack{ConnID: c.ID, TargetID: pkt.TargetID})
 	case *protocol.Pickup:
 		s.forward(c, sess, world.CmdPickup{ConnID: c.ID, GroundID: pkt.GroundID})
+	case *protocol.RespawnReq:
+		s.forward(c, sess, world.CmdRespawnReq{ConnID: c.ID, Type: pkt.Type})
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
