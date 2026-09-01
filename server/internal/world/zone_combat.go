@@ -3,6 +3,7 @@ package world
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"mmo/server/internal/db"
@@ -34,6 +35,11 @@ func (z *Zone) tick() {
 			}
 			e.movesInTick = 0
 
+			if !e.invisibleUntil.IsZero() && now.After(e.invisibleUntil) {
+				e.invisibleUntil = time.Time{}
+				z.broadcastAround(e, &protocol.SetInvisible{ID: uint32(e.ID), Invisible: false}, 0)
+			}
+
 			z.tickRegen(e, dt)
 
 			if now.Sub(e.lastSaveAt) >= CheckpointInterval {
@@ -44,9 +50,21 @@ func (z *Zone) tick() {
 		case KindMob:
 			z.tickMob(e, now, dt)
 			z.tickRegen(e, dt)
+
+		case KindGround:
+			// A drop with a pickup transaction in flight is left alone. The
+			// database decides that race, and expiring the entity underneath it
+			// would only make the outcome harder to follow.
+			if e.claimed || e.expiresAt.IsZero() || now.Before(e.expiresAt) {
+				return
+			}
+			// Collected, not removed: Slab.Each forbids freeing a slot from
+			// inside the walk.
+			z.deadBuf = append(z.deadBuf, e.ID)
 		}
 	})
 
+	z.expireGroundItems()
 	z.tickRespawns(now)
 }
 
@@ -80,56 +98,139 @@ func (z *Zone) tickRegen(e *Entity, dt float32) {
 
 // ---------------------------------------------------------------- mob AI
 
-// tickMob is the MVP brain: idle until a player comes close, chase, melee, and
-// walk home if dragged too far. Scripted AI is out of scope.
+// tickMob runs the brain and then makes sure the client is told when the mob
+// stopped. EntityMove carries Moving as a flag rather than a velocity, so a mob
+// that simply stops sending movement leaves every observer playing its walk
+// animation forever -- on the spot, which is what a mob standing in melee range
+// does most of the time.
 func (z *Zone) tickMob(e *Entity, now time.Time, dt float32) {
+	if !z.tickMobBrain(e, now, dt) {
+		z.haltMob(e)
+	}
+}
+
+// haltMob emits the single EntityMove that ends a mob's walk animation. It is a
+// no-op for a mob that was already standing still, so an idle field costs no
+// packets.
+func (z *Zone) haltMob(e *Entity) {
+	if !e.moving {
+		return
+	}
+	e.moving = false
+	z.moveEntity(e, &protocol.EntityMove{
+		ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: false,
+	})
+}
+
+// tickMobBrain is the MVP brain: idle until a player comes close, chase, melee,
+// and walk home if dragged too far. Scripted AI is out of scope. It reports
+// whether the mob actually moved this tick.
+func (z *Zone) tickMobBrain(e *Entity, now time.Time, dt float32) bool {
 	set := z.data.Current()
 	proto, ok := set.Mobs[e.Vnum]
 	if !ok || proto.MoveSpeed == 0 && proto.AggroRange == 0 {
-		return // passive dummy: nothing to simulate
+		return false // passive dummy: nothing to simulate
 	}
 
 	switch e.state {
 	case MobIdle:
+		// Rank alone decides who hunts. An ordinary mob waits to be provoked,
+		// and aggroMob is its only way out of idle; cursed and boss mobs go
+		// looking. Skipping the scan also keeps the common case off the AoI
+		// grid entirely, which is most of the mobs on the map.
+		if !proto.Aggressive() {
+			return false
+		}
 		if target := z.nearestPlayerWithin(e, proto.AggroRange); !target.IsZero() {
 			e.target = target
 			e.state = MobChasing
 		}
+		return false
 
 	case MobChasing:
 		target := z.slab.Get(e.target)
 		if target == nil || target.Kind != KindPlayer || target.HP <= 0 {
 			e.target = 0
 			e.state = MobReturning
-			return
+			return false
+		}
+		// The conditions that stop a mob acquiring a target also stop it
+		// keeping one. Without this a mob follows its victim into a safezone
+		// and beats on them there, where onAttack refuses to let them hit back.
+		if z.coll.IsSafezone(target.X, target.Y) || target.invisible(now) {
+			e.target = 0
+			e.state = MobReturning
+			return false
 		}
 		if dist2D(e.homeX, e.homeY, e.X, e.Y) > proto.ChaseRange {
 			e.target = 0
 			e.state = MobReturning
-			return
+			return false
 		}
 		gap := dist2D(e.X, e.Y, target.X, target.Y)
 		if gap <= proto.AttackRange {
+			// Standing in melee range is the state a mob spends most of a fight
+			// in, and it is not movement. Facing still has to be maintained --
+			// see faceTarget.
+			z.faceTarget(e, target.X, target.Y)
 			z.mobAttack(e, target, proto, now)
-			return
+			return false
 		}
-		z.stepToward(e, target.X, target.Y, proto.MoveSpeed*dt)
+		return z.stepToward(e, target.X, target.Y, proto.MoveSpeed*dt)
 
 	case MobReturning:
 		if dist2D(e.X, e.Y, e.homeX, e.homeY) < 0.5 {
 			e.state = MobIdle
-			return
+			return false
 		}
-		z.stepToward(e, e.homeX, e.homeY, proto.MoveSpeed*dt)
+		return z.stepToward(e, e.homeX, e.homeY, proto.MoveSpeed*dt)
 	}
+	return false
+}
+
+// yawEpsilon is how far a stationary mob's facing may drift before it is worth
+// a packet. Roughly three degrees: below that the client's own interpolation
+// covers the difference and the turn is not visible.
+const yawEpsilon = 0.05
+
+// faceTarget turns a mob toward its victim and tells everyone watching. The yaw
+// a mob broadcasts while chasing is its direction of travel, and once it stops
+// to swing, nothing updates that again -- so a player who walks around a mob
+// mid-fight sees it hitting the empty air where they used to be.
+//
+// e.Yaw is only ever assigned here alongside the broadcast, which makes it the
+// last heading observers were actually told about, not just an internal one.
+func (z *Zone) faceTarget(e *Entity, tx, ty float32) {
+	yaw := yawTo(e.X, e.Y, tx, ty)
+	if absF(yawDelta(yaw, e.Yaw)) < yawEpsilon {
+		return
+	}
+	e.Yaw = yaw
+	// The turn is broadcast as a stationary move, which doubles as the stop
+	// packet a mob owes on the tick it stops walking, so haltMob has nothing
+	// left to send.
+	e.moving = false
+	z.moveEntity(e, &protocol.EntityMove{
+		ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: false,
+	})
+}
+
+func absF(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 // stepToward moves an entity up to `step` units toward a target, refusing to
-// enter blocked tiles. Mobs obey the same collision map as players.
-func (z *Zone) stepToward(e *Entity, tx, ty, step float32) {
+// enter blocked tiles. Mobs obey the same collision map as players. It reports
+// whether the entity actually went anywhere: a mob wedged against a wall is
+// standing still as far as an observer is concerned, and must not be left
+// running on the spot.
+func (z *Zone) stepToward(e *Entity, tx, ty, step float32) bool {
 	d := dist2D(e.X, e.Y, tx, ty)
 	if d < 0.001 || step <= 0 {
-		return
+		return false
 	}
 	if step > d {
 		step = d
@@ -143,17 +244,26 @@ func (z *Zone) stepToward(e *Entity, tx, ty, step float32) {
 		} else if z.coll.Walkable(e.X, ny) {
 			nx = e.X
 		} else {
-			return
+			return false
 		}
+	}
+	// Sliding can resolve to the position the mob already occupies -- pressed
+	// straight into a wall, the only free axis is the one it is not trying to
+	// travel along. That is standing still, however the state machine reads it.
+	if nx == e.X && ny == e.Y {
+		return false
 	}
 	e.X, e.Y = nx, ny
 	e.Yaw = yawTo(e.X, e.Y, tx, ty)
+	e.moving = true
 	z.moveEntity(e, &protocol.EntityMove{ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: true})
+	return true
 }
 
 func (z *Zone) nearestPlayerWithin(e *Entity, radius float32) EntityID {
 	var best EntityID
 	bestDist := radius
+	now := time.Now()
 	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
 	z.grid.ForEach(z.cellsA, func(id EntityID) {
 		other := z.slab.Get(id)
@@ -164,6 +274,9 @@ func (z *Zone) nearestPlayerWithin(e *Entity, radius float32) EntityID {
 		if z.coll.IsSafezone(other.X, other.Y) {
 			return
 		}
+		if other.invisible(now) {
+			return // inside a respawn grace period
+		}
 		if d := dist2D(e.X, e.Y, other.X, other.Y); d <= bestDist {
 			bestDist = d
 			best = id
@@ -172,8 +285,56 @@ func (z *Zone) nearestPlayerWithin(e *Entity, radius float32) EntityID {
 	return best
 }
 
+// aggroMob points a mob at whoever just hit it. Proximity aggro alone is not
+// enough: a mob standing outside its aggro range, or one already walking home
+// after a broken leash, would otherwise absorb hits without ever fighting back.
+//
+// The leash is re-checked here rather than left to the next tick. A mob dragged
+// past its chase range would otherwise flip to MobChasing on every hit and back
+// to MobReturning on every tick, taking one step per hit and never arriving.
+func (z *Zone) aggroMob(mob, attacker *Entity) {
+	if mob.Kind != KindMob || mob.HP <= 0 {
+		return
+	}
+	if attacker.Kind != KindPlayer || attacker.HP <= 0 {
+		return
+	}
+	// Acquisition ignores players standing in a safezone and retaliation has to
+	// agree, or a mob aggros a target the very next tick is required to drop --
+	// wiggling one step homeward per hit instead of either fighting or leaving.
+	if z.coll.IsSafezone(attacker.X, attacker.Y) {
+		return
+	}
+	proto, ok := z.data.Current().Mobs[mob.Vnum]
+	if !ok {
+		return
+	}
+	// A mob with no move speed or no leash budget cannot chase anyone. Leaving
+	// it in its current state keeps the training dummy inert under fire, which
+	// is what the acceptance test relies on.
+	if proto.MoveSpeed <= 0 || proto.ChaseRange <= 0 {
+		return
+	}
+	if dist2D(mob.homeX, mob.homeY, mob.X, mob.Y) > proto.ChaseRange {
+		return
+	}
+	// Retargeting on every hit means the mob follows whoever hit it last,
+	// rather than staying locked on the player who happened to be nearest when
+	// it first woke up.
+	mob.target = attacker.ID
+	mob.state = MobChasing
+}
+
 // ---------------------------------------------------------------- combat
 
+// onAttack resolves one swing. A melee swing is an arc, not a spear: it lands on
+// every mob within PlayerAttackRange, not on whichever one the client had
+// selected. Entities do not collide with each other, so two mobs can stand on
+// the same spot; single-target melee left a player hitting one of them with no
+// way to say why the other never took damage.
+//
+// Attack.TargetID stays on the wire -- a bow needs to name its victim -- but
+// melee ignores it.
 func (z *Zone) onAttack(c CmdAttack) {
 	id, ok := z.byConn[c.ConnID]
 	if !ok {
@@ -184,38 +345,77 @@ func (z *Zone) onAttack(c CmdAttack) {
 		return
 	}
 
-	target := z.slab.Get(EntityID(c.TargetID))
-	if target == nil {
-		return
-	}
-	// No PvP at MVP. Without this check two players could kill each other and
-	// the safezone flag would mean nothing.
-	if target.Kind != KindMob || target.HP <= 0 {
-		return
-	}
-	if z.coll.IsSafezone(target.X, target.Y) {
-		return
-	}
-
 	now := time.Now()
 	if now.Sub(attacker.lastAttackAt) < PlayerAttackCooldown {
 		return
 	}
-	if dist2D(attacker.X, attacker.Y, target.X, target.Y) > PlayerAttackRange {
+
+	// Collect the victims before hitting any of them. applyDamage can kill a
+	// mob, and that frees its slab slot and removes it from the very cell list
+	// this walks -- the same rule Slab.Each documents.
+	z.idsBuf = z.mobsInReach(attacker, z.idsBuf)
+	if len(z.idsBuf) == 0 {
+		// Silence here is why attacking felt broken: the client acquires a
+		// target from further away than a swing reaches, plays the animation and
+		// starts its own cooldown, and nothing happens. Say so instead.
+		if attacker.conn != nil {
+			attacker.conn.Send(&protocol.ServerError{Code: 3, Message: "nothing in reach"})
+		}
 		return
 	}
 	attacker.lastAttackAt = now
 
+	if !attacker.invisibleUntil.IsZero() {
+		attacker.invisibleUntil = time.Time{}
+		z.broadcastAround(attacker, &protocol.SetInvisible{ID: uint32(attacker.ID), Invisible: false}, 0)
+	}
+
 	set := z.data.Current()
-	def := 0
-	if proto, ok := set.Mobs[target.Vnum]; ok {
-		def = proto.Defense
+	for _, tid := range z.idsBuf {
+		target := z.slab.Get(tid)
+		if target == nil || target.HP <= 0 {
+			continue // already killed earlier in this same swing
+		}
+		def := 0
+		if proto, ok := set.Mobs[target.Vnum]; ok {
+			def = proto.Defense
+		}
+		// Rolled per victim. Defenses differ, and one roll shared across a pack
+		// would turn a swing into a single lucky or unlucky event.
+		damage := z.rng.IntN(PlayerAttackMax-PlayerAttackMin+1) + PlayerAttackMin - def
+		if damage < 1 {
+			damage = 1
+		}
+		z.applyDamage(attacker, target, damage)
 	}
-	damage := z.rng.IntN(PlayerAttackMax-PlayerAttackMin+1) + PlayerAttackMin - def
-	if damage < 1 {
-		damage = 1
-	}
-	z.applyDamage(attacker, target, damage)
+}
+
+// mobsInReach appends every mob a swing would land on. PlayerAttackRange is well
+// inside GuaranteedVisionRadius, so the 3x3 neighbourhood is certain to hold all
+// of them; a longer reach would need a wider scan.
+//
+// Only mobs are collected, which is what keeps the MVP free of PvP: without
+// that, two players could kill each other and the safezone flag would mean
+// nothing.
+func (z *Zone) mobsInReach(attacker *Entity, out []EntityID) []EntityID {
+	out = out[:0]
+	z.cellsA = z.grid.Neighbourhood(attacker.cellIdx, z.cellsA)
+	z.grid.ForEach(z.cellsA, func(id EntityID) {
+		e := z.slab.Get(id)
+		if e == nil || e.Kind != KindMob || e.HP <= 0 {
+			return
+		}
+		// A mob standing in a safezone is unattackable, which is also what stops
+		// one spawned inside a town from being farmed there.
+		if z.coll.IsSafezone(e.X, e.Y) {
+			return
+		}
+		if dist2D(attacker.X, attacker.Y, e.X, e.Y) > PlayerAttackRange {
+			return
+		}
+		out = append(out, id)
+	})
+	return out
 }
 
 func (z *Zone) mobAttack(mob, target *Entity, proto *gamedata.Mob, now time.Time) {
@@ -223,7 +423,6 @@ func (z *Zone) mobAttack(mob, target *Entity, proto *gamedata.Mob, now time.Time
 		return
 	}
 	mob.lastAttackAt = now
-	mob.Yaw = yawTo(mob.X, mob.Y, target.X, target.Y)
 
 	damage := proto.AttackMin
 	if proto.AttackMax > proto.AttackMin {
@@ -249,6 +448,11 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	}, 0)
 
 	if target.HP > 0 {
+		// Being hit is itself an aggro trigger, so a player cannot whittle a
+		// mob down from outside its aggro range or while it walks home.
+		if target.Kind == KindMob {
+			z.aggroMob(target, attacker)
+		}
 		return
 	}
 	switch target.Kind {
@@ -257,6 +461,53 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	case KindPlayer:
 		z.onPlayerDeath(target)
 	}
+}
+
+// DropScatterRadius is how far from the body a stack lands. Several stacks
+// written at one point pile up into a single indistinguishable heap: picking one
+// up looks like an item that refuses to despawn while the inventory keeps
+// filling, because there is another underneath it. A melee swing that kills two
+// mobs standing on the same spot produces the same heap.
+//
+// Well inside PickupRange, so every piece of a scattered pile is still reachable
+// from where the player was standing when the mob died.
+const DropScatterRadius = 0.9
+
+// dropScatterSteps is how far in the radius is pulled when a spot is blocked. The
+// angle is kept and the stack is drawn toward the body, which always terminates
+// somewhere sensible: the mob was standing on a walkable tile.
+const dropScatterSteps = 4
+
+// scatterDrops returns one position per stack, spread evenly around a body.
+//
+// All n share a single random phase, which is the point: independent random
+// angles put two of three stacks on top of each other often enough to reproduce
+// the very heap this avoids. Even spacing guarantees they are 2*R*sin(pi/n)
+// apart. The phase itself is random so repeated kills on one spot do not all
+// produce the same rosette.
+func (z *Zone) scatterDrops(x, y float32, n int) [][2]float32 {
+	if n <= 0 {
+		return nil
+	}
+	out := make([][2]float32, 0, n)
+	phase := z.rng.Float64() * 2 * math.Pi
+	step := 2 * math.Pi / float64(n)
+	for i := 0; i < n; i++ {
+		angle := phase + step*float64(i)
+		cos := float32(math.Cos(angle))
+		sin := float32(math.Sin(angle))
+		placed := [2]float32{x, y}
+		for s := 0; s < dropScatterSteps; s++ {
+			r := DropScatterRadius * (1 - float32(s)/dropScatterSteps)
+			nx, ny := x+r*cos, y+r*sin
+			if z.coll.Walkable(nx, ny) {
+				placed = [2]float32{nx, ny}
+				break
+			}
+		}
+		out = append(out, placed)
+	}
+	return out
 }
 
 func (z *Zone) onMobDeath(mob, killer *Entity) {
@@ -268,9 +519,11 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 		// transaction commits (see handleReply). Announcing here would let a
 		// crash between broadcast and commit show players an item that does
 		// not exist.
-		for _, d := range set.RollDrops(proto.DropTable, z.rng) {
-			z.wr.CreateDrop(z.MapID, mob.X, mob.Y, d.Vnum, d.Count,
-				itemName(set, d.Vnum), uint64(mob.Vnum), z.replies)
+		rolled := set.RollDrops(proto.DropTable, z.rng)
+		at := z.scatterDrops(mob.X, mob.Y, len(rolled))
+		for i, d := range rolled {
+			z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
+				itemName(set, d.Vnum), z.groundTTL, uint64(mob.Vnum), z.replies)
 		}
 	}
 
@@ -292,6 +545,55 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 func (z *Zone) onPlayerDeath(p *Entity) {
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
 	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+}
+
+func (z *Zone) onRespawnReq(c CmdRespawnReq) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer || p.HP > 0 {
+		return
+	}
+
+	p.HP = p.MaxHP / 2
+	if p.HP < 1 {
+		p.HP = 1
+	}
+
+	if c.Type == 1 { // 1 = Town, 0 = Here
+		p.X, p.Y = z.coll.SpawnX, z.coll.SpawnY
+	} else {
+		// Restart Here: 5 seconds of invisibility
+		p.invisibleUntil = time.Now().Add(5 * time.Second)
+	}
+
+	p.moveBudget = PlayerMoveSpeed * MoveBudgetSeconds
+	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+
+	// Send MoveCorrect before broadcast to snap the client to the right place immediately
+	if p.conn != nil {
+		p.conn.Send(&protocol.MoveCorrect{Seq: p.lastMoveSeq, X: p.X, Y: p.Y})
+	}
+	// Broadcast movement so everyone sees them at the new location
+	z.moveEntity(p, &protocol.EntityMove{ID: uint32(p.ID), X: p.X, Y: p.Y, Yaw: p.Yaw})
+
+	// Broadcast negative damage (healing) to signal resurrection to the client and observers
+	z.broadcastAround(p, &protocol.Damage{
+		AttackerID: 0,
+		TargetID:   uint32(p.ID),
+		Damage:     -int32(p.HP),
+		TargetHP:   int32(p.HP),
+	}, 0)
+
+	if !p.invisibleUntil.IsZero() {
+		// Exclude the player themselves. The grace period is meant to hide them
+		// from everyone else; a client whose own character vanishes on respawn
+		// and only comes back when they walk reads as a broken revive, not as
+		// protection. Clearing invisibility still reaches them, harmlessly.
+		z.broadcastAround(p, &protocol.SetInvisible{ID: uint32(p.ID), Invisible: true}, p.ID)
+	}
 }
 
 // ---------------------------------------------------------------- pickup
@@ -348,7 +650,7 @@ func (z *Zone) onDropCommitted(r persist.DropResult) {
 		return
 	}
 	e := z.spawnGroundEntity(r.Ground.GroundID, r.Ground.InstanceID, r.Ground.Vnum,
-		r.Ground.Count, r.Name, r.Ground.X, r.Ground.Y)
+		r.Ground.Count, r.Name, r.Ground.X, r.Ground.Y, r.Ground.ExpiresAt)
 	if e == nil {
 		// The row is durable but the zone has no room to show it. It will
 		// reappear at the next restart via Boot's hydration.
@@ -435,6 +737,21 @@ func pickupErrorMessage(err error) string {
 	}
 }
 
+// expireGroundItems despawns the drops collected during the tick walk and has
+// the rows deleted. The entity goes first: the despawn is what a player sees,
+// and it must not wait on a database round trip.
+func (z *Zone) expireGroundItems() {
+	for _, id := range z.deadBuf {
+		e := z.slab.Get(id)
+		if e == nil || e.Kind != KindGround {
+			continue
+		}
+		groundID := e.groundID
+		z.removeGroundEntity(e)
+		z.wr.RemoveGroundItem(groundID)
+	}
+}
+
 func (z *Zone) removeGroundEntity(e *Entity) {
 	z.broadcastAround(e, despawnPacketFor(e), 0)
 	z.grid.Remove(e.cellIdx, e.ID)
@@ -444,12 +761,15 @@ func (z *Zone) removeGroundEntity(e *Entity) {
 // ---------------------------------------------------------------- spawning
 
 func (z *Zone) spawnGroundEntity(groundID, instanceID int64, vnum, count int,
-	name string, x, y float32) *Entity {
+	name string, x, y float32, expiresAt time.Time) *Entity {
 
 	e := z.slab.Alloc()
 	if e == nil {
 		return nil
 	}
+	// A hydrated drop keeps the deadline it was created with rather than getting
+	// a fresh lease, or a restart would be a way to keep items alive forever.
+	e.expiresAt = expiresAt
 	e.Kind = KindGround
 	e.Vnum = vnum
 	e.Name = name

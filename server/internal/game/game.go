@@ -116,6 +116,8 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 		s.forward(c, sess, world.CmdAttack{ConnID: c.ID, TargetID: pkt.TargetID})
 	case *protocol.Pickup:
 		s.forward(c, sess, world.CmdPickup{ConnID: c.ID, GroundID: pkt.GroundID})
+	case *protocol.RespawnReq:
+		s.forward(c, sess, world.CmdRespawnReq{ConnID: c.ID, Type: pkt.Type})
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
@@ -251,6 +253,10 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 		c.Send(&protocol.CreateCharacterResult{Reason: err.Error()})
 		return
 	}
+	if int(pkt.Appearance) >= world.PlayerAppearanceCount {
+		c.Send(&protocol.CreateCharacterResult{Reason: "invalid appearance"})
+		return
+	}
 
 	z, ok := s.zones[s.DefaultMapID]
 	if !ok {
@@ -260,7 +266,7 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 	spawnX, spawnY := z.SpawnPoint()
 
 	_, err := db.CreateCharacter(s.ctx, s.pool, sess.accountID, pkt.Name,
-		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP)
+		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP, int(pkt.Appearance))
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicateCharName) {
 			c.Send(&protocol.CreateCharacterResult{Reason: "that name is taken"})

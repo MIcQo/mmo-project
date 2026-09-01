@@ -131,6 +131,11 @@ func TestAcceptanceSpine(t *testing.T) {
 	// asynchronously, and only the spawn packet proves it has committed.
 	dummy := p1.approachDummyField(t)
 
+	// Drops left on the ground by earlier runs arrive on login, and one of those
+	// would satisfy every assertion below without this kill having produced
+	// anything at all. Ignore whatever was already lying there.
+	preexisting := groundIDsSeen(c1)
+
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		c1.Send(&protocol.Attack{TargetID: dummy.ID})
@@ -140,8 +145,8 @@ func TestAcceptanceSpine(t *testing.T) {
 		}
 	}
 	drop := c1.Await("GroundItemSpawn after the mob died", func(p protocol.Packet) bool {
-		_, ok := p.(*protocol.GroundItemSpawn)
-		return ok
+		g, ok := p.(*protocol.GroundItemSpawn)
+		return ok && !preexisting[g.GroundID]
 	}).(*protocol.GroundItemSpawn)
 	t.Logf("mob dropped %s x%d at (%.1f, %.1f)", drop.Name, drop.Count, drop.X, drop.Y)
 
@@ -257,9 +262,14 @@ func TestConcurrentPickupOverTheWire(t *testing.T) {
 		players[i] = &avatar{c: c, id: e.SelfID, x: e.X, y: e.Y}
 	}
 
-	killer := players[0]
+	killer, other := players[0], players[1]
 	dummy := killer.approachDummyField(t)
-	players[1].walkTo(t, dummy.X+1, dummy.Y)
+	other.walkTo(t, dummy.X+1, dummy.Y)
+
+	// Un-looted drops from earlier runs are still lying in this field and are
+	// sent on login, so "the first GroundItemSpawn" is not necessarily this
+	// kill's. Note what is already on the ground and ignore all of it.
+	preexisting := groundIDsSeen(killer.c)
 
 	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
@@ -269,13 +279,19 @@ func TestConcurrentPickupOverTheWire(t *testing.T) {
 			break
 		}
 	}
-	drop := killer.c.Await("GroundItemSpawn", func(p protocol.Packet) bool {
-		_, ok := p.(*protocol.GroundItemSpawn)
-		return ok
-	}).(*protocol.GroundItemSpawn)
+	// A melee swing hits every dummy in reach, so one kill can scatter drops
+	// across the field. The race is only a race over a drop both players can
+	// actually reach; the margin keeps a borderline distance from deciding it.
+	const reachable = world.PickupRange - 0.3
+	drop := killer.c.Await("a fresh GroundItemSpawn within reach of both players",
+		func(p protocol.Packet) bool {
+			g, ok := p.(*protocol.GroundItemSpawn)
+			return ok && !preexisting[g.GroundID] &&
+				dist(g.X, g.Y, killer.x, killer.y) < reachable &&
+				dist(g.X, g.Y, other.x, other.y) < reachable
+		}).(*protocol.GroundItemSpawn)
 
 	// Both clients must be looking at the same drop before they race for it.
-	other := players[1]
 	otherDrop := other.c.Await("GroundItemSpawn for the second player", func(p protocol.Packet) bool {
 		g, ok := p.(*protocol.GroundItemSpawn)
 		return ok && dist(g.X, g.Y, drop.X, drop.Y) < 0.01
@@ -301,6 +317,7 @@ func TestConcurrentPickupOverTheWire(t *testing.T) {
 			winners++
 		}
 	}
+
 	if winners != 1 {
 		t.Fatalf("%d players were told they picked the item up, want exactly 1", winners)
 	}
@@ -317,6 +334,521 @@ func TestConcurrentPickupOverTheWire(t *testing.T) {
 	}
 }
 
+// TestMobFightsBackWhenHit is the behaviour a player actually feels: a mob left
+// alone stays put, and a mob that gets hit comes after them and hits back.
+//
+// The Skeleton Acolyte has aggro_range 0, so nothing but the player's own
+// attack can start the fight. That makes it a clean probe of retaliation
+// specifically, rather than of the proximity aggro the other skeletons have.
+func TestMobFightsBackWhenHit(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "aggro" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'aggro%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Agg" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	// A swing with nothing in reach used to be dropped in silence while the
+	// client played the animation and started its own cooldown. The spawn point
+	// is the one place on the map no spawn region comes within a swing of.
+	c.Send(&protocol.Attack{TargetID: 0})
+	c.Await("the server explaining a swing that hit nothing", func(pk protocol.Packet) bool {
+		e, ok := pk.(*protocol.ServerError)
+		return ok && e.Message == "nothing in reach"
+	})
+
+	p.walkTo(t, acolyteFieldX, acolyteFieldY)
+	mob := c.Await("Spawn of a Skeleton Acolyte", func(pk protocol.Packet) bool {
+		s, ok := pk.(*protocol.Spawn)
+		return ok && s.Name == "Skeleton Acolyte" && s.HP > 0
+	}).(*protocol.Spawn)
+
+	// Approach from the far side of the field. Closing from the spawn side
+	// could leave the player standing inside the town safezone, where a mob is
+	// required to drop its target.
+	p.walkTo(t, mob.X-1.2, mob.Y)
+
+	hurtByMob := func(pk protocol.Packet) bool {
+		d, ok := pk.(*protocol.Damage)
+		return ok && d.TargetID == p.id && d.AttackerID == mob.ID && d.Damage > 0
+	}
+
+	// aggro_range 0 means standing in melee range is not provocation.
+	c.ExpectNone("an attack from a mob that was never hit", 1500*time.Millisecond, hurtByMob)
+
+	// Land one hit. The attack is retried because a single Attack can be
+	// refused on cooldown or range without that being a failure.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Send(&protocol.Attack{TargetID: mob.ID})
+		time.Sleep(200 * time.Millisecond)
+		if c.Seen(func(pk protocol.Packet) bool {
+			d, ok := pk.(*protocol.Damage)
+			return ok && d.TargetID == mob.ID && d.Damage > 0
+		}) {
+			break
+		}
+	}
+
+	// Retreat, so chasing is the only thing that can produce a mob EntityMove.
+	// The mob starts at its spawn point and this stays well inside chase_range.
+	p.walkTo(t, mob.X-6, mob.Y)
+	// Moving distinguishes travel from a turn on the spot: both ride on
+	// EntityMove, and only the first one proves it chased.
+	moved := c.Await("EntityMove for the mob that was hit", func(pk protocol.Packet) bool {
+		m, ok := pk.(*protocol.EntityMove)
+		return ok && m.ID == mob.ID && m.Moving
+	}).(*protocol.EntityMove)
+	if dist(moved.X, moved.Y, mob.X, mob.Y) < 0.01 {
+		t.Fatal("the mob broadcast a move without actually going anywhere")
+	}
+	t.Logf("mob chased from (%.1f, %.1f) to (%.1f, %.1f)", mob.X, mob.Y, moved.X, moved.Y)
+
+	hit := c.Await("the mob hitting back", hurtByMob).(*protocol.Damage)
+	t.Logf("mob caught up and hit for %d, leaving the player on %d HP", hit.Damage, hit.TargetHP)
+
+	// Moving is a flag, not a velocity: a mob that arrives and simply stops
+	// sending movement leaves the client running its walk animation on the spot
+	// for as long as the fight lasts.
+	// Away from where it spawned, so this is the stop at the end of the chase
+	// and not the turn it made when the player first hit it.
+	stopped := c.Await("the mob reporting that it stopped", func(pk protocol.Packet) bool {
+		m, ok := pk.(*protocol.EntityMove)
+		return ok && m.ID == mob.ID && !m.Moving && dist(m.X, m.Y, mob.X, mob.Y) > 0.5
+	}).(*protocol.EntityMove)
+	t.Logf("mob came to rest at (%.1f, %.1f) and said so", stopped.X, stopped.Y)
+
+	// Walk a quarter turn around it, staying inside its reach so it has no need
+	// to step. Yaw is only broadcast with movement, so a mob that never turns on
+	// the spot goes on swinging at where the player used to be.
+	p.walkTo(t, stopped.X, stopped.Y-1.2)
+	turned := c.Await("the mob turning on the spot to follow the player",
+		func(pk protocol.Packet) bool {
+			m, ok := pk.(*protocol.EntityMove)
+			return ok && m.ID == mob.ID && !m.Moving && absF32(yawGap(m.Yaw, stopped.Yaw)) > 1.0
+		}).(*protocol.EntityMove)
+	t.Logf("mob turned from yaw %.2f to %.2f without moving", stopped.Yaw, turned.Yaw)
+}
+
+// yawGap is the shortest signed turn between two headings, which wrap at +/-pi.
+func yawGap(a, b float32) float32 {
+	d := math.Mod(float64(a-b), 2*math.Pi)
+	if d > math.Pi {
+		d -= 2 * math.Pi
+	} else if d < -math.Pi {
+		d += 2 * math.Pi
+	}
+	return float32(d)
+}
+
+func absF32(v float32) float32 {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// TestAggressiveMobAttacksOnSight is the inverse of TestMobFightsBackWhenHit:
+// nothing is provoked, the player never sends a single Attack, and a mob comes
+// for them anyway. That is the only wire-level proof that rank cursed means
+// something, since every other mob on the map now waits to be hit.
+func TestAggressiveMobAttacksOnSight(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "cursed" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'cursed%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Cur" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	p.walkTo(t, cursedFieldX, cursedFieldY)
+	c.Await("Spawn of a Cursed Skeleton", func(pk protocol.Packet) bool {
+		s, ok := pk.(*protocol.Spawn)
+		return ok && s.Name == "Cursed Skeleton" && s.HP > 0
+	})
+
+	// AttackerID 0 is the server healing the player, which regeneration emits
+	// as negative damage; a positive hit from a real entity is an attack.
+	hit := c.Await("an unprovoked attack", func(pk protocol.Packet) bool {
+		d, ok := pk.(*protocol.Damage)
+		return ok && d.TargetID == p.id && d.AttackerID != 0 && d.Damage > 0
+	}).(*protocol.Damage)
+
+	// Seen must be called outside the Await predicate: Await holds the client
+	// mutex while it evaluates, and Seen takes the same one.
+	attackerIsCursed := c.Seen(func(pk protocol.Packet) bool {
+		s, ok := pk.(*protocol.Spawn)
+		return ok && s.ID == hit.AttackerID && s.Name == "Cursed Skeleton"
+	})
+	if !attackerIsCursed {
+		t.Fatalf("entity %d attacked unprovoked but is not a Cursed Skeleton", hit.AttackerID)
+	}
+	t.Logf("a Cursed Skeleton closed in unprovoked and hit for %d, player on %d HP",
+		hit.Damage, hit.TargetHP)
+}
+
+// TestRespawnDoesNotHideYouFromYourself covers the revive grace period from
+// both sides at once. Restart-here makes a player briefly invisible; that is
+// for everyone else. A client whose own character disappears until they happen
+// to walk somewhere has no way to tell a grace period from a broken revive.
+func TestRespawnDoesNotHideYouFromYourself(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'revive%'`)
+	})
+
+	login := func(tag string) *avatar {
+		t.Helper()
+		user := "revive" + tag + suffix
+		c := Dial(t, srv.Addr)
+		c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+		c.AwaitOp(protocol.OpCreateAccountResult)
+		c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+		c.AwaitOp(protocol.OpLoginResult)
+		c.Send(&protocol.CreateCharacter{Name: "Rev" + tag + suffix})
+		c.AwaitOp(protocol.OpCreateCharacterResult)
+		list := awaitPopulatedCharList(c)
+		c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+		e := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+		c.AwaitOp(protocol.OpInventory)
+		return &avatar{c: c, id: e.SelfID, x: e.X, y: e.Y}
+	}
+
+	victim := login("a")
+	watcher := login("b")
+	// The latecomer stays at the spawn point, one area-of-interest row away from
+	// the cursed field, so it cannot see the victim at all until it walks south.
+	latecomer := login("c")
+
+	// The watcher stands just inside the town safezone: close enough to the
+	// cursed field to stay in the victim's area of interest, and unaggroable,
+	// so the mobs killing the victim never come for the witness.
+	watcher.walkTo(t, 128, 126)
+	watcher.c.Await("Spawn of the victim", func(pk protocol.Packet) bool {
+		s, ok := pk.(*protocol.Spawn)
+		return ok && s.ID == victim.id
+	})
+
+	// Walking into the cursed field and standing there is the one way a test
+	// can die: the mobs there attack on sight and out-damage regeneration.
+	victim.walkTo(t, cursedFieldX, cursedFieldY)
+	deadline := time.Now().Add(90 * time.Second)
+	for time.Now().Before(deadline) && !victim.sawDeathOf(victim.id) {
+		time.Sleep(250 * time.Millisecond)
+	}
+	if !victim.sawDeathOf(victim.id) {
+		t.Fatal("the cursed field did not kill a player standing still in it for 90s")
+	}
+	t.Log("victim was killed by the cursed field")
+
+	victim.c.Send(&protocol.RespawnReq{Type: 0}) // 0 = restart here
+
+	// The revive itself arrives as negative damage, and is the point after
+	// which the client must be able to see its own character.
+	victim.c.Await("the revive", func(pk protocol.Packet) bool {
+		d, ok := pk.(*protocol.Damage)
+		return ok && d.TargetID == victim.id && d.Damage < 0 && d.TargetHP > 0
+	})
+
+	// Everyone else is told to hide them...
+	watcher.c.Await("SetInvisible for the revived player", func(pk protocol.Packet) bool {
+		v, ok := pk.(*protocol.SetInvisible)
+		return ok && v.ID == victim.id && v.Invisible
+	})
+	// A client that comes into range partway through the grace period never saw
+	// that SetInvisible. Spawn has to carry the state, or the one player the
+	// grace period is supposed to hide from is the one who can see them.
+	latecomer.walkTo(t, 128, 126)
+	latecomer.c.Await("Spawn of the revived player, marked invisible", func(pk protocol.Packet) bool {
+		sp, ok := pk.(*protocol.Spawn)
+		return ok && sp.ID == victim.id && sp.Invisible
+	})
+
+	// ...but the revived client is not told to hide itself.
+	victim.c.ExpectNone("SetInvisible aimed at the reviving player's own character",
+		2*time.Second, func(pk protocol.Packet) bool {
+			v, ok := pk.(*protocol.SetInvisible)
+			return ok && v.ID == victim.id && v.Invisible
+		})
+	t.Log("the grace period hid the player from both onlookers but not from themselves")
+}
+
+// TestOneSwingHitsThePackOverTheWire is the reported bug end to end: mobs do not
+// collide with each other, so they pile onto a player, and single-target melee
+// left them hitting one of the pile with nothing on screen to explain why the
+// rest were untouched. A swing is an arc.
+//
+// Exactly one Attack is sent in this test. The attack cooldown makes that
+// enforceable, so every hit credited to the player came from that single swing.
+func TestOneSwingHitsThePackOverTheWire(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "sweep" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'sweep%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Swp" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	// The cursed field is the one place a pack forms on its own: its mobs aggro
+	// on sight and converge.
+	p.walkTo(t, cursedFieldX, cursedFieldY)
+
+	// Wait until two different mobs have landed a hit. Every mob reaches less
+	// far than a player does (TestNoMobOutreachesThePlayer), so anything that
+	// can hit the player is inside the player's own swing.
+	attackers := map[uint32]bool{}
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) && len(attackers) < 2 {
+		c.Scan(func(pk protocol.Packet) {
+			if d, ok := pk.(*protocol.Damage); ok && d.TargetID == p.id && d.AttackerID != 0 && d.Damage > 0 {
+				attackers[d.AttackerID] = true
+			}
+		})
+		time.Sleep(200 * time.Millisecond)
+	}
+	if len(attackers) < 2 {
+		t.Fatalf("only %d mob(s) closed on the player, so there is no pack to sweep", len(attackers))
+	}
+
+	c.Send(&protocol.Attack{TargetID: 0}) // the one and only swing
+
+	victims := map[uint32]bool{}
+	deadline = time.Now().Add(8 * time.Second)
+	for time.Now().Before(deadline) && len(victims) < 2 {
+		victims = map[uint32]bool{}
+		c.Scan(func(pk protocol.Packet) {
+			if d, ok := pk.(*protocol.Damage); ok && d.AttackerID == p.id && d.Damage > 0 {
+				victims[d.TargetID] = true
+			}
+		})
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(victims) < 2 {
+		t.Fatalf("one swing damaged %d mob(s) while %d were in melee range of the player",
+			len(victims), len(attackers))
+	}
+	t.Logf("one swing landed on %d mobs at once", len(victims))
+}
+
+// TestDropsExpireAndTheRowGoesWithThem runs against a server configured with a
+// few seconds of drop lifetime instead of the usual minutes. Watching the
+// despawn alone would pass for a zone that simply forgot the entity, so the
+// Postgres row is checked too: that is the difference between a drop expiring
+// and the server leaking one.
+func TestDropsExpireAndTheRowGoesWithThem(t *testing.T) {
+	const ttl = 4 * time.Second
+	srv := StartServerWithGroundTTL(t, ttl)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "expire" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'expire%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Exp" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	dummy := p.approachDummyField(t)
+	preexisting := groundIDsSeen(c)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Send(&protocol.Attack{TargetID: dummy.ID})
+		time.Sleep(200 * time.Millisecond)
+		if p.sawDeathOf(dummy.ID) {
+			break
+		}
+	}
+	drop := c.Await("a fresh GroundItemSpawn", func(pk protocol.Packet) bool {
+		g, ok := pk.(*protocol.GroundItemSpawn)
+		return ok && !preexisting[g.GroundID]
+	}).(*protocol.GroundItemSpawn)
+
+	// It is really on the ground and really in the database before anything
+	// expires, or the assertions below would pass against a drop that never was.
+	var rows int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM ground_items g JOIN item_instances i ON i.id = g.item_instance_id
+		 WHERE g.map_id = 1 AND i.vnum = $1 AND abs(g.x - $2) < 0.01 AND abs(g.y - $3) < 0.01`,
+		drop.Vnum, drop.X, drop.Y).Scan(&rows); err != nil {
+		t.Fatalf("count ground rows: %v", err)
+	}
+	if rows == 0 {
+		t.Fatal("the drop was announced but is not in the database")
+	}
+
+	// Deliberately do not pick it up.
+	c.Await("GroundItemRemove when the lifetime runs out", func(pk protocol.Packet) bool {
+		g, ok := pk.(*protocol.GroundItemRemove)
+		return ok && g.GroundID == drop.GroundID
+	})
+
+	// The despawn is broadcast before the delete is enqueued, so give the write
+	// a moment to land rather than assuming the two are simultaneous.
+	var remaining int
+	rowsGone := false
+	for i := 0; i < 40 && !rowsGone; i++ {
+		if err := pool.QueryRow(context.Background(),
+			`SELECT count(*) FROM ground_items g JOIN item_instances i ON i.id = g.item_instance_id
+			 WHERE g.map_id = 1 AND i.vnum = $1 AND abs(g.x - $2) < 0.01 AND abs(g.y - $3) < 0.01`,
+			drop.Vnum, drop.X, drop.Y).Scan(&remaining); err != nil {
+			t.Fatalf("count ground rows: %v", err)
+		}
+		rowsGone = remaining == 0
+		if !rowsGone {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if !rowsGone {
+		t.Fatal("the drop despawned for the client but its row is still in Postgres")
+	}
+	t.Logf("drop %d despawned after %s and its row went with it", drop.GroundID, ttl)
+}
+
+// TestMultipleDropsFromOneKillAreSeparateAndLootable is the reported bug: every
+// stack from a kill was written at the body's exact position, so they piled into
+// one heap. Each pickup really did add an item and really did despawn an entity
+// -- there was simply another item underneath, so it looked like an item that
+// would not despawn while the inventory filled up.
+//
+// The Training Dummy drops two guaranteed stacks, so one kill is enough.
+func TestMultipleDropsFromOneKillAreSeparateAndLootable(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "pile" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'pile%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Pil" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	dummy := p.approachDummyField(t)
+	preexisting := groundIDsSeen(c)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Send(&protocol.Attack{TargetID: dummy.ID})
+		time.Sleep(200 * time.Millisecond)
+		if p.sawDeathOf(dummy.ID) {
+			break
+		}
+	}
+
+	// Both drop transactions commit independently, so wait for the second.
+	var fresh []*protocol.GroundItemSpawn
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && len(fresh) < 2 {
+		fresh = fresh[:0]
+		c.Scan(func(pk protocol.Packet) {
+			if g, ok := pk.(*protocol.GroundItemSpawn); ok && !preexisting[g.GroundID] {
+				fresh = append(fresh, g)
+			}
+		})
+		if len(fresh) < 2 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if len(fresh) < 2 {
+		t.Fatalf("one kill produced %d drops, want at least 2 to test a pile", len(fresh))
+	}
+
+	// The heap itself. Two stacks on one point are indistinguishable on screen.
+	for i := range fresh {
+		for j := i + 1; j < len(fresh); j++ {
+			d := dist(fresh[i].X, fresh[i].Y, fresh[j].X, fresh[j].Y)
+			if d < 0.5 {
+				t.Errorf("drops %d and %d landed %.3f apart, close enough to look like one item",
+					fresh[i].GroundID, fresh[j].GroundID, d)
+			}
+		}
+	}
+
+	// And every one of them can actually be looted: an ItemAdd and a despawn.
+	for _, g := range fresh {
+		p.walkTo(t, g.X, g.Y)
+		c.Send(&protocol.Pickup{GroundID: g.GroundID})
+		c.Await("ItemAdd for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
+			it, ok := pk.(*protocol.ItemAdd)
+			return ok && it.Vnum == g.Vnum
+		})
+		c.Await("GroundItemRemove for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
+			r, ok := pk.(*protocol.GroundItemRemove)
+			return ok && r.GroundID == g.GroundID
+		})
+	}
+	t.Logf("one kill scattered %d stacks; each was looted and despawned", len(fresh))
+}
+
 // ---------------------------------------------------------------- helpers
 
 // Landmarks from cmd/mapgen and spawns.yaml. If those move, these must too.
@@ -329,7 +861,31 @@ const (
 	// spawns.yaml -- move one and this must move with it.
 	dummyFieldX = 134.0
 	dummyFieldY = 128.0
+
+	// The Skeleton Acolyte field, north-west of spawn and on the opposite side
+	// from the dummies. Mirrors the 1004 region in spawns.yaml.
+	acolyteFieldX = 118.0
+	acolyteFieldY = 140.0
+
+	// The Cursed Skeleton field, due south. These are rank cursed: they attack
+	// on sight, which is the whole point of walking into it. Mirrors the 1005
+	// region in spawns.yaml.
+	cursedFieldX = 128.0
+	cursedFieldY = 112.0
 )
+
+// groundIDsSeen is the set of ground items this client has already been told
+// about. Drops are durable and nothing ever removes an un-looted one, so a field
+// the suite has killed things in before is littered with them.
+func groundIDsSeen(c *Client) map[uint32]bool {
+	seen := map[uint32]bool{}
+	c.Scan(func(pk protocol.Packet) {
+		if g, ok := pk.(*protocol.GroundItemSpawn); ok {
+			seen[g.GroundID] = true
+		}
+	})
+	return seen
+}
 
 // awaitPopulatedCharList waits for a character list that actually has entries.
 // A bare wait on the opcode would match the empty list sent at login.

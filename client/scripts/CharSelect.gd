@@ -3,8 +3,15 @@ extends Control
 
 var _list: ItemList
 var _name_field: LineEdit
+var _class_pick: OptionButton
+var _gender_pick: OptionButton
 var _status: Label
 var _chars: Array = []
+
+# Class order here * 2 + gender must equal the wire appearance index and the
+# PLAYER_MODELS order in EntityView.gd / world.PlayerAppearanceCount.
+const CLASSES := ["Warrior", "Assassin", "Sura", "Shaman"]
+const GENDERS := ["Male", "Female"]
 
 # The server pushes a character list on login *and* answers the CharListReq this
 # screen sends, so char_list can fire twice. Without this guard the autologin
@@ -42,6 +49,19 @@ func _ready() -> void:
 	enter_btn.text = "Enter world"
 	enter_btn.pressed.connect(_on_enter_pressed)
 	box.add_child(enter_btn)
+
+	var look := HBoxContainer.new()
+	box.add_child(look)
+	_class_pick = OptionButton.new()
+	for c in CLASSES:
+		_class_pick.add_item(c)
+	_class_pick.selected = 0
+	look.add_child(_class_pick)
+	_gender_pick = OptionButton.new()
+	for g in GENDERS:
+		_gender_pick.add_item(g)
+	_gender_pick.selected = 0
+	look.add_child(_gender_pick)
 
 	var row := HBoxContainer.new()
 	box.add_child(row)
@@ -114,8 +134,10 @@ func _on_create_pressed() -> void:
 		return
 	var pkt := Packets.CreateCharacter.new()
 	pkt.name = wanted
+	pkt.appearance = _class_pick.selected * GENDERS.size() + _gender_pick.selected
 	Net.send(pkt)
-	_status.text = "Creating %s..." % wanted
+	_status.text = "Creating %s the %s %s..." % [
+		wanted, GENDERS[_gender_pick.selected], CLASSES[_class_pick.selected]]
 
 
 func _on_create_result(ok: bool, reason: String) -> void:

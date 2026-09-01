@@ -22,6 +22,7 @@ signal move_corrected(pkt)
 signal entity_weapon_changed(id: int, weapon: int)
 signal entity_damaged(pkt)
 signal entity_died(id: int)
+signal entity_invisible(id: int, invisible: bool)
 
 signal ground_item_spawned(pkt)
 signal ground_item_removed(ground_id: int)
@@ -189,6 +190,8 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			entity_damaged.emit(pkt)
 		Packets.OP_DIE:
 			entity_died.emit(pkt.id)
+		Packets.OP_SET_INVISIBLE:
+			entity_invisible.emit(pkt.id, pkt.invisible)
 		Packets.OP_GROUND_ITEM_SPAWN:
 			ground_item_spawned.emit(pkt)
 		Packets.OP_GROUND_ITEM_REMOVE:

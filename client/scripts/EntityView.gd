@@ -30,18 +30,28 @@ const WEAPON_BONE := "handslot.r"
 #
 # Body meshes are named `<Model>_Body`, `<Model>_Head` and so on; props are not.
 # Matching on the body-part suffix keeps every part of the character and hides
-# everything else, across all eight models.
+# everything else. KayKit mob rigs use the anatomical suffixes; the exported
+# Metin2 player bodies (tools/blender/export_metin2.py) use `_Body` / `_Head` /
+# `_Hair`.
 const BODY_PART_SUFFIXES := [
-	"_Body", "_Head", "_Skull", "_Jaw", "_Eyes",
+	"_Body", "_Head", "_Hair", "_Skull", "_Jaw", "_Eyes",
 	"_Hat", "_Helmet", "_Hood", "_Cape", "_Cloak",
 	"_ArmLeft", "_ArmRight", "_LegLeft", "_LegRight",
 ]
 
+# Indexed by CreateCharacter.appearance (0..7), which the server stores and
+# echoes back as the player entity's vnum. Order is the wire contract -- it
+# must match the class/gender picker in CharSelect.gd and
+# world.PlayerAppearanceCount on the server.
 const PLAYER_MODELS := [
-	"res://assets/models/characters/Knight.glb",
-	"res://assets/models/characters/Rogue.glb",
-	"res://assets/models/characters/Mage.glb",
-	"res://assets/models/characters/Barbarian.glb",
+	"res://assets/models/characters/Warrior_M.glb",
+	"res://assets/models/characters/Warrior_F.glb",
+	"res://assets/models/characters/Assassin_M.glb",
+	"res://assets/models/characters/Assassin_F.glb",
+	"res://assets/models/characters/Sura_M.glb",
+	"res://assets/models/characters/Sura_F.glb",
+	"res://assets/models/characters/Shaman_M.glb",
+	"res://assets/models/characters/Shaman_F.glb",
 ]
 
 # Mob proto vnum -> model. Unlisted vnums fall back to the minion.
@@ -49,9 +59,20 @@ const MOB_MODELS := {
 	1001: "res://assets/models/mobs/Skeleton_Minion.glb",
 	1002: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1003: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	1004: "res://assets/models/mobs/Skeleton_Mage.glb",
+	1005: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	1006: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1099: "res://assets/models/mobs/Skeleton_Minion.glb",
 }
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
+
+# Mob proto vnum -> body scale. Aggressive mobs attack on sight, so a player has
+# to be able to tell one apart before walking into its aggro range. The boss
+# shares the warrior model with the cursed skeletons and is told apart by size.
+const MOB_SCALES := {
+	1006: 1.6,
+}
+const MOB_DEFAULT_SCALE := 1.0
 
 const WEAPON_MODELS := {
 	WEAPON_SWORD_1H: "res://assets/models/weapons/sword_1handed.gltf",
@@ -165,6 +186,11 @@ func _load_model() -> void:
 		_weapon_holder = null
 		_weapon_node = null
 	_model = packed.instantiate()
+	# Every mob model imports with a Node3D root, but the cast keeps a content
+	# change that does not from taking the whole entity down at spawn time.
+	var body := _model as Node3D
+	if body != null:
+		body.scale = Vector3.ONE * _model_scale()
 	add_child(_model)
 	# Must run before the weapon is attached, so the scan cannot see it.
 	_hide_builtin_props(_model)
@@ -191,6 +217,12 @@ func _hide_builtin_props(node: Node) -> void:
 			(node as MeshInstance3D).visible = false
 	for child in node.get_children():
 		_hide_builtin_props(child)
+
+
+func _model_scale() -> float:
+	if kind == KIND_MOB:
+		return MOB_SCALES.get(appearance, MOB_DEFAULT_SCALE)
+	return MOB_DEFAULT_SCALE
 
 
 func _model_path() -> String:
@@ -261,8 +293,11 @@ func _attach_weapon() -> void:
 func _build_target_ring() -> void:
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
-	torus.inner_radius = 0.55
-	torus.outer_radius = 0.7
+	# The ring tracks the body scale; a boss with a minion-sized ring reads as a
+	# rendering bug rather than as a big skeleton.
+	var scale_factor := _model_scale()
+	torus.inner_radius = 0.55 * scale_factor
+	torus.outer_radius = 0.7 * scale_factor
 	ring.mesh = torus
 	ring.position.y = 0.05
 	var material := StandardMaterial3D.new()
@@ -317,6 +352,14 @@ func set_health(current: int, maximum: int) -> void:
 	hp = current
 	max_hp = maximum
 	_refresh_label()
+	if hp > 0 and _dying:
+		_dying = false
+		_play_locomotion()
+
+func set_invisible(invisible: bool) -> void:
+	# For simplicity, we just toggle visibility of the entire node.
+	# The server will clear this state when the timer expires or the player moves/attacks.
+	self.visible = not invisible
 
 
 func play_attack() -> void:
@@ -333,14 +376,17 @@ func play_pickup() -> void:
 	_play_once(ANIM_PICKUP, 0.9)
 
 
-# play_death_then_free lets the corpse finish falling over before it disappears.
-# The caller has already dropped this node from its entity map, so a respawn
-# arriving in the meantime cannot be affected by the delayed free.
-func play_death_then_free() -> void:
+func play_death() -> void:
 	_dying = true
 	set_targeted(false)
 	if _anim != null and _anim.has_animation(ANIM_DEATH):
 		_anim.play(ANIM_DEATH, 0.15)
+
+# play_death_then_free lets the corpse finish falling over before it disappears.
+# The caller has already dropped this node from its entity map, so a respawn
+# arriving in the meantime cannot be affected by the delayed free.
+func play_death_then_free() -> void:
+	play_death()
 	var timer := get_tree().create_timer(DEATH_LINGER)
 	timer.timeout.connect(queue_free)
 

@@ -11,6 +11,35 @@
   # x=142 where the rock cluster begins.
   region: {min_x: 137, min_y: 122, max_x: 141, max_y: 134}
 
+# Starter field north-west of the spawn point, on the opposite side from the
+# Training Dummy field the e2e test walks into. Every tile is at least 8.4 units
+# from spawn, so none of it falls inside the SafezoneRadius=8 circle that
+# respawnMob refuses to place into.
+- map_id: 1
+  mob_vnum: 1004
+  count: 6
+  respawn_sec: 15
+  region: {min_x: 110, min_y: 134, max_x: 122, max_y: 148}
+
+# The cursed field, due south of town. This is the aggressive content: close
+# enough that a player finds it on a short walk, far enough out that its nearest
+# tile is 12 units from spawn and so outside the radius-8 safezone. It is clear
+# of the dummy field (y 122-134) and the acolyte field (x 110-122) on purpose --
+# nothing here should wander into an area meant to be safe to practise in.
+- map_id: 1
+  mob_vnum: 1005
+  count: 8
+  respawn_sec: 25
+  region: {min_x: 118, min_y: 104, max_x: 138, max_y: 116}
+
+# The boss, alone, beyond the cursed field. It aggros at the 8-unit ceiling, so
+# coming into sight of it is already the start of the fight.
+- map_id: 1
+  mob_vnum: 1006
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 122, min_y: 92, max_x: 130, max_y: 98}
+
 - map_id: 1
   mob_vnum: 1001
   count: 12

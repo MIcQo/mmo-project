@@ -31,6 +31,7 @@ const (
 	OpItemAdd               uint16 = 0x020F
 	OpPong                  uint16 = 0x0210
 	OpEntityWeapon          uint16 = 0x0212
+	OpSetInvisible          uint16 = 0x0213
 	OpServerError           uint16 = 0x0211
 )
 
@@ -63,6 +64,7 @@ var OpcodeName = map[uint16]string{
 	OpItemAdd:               "ItemAdd",
 	OpPong:                  "Pong",
 	OpEntityWeapon:          "EntityWeapon",
+	OpSetInvisible:          "SetInvisible",
 	OpServerError:           "ServerError",
 }
 
@@ -176,17 +178,20 @@ func (p *CharListReq) Decode(r *Reader) error {
 
 // CreateCharacter is sent client to server.
 type CreateCharacter struct {
-	Name string
+	Name       string
+	Appearance uint8
 }
 
 func (p *CreateCharacter) Op() uint16 { return OpCreateCharacter }
 
 func (p *CreateCharacter) Encode(w *Writer) {
 	w.String(p.Name)
+	w.U8(p.Appearance)
 }
 
 func (p *CreateCharacter) Decode(r *Reader) error {
 	p.Name = r.String()
+	p.Appearance = r.U8()
 	return r.Err()
 }
 
@@ -393,6 +398,8 @@ type EnterWorld struct {
 	TileSize float32
 	Vnum     uint32
 	Weapon   uint8
+	HP       int32
+	MaxHP    int32
 }
 
 func (p *EnterWorld) Op() uint16 { return OpEnterWorld }
@@ -407,6 +414,8 @@ func (p *EnterWorld) Encode(w *Writer) {
 	w.F32(p.TileSize)
 	w.U32(p.Vnum)
 	w.U8(p.Weapon)
+	w.I32(p.HP)
+	w.I32(p.MaxHP)
 }
 
 func (p *EnterWorld) Decode(r *Reader) error {
@@ -419,21 +428,24 @@ func (p *EnterWorld) Decode(r *Reader) error {
 	p.TileSize = r.F32()
 	p.Vnum = r.U32()
 	p.Weapon = r.U8()
+	p.HP = r.I32()
+	p.MaxHP = r.I32()
 	return r.Err()
 }
 
 // Spawn is sent server to client.
 type Spawn struct {
-	ID     uint32
-	Kind   uint8
-	Vnum   uint32
-	Name   string
-	X      float32
-	Y      float32
-	Yaw    float32
-	HP     int32
-	MaxHP  int32
-	Weapon uint8
+	ID        uint32
+	Kind      uint8
+	Vnum      uint32
+	Name      string
+	X         float32
+	Y         float32
+	Yaw       float32
+	HP        int32
+	MaxHP     int32
+	Weapon    uint8
+	Invisible bool
 }
 
 func (p *Spawn) Op() uint16 { return OpSpawn }
@@ -449,6 +461,7 @@ func (p *Spawn) Encode(w *Writer) {
 	w.I32(p.HP)
 	w.I32(p.MaxHP)
 	w.U8(p.Weapon)
+	w.Bool(p.Invisible)
 }
 
 func (p *Spawn) Decode(r *Reader) error {
@@ -462,6 +475,7 @@ func (p *Spawn) Decode(r *Reader) error {
 	p.HP = r.I32()
 	p.MaxHP = r.I32()
 	p.Weapon = r.U8()
+	p.Invisible = r.Bool()
 	return r.Err()
 }
 
@@ -709,6 +723,25 @@ func (p *EntityWeapon) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// SetInvisible is sent server to client.
+type SetInvisible struct {
+	ID        uint32
+	Invisible bool
+}
+
+func (p *SetInvisible) Op() uint16 { return OpSetInvisible }
+
+func (p *SetInvisible) Encode(w *Writer) {
+	w.U32(p.ID)
+	w.Bool(p.Invisible)
+}
+
+func (p *SetInvisible) Decode(r *Reader) error {
+	p.ID = r.U32()
+	p.Invisible = r.Bool()
+	return r.Err()
+}
+
 // ServerError is sent server to client.
 type ServerError struct {
 	Code    uint16
@@ -785,6 +818,8 @@ func NewByOpcode(op uint16) Packet {
 		return &Pong{}
 	case OpEntityWeapon:
 		return &EntityWeapon{}
+	case OpSetInvisible:
+		return &SetInvisible{}
 	case OpServerError:
 		return &ServerError{}
 	}

@@ -42,8 +42,12 @@ packets:
 
   - {name: CharListReq, opcode: 0x0103, dir: c2s, fields: []}
 
+  # appearance picks one of the eight class-gender player models the client
+  # ships (0..7). Chosen at creation, stored on the row, echoed back in
+  # EnterWorld/Spawn as the entity vnum. See world.PlayerAppearanceCount.
   - {name: CreateCharacter, opcode: 0x0104, dir: c2s, fields: [
-      {name: name, type: string}]}
+      {name: name, type: string},
+      {name: appearance, type: u8}]}
 
   - {name: CharSelect, opcode: 0x0105, dir: c2s, fields: [
       {name: char_id, type: u64}]}
@@ -97,13 +101,18 @@ packets:
       {name: map_h, type: u16},
       {name: tile_size, type: f32},
       {name: vnum, type: u32},
-      {name: weapon, type: u8}]}
+      {name: weapon, type: u8},
+      {name: hp, type: i32},
+      {name: max_hp, type: i32}]}
 
   # kind: 1 = player, 2 = mob.
   # vnum is the entity's content identity and selects its model: a mob proto
   # vnum for mobs, an appearance index for players.
   # weapon selects the attack animation set -- see WeaponType in the server's
   # world package for the values.
+  # invisible carries the same state SetInvisible toggles. Without it a viewer
+  # who comes into range partway through someone's respawn grace period is told
+  # to draw them and never receives the SetInvisible that already went out.
   - {name: Spawn, opcode: 0x0206, dir: s2c, fields: [
       {name: id, type: u32},
       {name: kind, type: u8},
@@ -114,7 +123,8 @@ packets:
       {name: yaw, type: f32},
       {name: hp, type: i32},
       {name: max_hp, type: i32},
-      {name: weapon, type: u8}]}
+      {name: weapon, type: u8},
+      {name: invisible, type: bool}]}
 
   - {name: Despawn, opcode: 0x0207, dir: s2c, fields: [
       {name: id, type: u32}]}
@@ -173,6 +183,10 @@ packets:
   - {name: EntityWeapon, opcode: 0x0212, dir: s2c, fields: [
       {name: id, type: u32},
       {name: weapon, type: u8}]}
+
+  - {name: SetInvisible, opcode: 0x0213, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: invisible, type: bool}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per
   # packet, and `Error` is a built-in global enum in GDScript.

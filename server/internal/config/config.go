@@ -17,6 +17,11 @@ type Config struct {
 	DataDir    string
 	TickHz     int
 	LogLevel   string
+	// GroundItemTTL is how long a drop lies on the ground before it despawns.
+	// Configurable because the e2e suite needs a lifetime short enough to watch
+	// expire, while the restart-durability tests need one long enough that a
+	// drop survives two SIGKILLs and a walk back to it.
+	GroundItemTTL time.Duration
 }
 
 func (c Config) TickInterval() time.Duration {
@@ -31,6 +36,11 @@ func Load() (Config, error) {
 		DataDir:    env("MMO_DATA_DIR", ""),
 		TickHz:     envInt("MMO_TICK_HZ", 20),
 		LogLevel:   env("MMO_LOG_LEVEL", "info"),
+
+		GroundItemTTL: envDuration("MMO_GROUND_ITEM_TTL", 5*time.Minute),
+	}
+	if c.GroundItemTTL <= 0 {
+		return Config{}, fmt.Errorf("MMO_GROUND_ITEM_TTL must be positive, got %s", c.GroundItemTTL)
 	}
 	if c.TickHz <= 0 || c.TickHz > 100 {
 		return Config{}, fmt.Errorf("MMO_TICK_HZ must be in 1..100, got %d", c.TickHz)
@@ -69,6 +79,18 @@ func env(key, def string) string {
 		return v
 	}
 	return def
+}
+
+func envDuration(key string, def time.Duration) time.Duration {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return def
+	}
+	return d
 }
 
 func envInt(key string, def int) int {

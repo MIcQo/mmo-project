@@ -41,9 +41,19 @@ type DropTable struct {
 	Entries []DropEntry `yaml:"entries"`
 }
 
+// Mob ranks decide whether a mob hunts on its own. An ordinary mob is passive
+// until something hits it; cursed and boss mobs aggro on sight. An omitted rank
+// is normal, so ordinary content needs no `rank:` line at all.
+const (
+	RankNormal = "normal"
+	RankCursed = "cursed"
+	RankBoss   = "boss"
+)
+
 type Mob struct {
 	Vnum          int     `yaml:"vnum"`
 	Name          string  `yaml:"name"`
+	Rank          string  `yaml:"rank"`
 	MaxHP         int     `yaml:"max_hp"`
 	AttackMin     int     `yaml:"attack_min"`
 	AttackMax     int     `yaml:"attack_max"`
@@ -57,6 +67,12 @@ type Mob struct {
 	Exp           int     `yaml:"exp"`
 	WeaponType    string  `yaml:"weapon_type"`
 	DropTable     string  `yaml:"drop_table"`
+}
+
+// Aggressive reports whether this mob picks its own fights. It is the only
+// thing that decides proximity aggro; every rank retaliates when hit.
+func (m *Mob) Aggressive() bool {
+	return m.Rank == RankCursed || m.Rank == RankBoss
 }
 
 type Region struct {
@@ -150,6 +166,11 @@ func Load(dir string) (*Set, error) {
 		if _, dup := set.Mobs[mobs[i].Vnum]; dup {
 			return nil, fmt.Errorf("mobs.yaml: duplicate vnum %d", mobs[i].Vnum)
 		}
+		// Normalise before validate, so an omitted rank is normal rather than
+		// an empty string that Aggressive would have to special-case.
+		if mobs[i].Rank == "" {
+			mobs[i].Rank = RankNormal
+		}
 		set.Mobs[mobs[i].Vnum] = &mobs[i]
 	}
 
@@ -158,6 +179,15 @@ func Load(dir string) (*Set, error) {
 	}
 	return set, nil
 }
+
+// MaxAggroRange mirrors world.GuaranteedVisionRadius. Proximity aggro scans the
+// 3x3 area-of-interest neighbourhood, which only guarantees to contain entities
+// within that radius; a larger aggro_range would fire or not depending on where
+// in its cell the mob happened to stand. Content is refused at boot instead, the
+// same way cmd/mapgen refuses an oversized safezone.
+//
+// world.TestMirroredConstantsAgree pins the two together.
+const MaxAggroRange float32 = 8
 
 // KnownWeaponTypes mirrors the WeaponType constants in the world package. It
 // lives here so a typo in content fails at boot rather than silently rendering
@@ -197,6 +227,25 @@ func (s *Set) validate() error {
 		}
 		if m.MaxHP <= 0 {
 			return fmt.Errorf("mob %d (%s): max_hp must be positive", m.Vnum, m.Name)
+		}
+		switch m.Rank {
+		case RankNormal:
+			// Passive by default. aggro_range is simply unused here.
+		case RankCursed, RankBoss:
+			// A mob declared aggressive that cannot see, reach or chase a
+			// player would sit there being nominally dangerous forever.
+			if m.AggroRange <= 0 || m.MoveSpeed <= 0 || m.ChaseRange <= 0 {
+				return fmt.Errorf("mob %d (%s) is rank %q but cannot hunt: "+
+					"aggro_range %v, move_speed %v and chase_range %v must all be positive",
+					m.Vnum, m.Name, m.Rank, m.AggroRange, m.MoveSpeed, m.ChaseRange)
+			}
+			if m.AggroRange > MaxAggroRange {
+				return fmt.Errorf("mob %d (%s): aggro_range %v exceeds the %v a mob is "+
+					"guaranteed to see, so it would aggro only from some positions",
+					m.Vnum, m.Name, m.AggroRange, MaxAggroRange)
+			}
+		default:
+			return fmt.Errorf("mob %d (%s): unknown rank %q", m.Vnum, m.Name, m.Rank)
 		}
 		if m.DropTable == "" {
 			continue

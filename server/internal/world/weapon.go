@@ -40,13 +40,14 @@ func ParseWeaponType(name string) WeaponType {
 	return WeaponUnarmed
 }
 
-// PlayerAppearanceCount is how many player models the client ships.
-const PlayerAppearanceCount = 4
+// PlayerAppearanceCount is how many player models the client ships: the eight
+// Metin2 class-gender bodies, indexed 0..7 by CreateCharacter.appearance.
+const PlayerAppearanceCount = 8
 
-// PlayerAppearance picks a model for a character. It hashes the *name* rather
-// than the row id so a character keeps the same look across a database reset,
-// and so characters created back to back do not march through the models in
-// order.
+// PlayerAppearance is the fallback model picker for a character with no stored
+// appearance (a row that predates the column). It hashes the *name* rather than
+// the row id so the look is stable across a database reset, and so characters
+// created back to back do not march through the models in order.
 func PlayerAppearance(name string) uint32 {
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(name))

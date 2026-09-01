@@ -114,10 +114,10 @@ func deliver(ctx context.Context, reply chan<- Result, r Result) {
 // transaction. The zone must wait for the DropResult before broadcasting: a
 // drop players can see is a drop that already survived to disk.
 func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name string,
-	token uint64, reply chan<- Result) {
+	ttl time.Duration, token uint64, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		g, err := db.CreateGroundDrop(ctx, w.pool, mapID, x, y, vnum, count)
+		g, err := db.CreateGroundDrop(ctx, w.pool, mapID, x, y, vnum, count, ttl)
 		deliver(ctx, reply, DropResult{Token: token, Ground: g, Name: name, Err: err})
 	}
 	select {
@@ -147,6 +147,28 @@ func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
 			GroundID: groundID, Err: ErrOverloaded,
 		})
+	}
+}
+
+// RemoveGroundItem deletes an expired drop and the item behind it. There is no
+// reply: the zone has already despawned its entity, and nothing a player can see
+// depends on the outcome.
+//
+// It goes on the critical queue because it destroys an item, but losing one is
+// survivable in a way a lost pickup is not -- the row simply lies there until
+// the next boot sweeps it, and no client ever sees it again.
+func (w *Writer) RemoveGroundItem(groundID int64) {
+	j := func(ctx context.Context) {
+		if err := db.DeleteGroundItem(ctx, w.pool, groundID); err != nil {
+			slog.Warn("persist: expired drop not deleted, boot will sweep it",
+				"ground_id", groundID, "err", err)
+		}
+	}
+	select {
+	case w.critical <- j:
+	default:
+		slog.Error("persist: critical queue full, expired drop left for the next boot",
+			"ground_id", groundID)
 	}
 }
 
