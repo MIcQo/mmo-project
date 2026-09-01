@@ -8,7 +8,8 @@ A Metin2-style MMO built to a deliberately narrow MVP:
 Everything else — skills, quests, guilds, trade, party, chat, shops — is content
 layered on this spine later.
 
-**Stack:** Go server (authoritative), Godot 4 client (3D, CC0 KayKit models),
+**Stack:** Go server (authoritative), Godot 4 client (3D; CC0 KayKit mobs/weapons,
+8 Metin2 class-gender player bodies),
 Postgres (the only thing authoritative at rest), Redis (cache only).
 
 ---
@@ -152,9 +153,10 @@ get `GroundItemSpawn`.
 
 ### Animation, driven by what you are actually holding
 
-Characters are KayKit CC0 models (see `client/assets/models/ATTRIBUTION.md`).
-Every model — player and skeleton alike — shares one rig and one set of clip
-names, so a single table in `EntityView.gd` covers all of them:
+Mobs and weapons are KayKit CC0 models (see `client/assets/models/ATTRIBUTION.md`);
+the eight player bodies are Metin2 class-gender rigs exported through
+`tools/blender/export_metin2.py`. Both are made to share one set of clip names,
+so a single table in `EntityView.gd` covers all of them:
 
 | Weapon | Idle | Attack |
 |---|---|---|
@@ -327,3 +329,5 @@ Skills, quests, guilds, trade, party, chat, NPC shops, equipment stats and an
 equip UI, Lua scripting, a GM web UI, multi-process sharding, and TLS. The zone
 actor, content pipeline, and packet codegen are shaped so these land as
 additions rather than rewrites.
+
+[`ROADMAP.md`](ROADMAP.md) picks that list up and schedules it.

@@ -253,6 +253,10 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 		c.Send(&protocol.CreateCharacterResult{Reason: err.Error()})
 		return
 	}
+	if int(pkt.Appearance) >= world.PlayerAppearanceCount {
+		c.Send(&protocol.CreateCharacterResult{Reason: "invalid appearance"})
+		return
+	}
 
 	z, ok := s.zones[s.DefaultMapID]
 	if !ok {
@@ -262,7 +266,7 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 	spawnX, spawnY := z.SpawnPoint()
 
 	_, err := db.CreateCharacter(s.ctx, s.pool, sess.accountID, pkt.Name,
-		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP)
+		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP, int(pkt.Appearance))
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicateCharName) {
 			c.Send(&protocol.CreateCharacterResult{Reason: "that name is taken"})

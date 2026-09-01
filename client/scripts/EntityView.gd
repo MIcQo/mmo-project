@@ -30,18 +30,28 @@ const WEAPON_BONE := "handslot.r"
 #
 # Body meshes are named `<Model>_Body`, `<Model>_Head` and so on; props are not.
 # Matching on the body-part suffix keeps every part of the character and hides
-# everything else, across all eight models.
+# everything else. KayKit mob rigs use the anatomical suffixes; the exported
+# Metin2 player bodies (tools/blender/export_metin2.py) use `_Body` / `_Head` /
+# `_Hair`.
 const BODY_PART_SUFFIXES := [
-	"_Body", "_Head", "_Skull", "_Jaw", "_Eyes",
+	"_Body", "_Head", "_Hair", "_Skull", "_Jaw", "_Eyes",
 	"_Hat", "_Helmet", "_Hood", "_Cape", "_Cloak",
 	"_ArmLeft", "_ArmRight", "_LegLeft", "_LegRight",
 ]
 
+# Indexed by CreateCharacter.appearance (0..7), which the server stores and
+# echoes back as the player entity's vnum. Order is the wire contract -- it
+# must match the class/gender picker in CharSelect.gd and
+# world.PlayerAppearanceCount on the server.
 const PLAYER_MODELS := [
-	"res://assets/models/characters/Knight.glb",
-	"res://assets/models/characters/Rogue.glb",
-	"res://assets/models/characters/Mage.glb",
-	"res://assets/models/characters/Barbarian.glb",
+	"res://assets/models/characters/Warrior_M.glb",
+	"res://assets/models/characters/Warrior_F.glb",
+	"res://assets/models/characters/Assassin_M.glb",
+	"res://assets/models/characters/Assassin_F.glb",
+	"res://assets/models/characters/Sura_M.glb",
+	"res://assets/models/characters/Sura_F.glb",
+	"res://assets/models/characters/Shaman_M.glb",
+	"res://assets/models/characters/Shaman_F.glb",
 ]
 
 # Mob proto vnum -> model. Unlisted vnums fall back to the minion.

@@ -42,8 +42,12 @@ packets:
 
   - {name: CharListReq, opcode: 0x0103, dir: c2s, fields: []}
 
+  # appearance picks one of the eight class-gender player models the client
+  # ships (0..7). Chosen at creation, stored on the row, echoed back in
+  # EnterWorld/Spawn as the entity vnum. See world.PlayerAppearanceCount.
   - {name: CreateCharacter, opcode: 0x0104, dir: c2s, fields: [
-      {name: name, type: string}]}
+      {name: name, type: string},
+      {name: appearance, type: u8}]}
 
   - {name: CharSelect, opcode: 0x0105, dir: c2s, fields: [
       {name: char_id, type: u64}]}

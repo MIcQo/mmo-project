@@ -178,15 +178,18 @@ class CharListReq extends RefCounted:
 class CreateCharacter extends RefCounted:
 	const OPCODE := 0x0104
 	var name: String = ""
+	var appearance: int = 0
 
 	func opcode() -> int:
 		return OPCODE
 
 	func encode(w: StreamPeerBuffer) -> void:
 		Packets._put_string(w, name)
+		w.put_u8(appearance)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		name = Packets._get_string(r)
+		appearance = r.get_u8()
 
 class CharSelect extends RefCounted:
 	const OPCODE := 0x0105

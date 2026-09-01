@@ -1,0 +1,510 @@
+# Roadmap: from the MVP spine to a Metin2-like game
+
+The README describes what this project *is*. This file describes what it is
+missing, in what order that gets built, and which parts of the current design
+are load-bearing enough that they must not be rewritten on the way.
+
+Two things are tracked separately throughout, because they fail differently:
+
+- **Feels like Metin2** — the loop. Kill things, watch a number go up, break a
+  metin stone, gamble an upgrade, lose the item, do it again. This is systems
+  work, mostly server-side, and it is where the design risk lives.
+- **Looks like Metin2** — terrain, UI chrome, damage numbers, the bottom bar,
+  the orbit camera at the right height. This is client work, almost entirely
+  decoupled from the server, and it is where the *asset* risk lives (see
+  [Decisions needed](#decisions-needed)).
+
+The current build has a correct spine and almost none of either.
+
+---
+
+## 1. Where the project stands
+
+~12k lines. Login → character select → move with server-side collision → see
+another player → hit a mob → mob drops → the drop survives `kill -9`. That is
+exactly what the README claims, and the e2e suite proves it.
+
+### 1.1 Load-bearing — these do not get rewritten
+
+| Thing | Why it survives contact with everything below |
+|---|---|
+| **Zone actor** (`world/zone.go`) — one goroutine, 20 Hz ticker, mailbox | Every system added below is "more work on the tick" or "more command types". None of them need locks, because none of them touch entity state off the zone goroutine. |
+| **Reply-into-mailbox persistence** (`persist/persist.go`) | The pattern that makes *any* durable system safe: do the transaction on a worker, post the result back into the zone's mailbox, apply it on a later tick. Yang transfers, equipment moves, upgrade attempts, storage, trade — all of them are this shape. It is already general; it just needs more `Result` types. |
+| **Packet codegen** (`schema/packets.yaml` → `make gen`) | The two codecs cannot drift. Every phase below adds packets by editing the schema, never by hand-editing the generated files (a hook blocks that). |
+| **`gamedata` atomic-pointer content set** | Content reload without locking readers, cross-references validated at boot. Skills, quests, NPCs, shops, metin stones and drop affixes are all "another YAML file loaded into `Set`". |
+| **Entity slab + generation IDs** (`world/entity.go`) | Allocation-free tick path, and stale IDs resolve to `nil` instead of to a stranger. |
+| **AoI grid** (`world/aoi.go`) | The kind-aware spawn/despawn diff already handles three kinds; a fourth and fifth cost nothing. |
+| **Postgres as the only authority at rest** | The item-instance model (`owner_char_id` + `slot`, or a `ground_items` row, never both) extends to equipment and storage by widening what a "slot" means, not by changing the model. |
+
+### 1.2 MVP placeholder — scheduled for removal
+
+Load-bearing *today* and explicitly temporary. Each row names the phase that
+removes it.
+
+| Placeholder | Where | Replaced by |
+|---|---|---|
+| `PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` as flat constants | `world/zone.go:39-42` | Derived stats from level + status points + equipment — **Phase 1**, finished in **Phase 4** |
+| `bestWeapon` auto-equip on every pickup | `world/weapon.go` | Real equipment slots and an equip UI — **Phase 4** |
+| The `Damage` packet carrying a *negative* value to mean regen or resurrection | `world/zone_combat.go` (`tickRegen`, `onRespawnReq`) | A proper `VitalsUpdate` (HP/SP/max, one packet, no sign trick) — **Phase 1** |
+| `RespawnReq.type` as a bare `u8` with `1 = town` in a comment | `schema/packets.yaml` | Named constants generated alongside the packet — **Phase 1** |
+| Code-built `Label` HUD, `_build_hud()` | `client/scripts/World.gd:156` | `.tscn` UI scenes: orbs, quickslots, grid inventory, minimap, chat — **Phase 3** |
+| `PlaneMesh` + grid shader for the ground | `client/scripts/World.gd:102` | Heightmap terrain with texture splatting — **Phase 3** |
+| `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
+| Passwords sent in the clear over TCP | `game/game.go`, `net/conn.go` | TLS or an authenticated handshake — **Phase 0**, and this one is not optional before any public test |
+
+### 1.3 The one structural hole
+
+**There is no zone lifecycle.** `zones map[int]*world.Zone` is built once at boot
+in `cmd/gameserver/main.go` and never mutated. There is no cross-zone handoff,
+no runtime zone creation, no zone teardown.
+
+Everything in the back half of this roadmap sits on that one missing piece:
+
+- **Warps** between maps need handoff (leave zone A, flush state, enter zone B).
+- **Channels** need the same zone content instantiated more than once.
+- **Instanced dungeons** need zones created on demand and destroyed when empty.
+- **Guild land / boss instances** are the same thing again.
+
+It is the only genuinely new *architecture* in this document. Everything else is
+new systems inside an architecture that already fits them. It is scheduled at
+**Phase 6**, and nothing before it needs it — which is why it is not first.
+
+---
+
+## 2. What Metin2 is, as a system inventory
+
+Written at the level of *mechanic shape*, which is what a roadmap needs. Where a
+specific number or proper noun appears it is marked **[verify]** — those are
+design-relevant enough to check against a live client or the wiki before they
+become tuning constants, and they are not something to build a spec on from
+recall.
+
+| System | Shape | Notes |
+|---|---|---|
+| **Empires** | Three kingdoms; a character belongs to one; maps 1/2/3 are kingdom-locked, later maps shared; empire chat; PvP across empire lines on border maps | Decides the character-creation flow and every map's access rule. Cheap to add early as a column, expensive to retrofit into content. |
+| **Classes** | 4 classes × 2 skill trees each: Warrior (body / mental), Ninja (blade / archery), Sura (weaponry / black magic), Shaman (dragon power / healing) **[verify tree names]** | Gender is tied to class in the original **[verify]**. Class gates weapon types — which this codebase already models as `WeaponType`. |
+| **Levels & status points** | Level 1 → cap; status points spent into VIT / STR / DEX / INT; each level also grants flat HP/SP | Cap is 120 in the current Gameforge version; older and private servers cap at 99 or 105 **[verify against your target version]**. |
+| **Skills** | Active + passive, per tree; skill points from levels; skill *levels* raised by books and by reading time; mastery ranks M/G/P gate the top levels **[verify thresholds]** | Cooldowns, SP costs, cast locks. Some skills are AoE — see the radius ceiling in [§5](#5-invariants-no-phase-may-break). |
+| **Metin stones** | The namesake. A stationary destructible object in a field; hitting it spawns successive waves of monsters that immediately attack the attacker; breaking it yields a drop table. Wave size scales with how much HP the stone has lost — the early waves are one group, the last up to three **[verify exact schedule]** | Mechanically small, enormous for feel. Maps onto the existing slab + drop machinery almost directly. |
+| **Combat** | Click-to-attack with hold-to-repeat; melee has an arc; damage from attack rating vs. defence, with critical / piercing / block / dodge rolls and type-and-element bonuses | This codebase already does the arc (`mobsInReach`); everything else is missing. |
+| **Items** | Instance-level state: refine level +0..+9, up to 3 socketed spirit stones, up to 5 random bonus affixes | Instance state is *per physical item*, which is why row-per-instance was the right call. |
+| **Refinement** | At an NPC blacksmith, upgrading costs Yang and materials, success chance falls with each grade, **and failure destroys the item permanently**. Upgrading with refinement scrolls instead cannot destroy it. Past +9 items evolve into "epic" variants | Verified. The destroy-on-failure asymmetry is the whole reason the system generates economy pressure, so it must be modelled, not softened. |
+| **Yang** | Single currency, drops from mobs, held on the character and in the safebox; large denominations get names (Won/Jun/Dan) **[verify]** | |
+| **Inventory** | A *grid*, not a slot list — items occupy 1×1, 1×2 or 1×3 cells; several pages; a separate equipment window; a warehouse/safebox with its own password | The grid is a real constraint, not decoration: it is why bag space is a resource. |
+| **NPCs** | Shops, blacksmith, storage keeper, guild manager, stablemaster, teleporter, quest givers | Static entities with a click-to-open dialog. |
+| **Quests** | Lua-scripted in the original; level quests every ~5 levels, collection quests, dailies | The scripting engine is a genuine sub-project. |
+| **Party** | Up to 8 **[verify]**; shared EXP; leader-assigned roles that grant party-wide bonuses | |
+| **Guild** | Creation at an NPC, guild levels and skills, guild war, guild land | |
+| **PvP** | Duel, PK flag with protection below a low level **[verify]**, free PvP on border maps, guild war | |
+| **Horse / mount** | Unlocked at a low level from the stable; faster movement; horse levels and horse-only skills; later replaced by mount items | |
+| **Maps & channels** | Kingdom maps 1–3, shared field maps, dungeons (instanced and not), multiple channels per map | |
+| **Look** | Asian-fantasy art direction, chunky stylised models, saturated palette, splatted heightmap terrain, water, day/night, fog | |
+| **UI** | Bottom-centre bar with HP/SP orbs and quickslots, minimap top-right, chat bottom-left, target HP bar, ornate dark window chrome | The single most recognisable thing about the game, and pure client work. |
+
+---
+
+## Decisions needed
+
+Three forks that change what gets built. They are here rather than inside a
+phase because the answers reorder work.
+
+### D1. Art direction — the largest single gap in "looks like"
+
+The client ships KayKit CC0 models: cartoon medieval knights, barbarians, mages
+and skeletons. They are good assets and completely wrong for Metin2's
+Asian-fantasy look. Three options:
+
+- **(a) Keep KayKit.** Build Metin2's *systems* with different art. Fastest, and
+  everything in this roadmap still applies unchanged. The game will play like
+  Metin2 and look like a KayKit demo.
+- **(b) Source or commission stylised Asian-fantasy assets.** Characters with
+  visible equipment tiers, metin stone models, NPCs, terrain texture sets, UI
+  chrome. This is a budget and a schedule of its own, and it should start early
+  because Phase 3 and Phase 4 both consume it.
+- **(c) Hybrid.** Keep KayKit for mobs; replace player models and UI first,
+  since those are what the player looks at continuously.
+
+**Not an option:** shipping extracted Metin2 client assets. Original or licensed
+only.
+
+### D2. Target version
+
+Systems, caps and rates differ substantially between the original, the current
+Gameforge version, and typical private servers. Pick one as the reference before
+tuning any number, or the **[verify]** markers above have nothing to resolve
+against.
+
+### D3. Scripting language for quests
+
+Lua (`gopher-lua`) mirrors the original and gives content authors real control,
+at the cost of embedding an interpreter and sandboxing it. Data-driven YAML
+quests are far cheaper and hit a ceiling fast. The `gamedata` package is shaped
+for the YAML answer today; the Lua answer is a new package. Decide before
+Phase 9, not during it.
+
+---
+
+## 3. Phase plan
+
+Ordered by **noticeable-Metin2-ness per unit of work**, not by system taxonomy.
+Depth decreases with distance — the near phases name files and packets, the far
+ones name shapes.
+
+Every phase carries an acceptance criterion in this repo's idiom: an assertion
+the e2e suite makes, ideally one that survives a `kill -9`.
+
+---
+
+### Phase 0 — Hardening before anyone else connects
+
+Small, and it blocks any public or semi-public test.
+
+| Item | Detail |
+|---|---|
+| Wire encryption | Passwords are sent in the clear. Either TLS on the listener (`net/server.go`) or an authenticated handshake. bcrypt at rest is already correct; the wire is not. |
+| Login rate limiting beyond `maxLoginFailures` | Per-IP, not just per-connection — the current counter costs an attacker one TCP handshake per five guesses. |
+| Packet size and rate ceilings | `net/conn.go` frames on a `uint16` length, which bounds one packet; nothing bounds packets per second per connection except the zone mailbox filling up. |
+| Structured metrics | The `zone stats` log line is the only visibility. Counters for tick time, entity count, mailbox depth, persist queue depth. |
+
+**Acceptance:** the loadtest runs against a TLS listener with no tick-time
+regression.
+
+---
+
+### Phase 1 — Progression: EXP, levels, status points, real stats
+
+The cheapest real win in the document. `characters.level` exists, is set to 1 at
+creation and never updated after; `characters.exp` is read into the struct and
+never used at all; `mobs.yaml` already carries `exp:` and nothing reads it. The
+wiring is most of the work.
+
+**Adds:** EXP on kill, an experience table, level-up with HP/SP gain, status
+points (VIT/STR/DEX/INT) allocated by the player, and derived combat stats that
+replace the flat constants.
+
+| Area | Work |
+|---|---|
+| Content | New `server/data/protos/levels.yaml`: per-level EXP requirement, HP/SP gain, status points granted. Loaded into `gamedata.Set` under the same validate-then-swap rule. |
+| Migration `0003` | `characters` gains `st`, `ht`, `dx`, `iq`, `status_points`, `sp`, `max_sp`. Defaults chosen so existing rows are valid level-1 characters. |
+| `world/stats.go` (new) | One place that computes max HP, max SP, attack min/max, defence, attack speed and move speed from level + status points (+ equipment, from Phase 4). `PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` are deleted, not shadowed. |
+| `world/zone_combat.go` | `onMobDeath` awards `proto.Exp` to the killer. Level-up applies immediately and checkpoints immediately — position may be lossy, a level may not. |
+| `persist` | `SaveCharacter` widens to carry exp/level/stats. No new `Result` type needed; this follows the existing lossy-checkpoint path, except on level-up. |
+| Schema | `s2c ExpGain{amount, total}`, `s2c LevelUp{id, level}` (broadcast — observers should see the effect), `s2c VitalsUpdate{id, hp, max_hp, sp, max_sp}` replacing the negative-`Damage` trick, `s2c StatusUpdate{level, exp, exp_next, st, ht, dx, iq, points, attack_min, attack_max, defense}`, `c2s AllocStatPoint{stat}`. `RespawnReq.type` gains generated named constants. |
+| Client | Status window (temporary, ahead of Phase 3's real UI), EXP bar, level-up effect and sound. |
+
+**Watch for:** `AllocStatPoint` is the first packet that mutates a persistent
+character attribute from a client request while in-world. It goes through the
+zone mailbox like everything else, and the whole guard is that
+`status_points > 0` is checked on the zone goroutine before it is decremented —
+a client sending twice is spending twice, which is what it asked for.
+
+**Acceptance (e2e):** kill training dummies until level 2; assert `LevelUp`
+arrives and `StatusUpdate` shows the new points; spend one; `kill -9`; restart;
+the level, the exp and the spent point are all still there.
+
+---
+
+### Phase 2 — Metin stones
+
+The namesake mechanic, and the moment the game stops being a tech demo. Small
+diff, disproportionate payoff, so it comes before the UI work.
+
+**Shape:** a stationary destructible entity standing in a field. Hitting it
+spawns waves of monsters that immediately aggro the attacker. Waves get larger
+as its HP falls. Breaking it rolls a drop table.
+
+| Area | Work |
+|---|---|
+| Content | `rank: metin` in `mobs.yaml` — it fits the existing rank field, `Aggressive()` stays false, and `move_speed: 0` already expresses "stationary". Plus a wave schedule: at each HP threshold, spawn N of mob vnum M. |
+| `world/entity.go` | `KindMetin = 4` on the wire, so the client draws a stone rather than a walker and plays a shatter effect rather than a death animation. |
+| `world/zone_combat.go` | `applyDamage` on a metin checks whether a wave threshold was crossed and summons. Summoned mobs enter `MobChasing` with the attacker as target — that is the whole point of them. |
+| `world/aoi.go` | Nothing. The kind-aware diff covers a new kind by adding one case. |
+
+**The gotcha this phase will hit:** `Slab.Alloc` zeroes the entity, so
+`spawnSlot` comes back as **0**, not −1. Every mob today has its slot assigned
+by `respawnMob`, so it has never mattered. A summoned mob that never gets one
+will, on death, claim `z.spawns[0]` and schedule a respawn for a mob it has
+nothing to do with. **Summoned mobs must set `spawnSlot = -1` explicitly**, and
+`onMobDeath` should assert rather than silently index.
+
+**Acceptance (e2e):** hit a metin; assert a wave of `Spawn` packets whose mobs
+immediately move toward the attacker; break it; assert `GroundItemSpawn` (the
+committed-transaction proof, not `Die`); assert the summoned mobs despawn or
+persist per the chosen rule.
+
+---
+
+### Phase 3 — Client feel: input, camera, HUD, terrain
+
+Everything a player perceives in the first ten seconds. Almost entirely
+client-side, and it can run in parallel with any server phase.
+
+**3a. Input** — Metin2 is click-to-move and hold-left-to-attack, not WASD.
+
+- Click-to-move needs a walkable path on the client. The client does not have
+  the collision grid: `map01.grid` lives in the server's data directory, and the
+  client should not be reading the server's files. Send it once at enter.
+- **`schema/packets.yaml` has no `bytes` type.** Adding a length-prefixed byte
+  array to `tools/packetgen/main.go` (both emitters) is a prerequisite for this,
+  and for anything else that ships a blob. 512×512 raw is 262 KB — send it
+  compressed, in chunks, before `EnterWorld`.
+- Keep WASD. It costs nothing and its debug value is real.
+
+**3b. Camera and world** — the orbit camera already has the right *shape*; it
+needs Metin2's height, pitch limits and zoom feel.
+
+**3c. Terrain** — **this is a client-only change, and saying so de-risks it.**
+The server's world is 2D and stays 2D: `map01.grid` is one attribute byte per
+tile, collision is 2D, and nothing about a heightmap changes either. The client
+samples a heightmap for render Y only. `cmd/mapgen` grows a second output (the
+heightmap) that ships with the client as an asset.
+
+- Heightmap terrain mesh, 4-layer texture splatting, a water plane at a fixed
+  height, distance fog, day/night lighting.
+- Environment props, and a town worth standing in around the safezone.
+
+**3d. HUD** — replace `_build_hud()` entirely with `.tscn` scenes: bottom bar
+with HP/SP orbs, quickslot row, chat box bottom-left, minimap top-right, target
+frame with the target's HP, floating damage numbers, hit VFX, level-up aura, BGM
+and hit sounds.
+
+**Acceptance:** not e2e-shaped. Add a headless Godot smoke test
+(`make client-test`) that boots the world scene against a live server and asserts
+the HUD nodes exist and the local player receives a spawn — cheap insurance
+against a UI refactor silently breaking the scene tree, in the same spirit as
+`make check-assets`.
+
+---
+
+### Phase 4 — Economy: Yang, equipment, the item grid, NPCs, refinement
+
+The largest single phase, and the one that turns loot into a game. Split into
+shippable slices in this order.
+
+**4a. Yang.** `characters.gold`, drops from mobs, a `GoldUpdate` packet. Its own
+migration and its own transaction path — money moving is as durable as item
+ownership, and it follows the same reply-into-mailbox rule.
+
+**4b. Equipment slots.** `item_instances.slot` today means "inventory slot". It
+gains a companion `window` discriminator (`INVENTORY` / `EQUIPMENT` / `STORAGE`),
+and `item_instances_owner_slot_uniq` is dropped and recreated over
+`(owner_char_id, window, slot)` — the database keeps refusing two items in one
+place, but this is a migration, not a free ride. Slots: weapon, body, helmet,
+shield, earring, necklace, bracelet, shoes, two rings. Deletes `bestWeapon`.
+
+**4c. The inventory grid.** Items occupy 1×1, 1×2 or 1×3 cells across several
+pages, and this is where the database stops being able to arbitrate on its own.
+A unique index guards only the *anchor* cell: a 1×3 sword anchored at slot 5
+also occupies 6 and 7, and nothing stops a second item anchoring at 6. Two
+honest options, and the choice should be deliberate:
+
+- **Application-validated placement**, on the zone goroutine, before the
+  transaction. Cheap, conventional, and a genuine departure from this repo's
+  "the database is the arbiter" story — so say so in the commit rather than
+  letting it pass unremarked.
+- **Occupancy enforced in Postgres**, either a row per occupied cell or an
+  exclusion constraint over an `int4range` of covered slots. Keeps the invariant
+  literally true and costs an extra write per item move.
+
+Either way the client is never trusted: a claim that a 1×3 sword fits in one
+cell is refused server-side.
+
+**4d. Item instance state.** Migration: `refine_level`, `socket0..2`,
+`attr0..4` (bonus type + value pairs). Affixes roll at drop time, inside the same
+transaction that creates the instance, so a bonus is durable before anyone is
+told the item exists.
+
+**4e. NPCs and shops.** `npcs.yaml`, static entities (`KindNPC = 5`), click to
+open a dialog. Shop buy/sell, storage keeper (with the safebox and its own
+password), stablemaster.
+
+**4f. Refinement.** At the blacksmith: Yang and materials, success chance falling
+per grade, **failure destroys the item**. Refinement scrolls are the
+non-destructive path. This is the most economy-shaping mechanic in the game and
+the asymmetry must be modelled, not softened.
+
+> The destroy path is a transaction that deletes an `item_instances` row. It must
+> be the same *arbiter* shape as pickup — `DELETE ... RETURNING` — so two
+> concurrent attempts on one item cannot both succeed. This is not a place to
+> invent a new pattern.
+
+**Acceptance (e2e):** buy an item; equip it; assert the observed weapon changes
+for a second client; attempt an upgrade that fails and assert the row is gone;
+`kill -9`; restart; the Yang balance, the equipment and the destroyed item's
+absence all survive.
+
+---
+
+### Phase 5 — Skills and classes
+
+**Adds:** class choice at character creation, two skill trees per class, active
+and passive skills, SP as a real resource, cooldowns, skill books and levelling.
+
+| Area | Work |
+|---|---|
+| Migration | `characters.job`, `character_skills(char_id, skill_vnum, level, mastery)`. |
+| Content | `skills.yaml`: cost, cooldown, cast time, range, radius, damage coefficients against the stat table from Phase 1. |
+| `world` | Cooldown tracking per entity, SP consumption and regen (alongside `tickRegen`), and an AoE target query. |
+| Schema | `c2s SkillUse{skill_vnum, target_id, x, y}`, `s2c SkillEffect{...}`, `s2c CooldownSet{...}`, `s2c SkillList{...}`. |
+
+**The invariant this phase threatens** — see
+[§5](#5-invariants-no-phase-may-break). `gamedata.MaxAggroRange = 8` exists
+because proximity aggro scans the 3×3 AoI neighbourhood, and
+`GuaranteedVisionRadius` is what makes that scan complete. An AoE skill with a
+radius above 8 has exactly the same bug: it hits everything from some positions
+in a cell and misses from others, non-deterministically, and it looks like lag
+rather than like a bug. Either add a radius-parameterised `Grid.Neighbourhood`
+and use it, or cap skill radius at 8 in the content validator. Do not leave it to
+be discovered.
+
+Ranged attacks land here too. `Attack.target_id` is already on the wire and
+deliberately ignored by melee — a bow is what it was reserved for.
+
+**Acceptance (e2e):** learn a skill; cast it; assert damage lands on every mob
+inside the radius and none outside it; assert the cooldown refuses a second cast;
+`kill -9`; restart; the learned skill is still learned.
+
+---
+
+### Phase 6 — Zone lifecycle: warps, channels, dungeons
+
+The structural piece. Everything after this depends on it.
+
+- **A zone registry** that creates and destroys zones at runtime, replacing the
+  fixed `zones map[int]*world.Zone`.
+- **Cross-zone handoff.** The session layer owns the transition: the player is
+  removed from zone A, their state is **flushed synchronously** — a warp is not a
+  lossy checkpoint, and losing 30 seconds of position across a warp is losing the
+  warp — and then submitted to zone B as a `CmdEnter`. The player's entity ID
+  changes, so the client is told (`s2c Warp` followed by a fresh `EnterWorld`).
+- **Warp points** as content, and teleporter NPCs.
+- **Instanced dungeons:** zones created on demand keyed by party, destroyed when
+  empty or on a timer.
+- **Channels:** the same map content instantiated more than once. Single-process
+  first; multi-process is Phase 10.
+
+**Acceptance (e2e):** walk into a warp; assert `EnterWorld` for the new map;
+assert entities from the old map are gone and the new map's mobs arrive;
+`kill -9` mid-warp and assert the character is on exactly one of the two maps
+with no duplicated inventory.
+
+---
+
+### Phase 7 — Social: chat, party, guild, trade, private shops
+
+Chat is small and enormously humanising — general, shout, whisper, party, guild,
+empire, with a bubble above the speaker's head. Party (shared EXP, leader roles
+granting party-wide bonuses) and guild (creation, levels, guild skills, guild
+war) follow. Player-to-player trade and private vendor shops are item
+transactions and use the same committed-then-announced rule as pickup — a trade
+window that shows an item before the transaction commits is a duping bug waiting
+to be found.
+
+**Redis stops being cache-only here** if channels run in separate processes:
+whisper routing, guild presence and cross-channel party need pub/sub. That is a
+real change in what losing Redis costs, and it should be a deliberate decision
+rather than a drift.
+
+---
+
+### Phase 8 — PvP and empires
+
+**PvP is currently prevented in exactly one named place:** `mobsInReach`
+(`world/zone_combat.go`) collects only `KindMob`. That is the hole to open, and
+opening it means everything the safezone flag currently implies has to become
+real — PK flags, duel invitations, protection below a low level, kingdom-locked
+maps and border maps where empire PvP is free, and guild war state.
+
+Empires want a `characters.empire` column, which is cheap now and expensive once
+there is content to retrofit. **Consider adding the column in Phase 1** even if
+nothing reads it until here.
+
+---
+
+### Phase 9 — Quests, horses, pets, the long tail
+
+Quest scripting (see [D3](#decisions-needed)), level quests and collection
+quests, the biologist chain, dailies. Horses from the stable with their own
+levels and skills, later mount items. Pets and costumes. Alchemy. This is content
+authoring throughput more than engineering, and the engineering that matters is
+whatever lets a designer ship a quest without touching Go.
+
+---
+
+### Phase 10 — Operations
+
+GM commands and a GM web UI, multi-process sharding with a proper auth/game
+server split, anti-cheat telemetry (the movement budget already produces the
+right signal — nobody is watching it), backup and restore, and a real deploy.
+
+---
+
+## 4. Sequencing
+
+```
+Phase 0  Hardening ──────────────┐
+Phase 1  Progression ────────────┼──> Phase 4  Economy ──> Phase 5  Skills ──┐
+Phase 2  Metin stones ───────────┤                                           │
+Phase 3  Client feel ────────────┘                                           │
+                                                                             │
+Phase 6  Zone lifecycle ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
+                        └──> Phase 9  Content ──> Phase 10  Ops
+```
+
+Phases 1, 2 and 3 are near-independent and can run concurrently — 3 is client, 1
+and 2 are server, and they meet only at the packet schema. Phase 4 wants Phase
+1's stat table. Phase 5 wants Phase 4's equipment. Phase 8 wants Phase 5's skills
+and Phase 6's maps.
+
+---
+
+## 5. Invariants no phase may break
+
+The things a future implementer is most likely to get silently wrong.
+
+1. **All entity mutation happens on the zone goroutine.** New systems add command
+   types and `persist.Result` types. They do not add mutexes, and they do not
+   touch entity state from a worker.
+2. **Nothing is announced to clients before its transaction commits.** Drops,
+   trades, upgrades, Yang, storage. The e2e suite tests this with `kill -9`
+   precisely because a graceful stop would pass against a broken design.
+3. **AoI scans reach 3×3 cells, which guarantees `GuaranteedVisionRadius`.**
+   `gamedata.MaxAggroRange = 8` mirrors it. Any *new* radius — AoE skills, metin
+   wave spawns, shout chat range, party proximity — is subject to the same
+   ceiling, or needs a widened scan. A radius above the guarantee produces
+   position-dependent misses that read as lag.
+4. **The two packet codecs are generated.** Edit `schema/packets.yaml` and run
+   `make gen`. A hook blocks the alternative.
+5. **Content is validated at boot, and a bad file leaves the running set
+   untouched.** Every new content type joins that rule, with cross-references
+   checked at load rather than at the moment something dies.
+6. **The server is 2D.** Terrain height is a render-time client concern. If a
+   phase proposes 3D collision on the server, that is a much larger change than
+   it looks and needs its own justification.
+7. **Slab entities come back zeroed.** `spawnSlot` is `0`, not `-1` — see
+   Phase 2.
+8. **Every phase lands with an e2e assertion.** This repo's culture is
+   verification-first, and the acceptance criteria above are the roadmap's actual
+   definition of done.
+
+---
+
+## 6. Numbers to verify before tuning
+
+Not blocking, but each becomes a constant somewhere and none should be guessed:
+
+| Value | Used by |
+|---|---|
+| Level cap and the EXP curve | Phase 1 |
+| Status points per level, and the HP/SP formula per stat | Phase 1 |
+| Metin stone wave schedule and its HP thresholds | Phase 2 |
+| Refine success rates per grade | Phase 4 |
+| Skill mastery rank thresholds and book mechanics | Phase 5 |
+| Party size cap and the leader-role bonus table | Phase 7 |
+| PK protection level and PvP flag rules | Phase 8 |
+| Class and skill-tree proper nouns | Phases 5, 9 |
+
+The two already checked:
+[Item Refinement](https://en-wiki.metin2.gameforge.com/index.php/Item_Refinement),
+[Upgrade Items](https://en-wiki.metin2.gameforge.com/index.php/Upgrade_Items),
+[Metinstone guide](https://gameforge.com/en-GB/games/metin2-text-of-darkness-metinstone-guide.html).

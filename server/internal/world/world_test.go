@@ -784,3 +784,78 @@ func TestExpiredDropLeavesTheAoIGrid(t *testing.T) {
 		t.Fatal("an expired drop is still in its area-of-interest cell")
 	}
 }
+
+// ---------------------------------------------------------------- drop scatter
+
+// Every stack from one kill used to be written at the body's exact position, so
+// two or three of them piled up into one indistinguishable heap. Picking one up
+// looked like an item that refused to despawn while the inventory kept filling,
+// because there was another underneath it.
+func TestScatteredDropsNeverShareAPosition(t *testing.T) {
+	z := newTestZone(t)
+	for n := 2; n <= 6; n++ {
+		at := z.scatterDrops(20, 20, n)
+		if len(at) != n {
+			t.Fatalf("n=%d: got %d positions", n, len(at))
+		}
+		for i := 0; i < n; i++ {
+			for j := i + 1; j < n; j++ {
+				d := dist2D(at[i][0], at[i][1], at[j][0], at[j][1])
+				if d < 0.5 {
+					t.Errorf("n=%d: stacks %d and %d are %.3f apart, close enough to look like one item",
+						n, i, j, d)
+				}
+			}
+		}
+	}
+}
+
+// Scattered stacks have to stay close enough that the player who made the kill
+// can loot all of them without walking around.
+func TestScatteredDropsStayWithinPickupRange(t *testing.T) {
+	z := newTestZone(t)
+	at := z.scatterDrops(20, 20, 6)
+	for i, p := range at {
+		d := dist2D(20, 20, p[0], p[1])
+		if d > DropScatterRadius+0.001 {
+			t.Errorf("stack %d landed %.3f from the body, past the %.2f scatter radius",
+				i, d, DropScatterRadius)
+		}
+		if d >= PickupRange {
+			t.Errorf("stack %d landed %.3f away, out of the %.1f pickup range", i, d, PickupRange)
+		}
+	}
+}
+
+// A single stack is still scattered, because two mobs standing on the same spot
+// -- which they can, nothing makes them collide -- produce the same heap when one
+// swing kills both.
+func TestASingleDropIsStillMovedOffTheBody(t *testing.T) {
+	z := newTestZone(t)
+	first := z.scatterDrops(20, 20, 1)
+	second := z.scatterDrops(20, 20, 1)
+	if dist2D(first[0][0], first[0][1], second[0][0], second[0][1]) < 0.001 {
+		t.Fatal("two kills on the same spot dropped to the same point")
+	}
+}
+
+// A stack must never land inside terrain, where nothing could reach it. A mob
+// killed with its back to a wall gets its drops pulled in toward the body, which
+// is walkable by construction.
+func TestScatteredDropsNeverLandInsideTerrain(t *testing.T) {
+	z := newTestZone(t)
+	// Wall in everything around the body except the tile it stands on.
+	for dx := -2; dx <= 2; dx++ {
+		for dy := -2; dy <= 2; dy++ {
+			if dx == 0 && dy == 0 {
+				continue
+			}
+			z.coll.SetAttr(20+dx, 20+dy, AttrBlocked)
+		}
+	}
+	for _, p := range z.scatterDrops(20.5, 20.5, 5) {
+		if !z.coll.Walkable(p[0], p[1]) {
+			t.Fatalf("a stack landed at (%.2f, %.2f), inside blocked terrain", p[0], p[1])
+		}
+	}
+}

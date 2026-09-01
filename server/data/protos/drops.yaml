@@ -42,8 +42,10 @@
     - {vnum: 105, chance: 20, min: 1, max: 1}
     - {vnum: 107, chance: 10, min: 1, max: 1}
 
-# Used by the e2e test: guarantees a drop so the acceptance run can never
-# flake on an unlucky roll.
+# Used by the e2e tests. Two guaranteed entries, both certain: the acceptance run
+# can never flake on an unlucky roll, and one kill always produces the several
+# stacks that a scattered drop pile is made of.
 - id: always_drops
   entries:
     - {vnum: 101, chance: 100, min: 1, max: 1}
+    - {vnum: 103, chance: 100, min: 1, max: 1}

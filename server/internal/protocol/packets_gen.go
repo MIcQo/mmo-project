@@ -178,17 +178,20 @@ func (p *CharListReq) Decode(r *Reader) error {
 
 // CreateCharacter is sent client to server.
 type CreateCharacter struct {
-	Name string
+	Name       string
+	Appearance uint8
 }
 
 func (p *CreateCharacter) Op() uint16 { return OpCreateCharacter }
 
 func (p *CreateCharacter) Encode(w *Writer) {
 	w.String(p.Name)
+	w.U8(p.Appearance)
 }
 
 func (p *CreateCharacter) Decode(r *Reader) error {
 	p.Name = r.String()
+	p.Appearance = r.U8()
 	return r.Err()
 }
 

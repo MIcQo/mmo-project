@@ -332,8 +332,14 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.Kind = KindPlayer
 	e.Name = c.Char.Name
 	// vnum is the entity's content identity, which on the client selects the
-	// model. Mobs use their proto vnum; players use a stable appearance index.
-	e.Vnum = int(PlayerAppearance(c.Char.Name))
+	// model. Mobs use their proto vnum; players use their chosen appearance
+	// index. A row from before appearance was persisted, or a value the client
+	// should never have sent, falls back to the stable name hash.
+	if a := c.Char.Appearance; a >= 0 && a < PlayerAppearanceCount {
+		e.Vnum = a
+	} else {
+		e.Vnum = int(PlayerAppearance(c.Char.Name))
+	}
 	e.X, e.Y = c.Char.X, c.Char.Y
 	e.HP, e.MaxHP = c.Char.HP, c.Char.MaxHP
 	e.level = c.Char.Level
@@ -398,7 +404,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 	z.sendVisible(e, z.cellsA)
 	z.broadcastToCells(z.cellsA, spawnPacketFor(e), e.ID)
 
-	slog.Info("player entered", "map", z.MapID, "char", e.Name, "entity", uint32(e.ID))
+	slog.Info("player entered", "map", z.MapID, "char", e.Name, "entity", uint32(e.ID), "appearance", e.Vnum)
 }
 
 func (z *Zone) onLeave(c CmdLeave) {

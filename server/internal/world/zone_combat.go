@@ -3,6 +3,7 @@ package world
 import (
 	"errors"
 	"log/slog"
+	"math"
 	"time"
 
 	"mmo/server/internal/db"
@@ -462,6 +463,53 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	}
 }
 
+// DropScatterRadius is how far from the body a stack lands. Several stacks
+// written at one point pile up into a single indistinguishable heap: picking one
+// up looks like an item that refuses to despawn while the inventory keeps
+// filling, because there is another underneath it. A melee swing that kills two
+// mobs standing on the same spot produces the same heap.
+//
+// Well inside PickupRange, so every piece of a scattered pile is still reachable
+// from where the player was standing when the mob died.
+const DropScatterRadius = 0.9
+
+// dropScatterSteps is how far in the radius is pulled when a spot is blocked. The
+// angle is kept and the stack is drawn toward the body, which always terminates
+// somewhere sensible: the mob was standing on a walkable tile.
+const dropScatterSteps = 4
+
+// scatterDrops returns one position per stack, spread evenly around a body.
+//
+// All n share a single random phase, which is the point: independent random
+// angles put two of three stacks on top of each other often enough to reproduce
+// the very heap this avoids. Even spacing guarantees they are 2*R*sin(pi/n)
+// apart. The phase itself is random so repeated kills on one spot do not all
+// produce the same rosette.
+func (z *Zone) scatterDrops(x, y float32, n int) [][2]float32 {
+	if n <= 0 {
+		return nil
+	}
+	out := make([][2]float32, 0, n)
+	phase := z.rng.Float64() * 2 * math.Pi
+	step := 2 * math.Pi / float64(n)
+	for i := 0; i < n; i++ {
+		angle := phase + step*float64(i)
+		cos := float32(math.Cos(angle))
+		sin := float32(math.Sin(angle))
+		placed := [2]float32{x, y}
+		for s := 0; s < dropScatterSteps; s++ {
+			r := DropScatterRadius * (1 - float32(s)/dropScatterSteps)
+			nx, ny := x+r*cos, y+r*sin
+			if z.coll.Walkable(nx, ny) {
+				placed = [2]float32{nx, ny}
+				break
+			}
+		}
+		out = append(out, placed)
+	}
+	return out
+}
+
 func (z *Zone) onMobDeath(mob, killer *Entity) {
 	z.broadcastAround(mob, &protocol.Die{ID: uint32(mob.ID)}, 0)
 
@@ -471,8 +519,10 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 		// transaction commits (see handleReply). Announcing here would let a
 		// crash between broadcast and commit show players an item that does
 		// not exist.
-		for _, d := range set.RollDrops(proto.DropTable, z.rng) {
-			z.wr.CreateDrop(z.MapID, mob.X, mob.Y, d.Vnum, d.Count,
+		rolled := set.RollDrops(proto.DropTable, z.rng)
+		at := z.scatterDrops(mob.X, mob.Y, len(rolled))
+		for i, d := range rolled {
+			z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
 				itemName(set, d.Vnum), z.groundTTL, uint64(mob.Vnum), z.replies)
 		}
 	}

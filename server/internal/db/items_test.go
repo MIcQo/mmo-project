@@ -47,7 +47,7 @@ func newTestCharacter(t *testing.T, pool *pgxpool.Pool, suffix string) Character
 	t.Cleanup(func() {
 		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE id = $1`, accID)
 	})
-	c, err := CreateCharacter(ctx, pool, accID, "Char"+suffix, 1, 10, 10, 100)
+	c, err := CreateCharacter(ctx, pool, accID, "Char"+suffix, 1, 10, 10, 100, 0)
 	if err != nil {
 		t.Fatalf("create character: %v", err)
 	}

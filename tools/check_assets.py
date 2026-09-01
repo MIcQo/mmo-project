@@ -96,13 +96,19 @@ def main():
 
     # The client hides every mesh that is not a body part, so that a model's
     # built-in staff or shield cannot render alongside the server-chosen weapon.
+    # KayKit rigs carry such props and split the body into ~8 parts; the
+    # exported Metin2 bodies carry no props and are 3-4 parts. So: if a model
+    # has props to hide, the suffix list must still keep a full body (>= 6
+    # parts); if it hides nothing, the character renders whole regardless and
+    # only needs at least one kept mesh.
     suffixes = body_part_suffixes(open(VIEW).read())
     print(f"\nchecking the body-part rule ({len(suffixes)} suffixes)")
     for path in models:
         meshes = glb_mesh_node_names(path)
         kept = [m for m in meshes if any(m.endswith(s) for s in suffixes)]
         hidden = [m for m in meshes if m not in kept]
-        if len(kept) < 6:
+        floor = 6 if hidden else 1
+        if len(kept) < floor:
             failures += 1
             print(f"  FAIL {os.path.basename(path):24} only {len(kept)} body meshes kept: {kept}")
         else:

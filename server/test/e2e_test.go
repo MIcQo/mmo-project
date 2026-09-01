@@ -762,6 +762,93 @@ func TestDropsExpireAndTheRowGoesWithThem(t *testing.T) {
 	t.Logf("drop %d despawned after %s and its row went with it", drop.GroundID, ttl)
 }
 
+// TestMultipleDropsFromOneKillAreSeparateAndLootable is the reported bug: every
+// stack from a kill was written at the body's exact position, so they piled into
+// one heap. Each pickup really did add an item and really did despawn an entity
+// -- there was simply another item underneath, so it looked like an item that
+// would not despawn while the inventory filled up.
+//
+// The Training Dummy drops two guaranteed stacks, so one kill is enough.
+func TestMultipleDropsFromOneKillAreSeparateAndLootable(t *testing.T) {
+	srv := StartServer(t)
+	pool := TestPool(t)
+
+	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
+	user := "pile" + suffix
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE username LIKE 'pile%'`)
+	})
+
+	c := Dial(t, srv.Addr)
+	c.Send(&protocol.CreateAccount{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpCreateAccountResult)
+	c.Send(&protocol.Login{Username: user, Password: "hunter2pw"})
+	c.AwaitOp(protocol.OpLoginResult)
+	c.Send(&protocol.CreateCharacter{Name: "Pil" + suffix})
+	c.AwaitOp(protocol.OpCreateCharacterResult)
+	list := awaitPopulatedCharList(c)
+	c.Send(&protocol.CharSelect{CharID: list.Chars[0].ID})
+	enter := c.AwaitOp(protocol.OpEnterWorld).(*protocol.EnterWorld)
+	c.AwaitOp(protocol.OpInventory)
+	p := &avatar{c: c, id: enter.SelfID, x: enter.X, y: enter.Y}
+
+	dummy := p.approachDummyField(t)
+	preexisting := groundIDsSeen(c)
+
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		c.Send(&protocol.Attack{TargetID: dummy.ID})
+		time.Sleep(200 * time.Millisecond)
+		if p.sawDeathOf(dummy.ID) {
+			break
+		}
+	}
+
+	// Both drop transactions commit independently, so wait for the second.
+	var fresh []*protocol.GroundItemSpawn
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && len(fresh) < 2 {
+		fresh = fresh[:0]
+		c.Scan(func(pk protocol.Packet) {
+			if g, ok := pk.(*protocol.GroundItemSpawn); ok && !preexisting[g.GroundID] {
+				fresh = append(fresh, g)
+			}
+		})
+		if len(fresh) < 2 {
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	if len(fresh) < 2 {
+		t.Fatalf("one kill produced %d drops, want at least 2 to test a pile", len(fresh))
+	}
+
+	// The heap itself. Two stacks on one point are indistinguishable on screen.
+	for i := range fresh {
+		for j := i + 1; j < len(fresh); j++ {
+			d := dist(fresh[i].X, fresh[i].Y, fresh[j].X, fresh[j].Y)
+			if d < 0.5 {
+				t.Errorf("drops %d and %d landed %.3f apart, close enough to look like one item",
+					fresh[i].GroundID, fresh[j].GroundID, d)
+			}
+		}
+	}
+
+	// And every one of them can actually be looted: an ItemAdd and a despawn.
+	for _, g := range fresh {
+		p.walkTo(t, g.X, g.Y)
+		c.Send(&protocol.Pickup{GroundID: g.GroundID})
+		c.Await("ItemAdd for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
+			it, ok := pk.(*protocol.ItemAdd)
+			return ok && it.Vnum == g.Vnum
+		})
+		c.Await("GroundItemRemove for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
+			r, ok := pk.(*protocol.GroundItemRemove)
+			return ok && r.GroundID == g.GroundID
+		})
+	}
+	t.Logf("one kill scattered %d stacks; each was looted and despawned", len(fresh))
+}
+
 // ---------------------------------------------------------------- helpers
 
 // Landmarks from cmd/mapgen and spawns.yaml. If those move, these must too.
