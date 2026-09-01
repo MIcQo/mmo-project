@@ -95,7 +95,8 @@ func main() {
 		"map", coll.MapID, "tiles", fmt.Sprintf("%dx%d", coll.Width, coll.Height),
 		"spawn", fmt.Sprintf("%.0f,%.0f", coll.SpawnX, coll.SpawnY))
 
-	zone := world.NewZone(DefaultMapID, coll, data, writer, pool, cfg.TickInterval(), zoneCapacity)
+	zone := world.NewZone(DefaultMapID, coll, data, writer, pool, cfg.TickInterval(), zoneCapacity,
+		cfg.GroundItemTTL)
 	// Boot restores persisted ground drops and spawns mobs *before* the tick
 	// loop starts, so the world is complete the moment the first client can
 	// connect.

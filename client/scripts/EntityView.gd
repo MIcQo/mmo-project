@@ -49,9 +49,20 @@ const MOB_MODELS := {
 	1001: "res://assets/models/mobs/Skeleton_Minion.glb",
 	1002: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1003: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	1004: "res://assets/models/mobs/Skeleton_Mage.glb",
+	1005: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	1006: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1099: "res://assets/models/mobs/Skeleton_Minion.glb",
 }
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
+
+# Mob proto vnum -> body scale. Aggressive mobs attack on sight, so a player has
+# to be able to tell one apart before walking into its aggro range. The boss
+# shares the warrior model with the cursed skeletons and is told apart by size.
+const MOB_SCALES := {
+	1006: 1.6,
+}
+const MOB_DEFAULT_SCALE := 1.0
 
 const WEAPON_MODELS := {
 	WEAPON_SWORD_1H: "res://assets/models/weapons/sword_1handed.gltf",
@@ -165,6 +176,11 @@ func _load_model() -> void:
 		_weapon_holder = null
 		_weapon_node = null
 	_model = packed.instantiate()
+	# Every mob model imports with a Node3D root, but the cast keeps a content
+	# change that does not from taking the whole entity down at spawn time.
+	var body := _model as Node3D
+	if body != null:
+		body.scale = Vector3.ONE * _model_scale()
 	add_child(_model)
 	# Must run before the weapon is attached, so the scan cannot see it.
 	_hide_builtin_props(_model)
@@ -191,6 +207,12 @@ func _hide_builtin_props(node: Node) -> void:
 			(node as MeshInstance3D).visible = false
 	for child in node.get_children():
 		_hide_builtin_props(child)
+
+
+func _model_scale() -> float:
+	if kind == KIND_MOB:
+		return MOB_SCALES.get(appearance, MOB_DEFAULT_SCALE)
+	return MOB_DEFAULT_SCALE
 
 
 func _model_path() -> String:
@@ -261,8 +283,11 @@ func _attach_weapon() -> void:
 func _build_target_ring() -> void:
 	var ring := MeshInstance3D.new()
 	var torus := TorusMesh.new()
-	torus.inner_radius = 0.55
-	torus.outer_radius = 0.7
+	# The ring tracks the body scale; a boss with a minion-sized ring reads as a
+	# rendering bug rather than as a big skeleton.
+	var scale_factor := _model_scale()
+	torus.inner_radius = 0.55 * scale_factor
+	torus.outer_radius = 0.7 * scale_factor
 	ring.mesh = torus
 	ring.position.y = 0.05
 	var material := StandardMaterial3D.new()

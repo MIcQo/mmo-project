@@ -106,6 +106,9 @@ packets:
   # vnum for mobs, an appearance index for players.
   # weapon selects the attack animation set -- see WeaponType in the server's
   # world package for the values.
+  # invisible carries the same state SetInvisible toggles. Without it a viewer
+  # who comes into range partway through someone's respawn grace period is told
+  # to draw them and never receives the SetInvisible that already went out.
   - {name: Spawn, opcode: 0x0206, dir: s2c, fields: [
       {name: id, type: u32},
       {name: kind, type: u8},
@@ -116,7 +119,8 @@ packets:
       {name: yaw, type: f32},
       {name: hp, type: i32},
       {name: max_hp, type: i32},
-      {name: weapon, type: u8}]}
+      {name: weapon, type: u8},
+      {name: invisible, type: bool}]}
 
   - {name: Despawn, opcode: 0x0207, dir: s2c, fields: [
       {name: id, type: u32}]}

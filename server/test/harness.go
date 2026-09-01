@@ -41,11 +41,30 @@ type Server struct {
 	readyPath string
 	cmd       *exec.Cmd
 	Addr      string
+
+	// groundTTL, when set, overrides the server's drop lifetime. It lives on the
+	// struct rather than being passed to Launch because Restart calls Launch
+	// again, and a restarted server that quietly reverted to the default would
+	// make an expiry test pass for the wrong reason.
+	groundTTL time.Duration
 }
 
 // StartServer builds the server once per test binary and launches it on an
 // ephemeral port.
 func StartServer(t *testing.T) *Server {
+	t.Helper()
+	return startServer(t, 0)
+}
+
+// StartServerWithGroundTTL launches a server whose drops expire after ttl. The
+// default lifetime is minutes long, which is right for the game and useless for
+// a test that has to watch one expire.
+func StartServerWithGroundTTL(t *testing.T, ttl time.Duration) *Server {
+	t.Helper()
+	return startServer(t, ttl)
+}
+
+func startServer(t *testing.T, groundTTL time.Duration) *Server {
 	t.Helper()
 
 	s := &Server{
@@ -53,6 +72,7 @@ func StartServer(t *testing.T) *Server {
 		binary:    buildServer(t),
 		dataDir:   dataDir(t),
 		readyPath: filepath.Join(t.TempDir(), "ready"),
+		groundTTL: groundTTL,
 	}
 	s.Launch()
 	t.Cleanup(s.Stop)
@@ -72,6 +92,9 @@ func (s *Server) Launch() {
 		"MMO_DATA_DIR="+s.dataDir,
 		"MMO_LOG_LEVEL=warn",
 	)
+	if s.groundTTL > 0 {
+		cmd.Env = append(cmd.Env, "MMO_GROUND_ITEM_TTL="+s.groundTTL.String())
+	}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -320,6 +343,17 @@ func (c *Client) ExpectNone(what string, d time.Duration, pred func(protocol.Pac
 		}
 		c.mu.Unlock()
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// Scan visits every packet received so far, in arrival order. Unlike Await it
+// claims nothing, so an assertion that has to accumulate across many packets can
+// run repeatedly without consuming what it counts.
+func (c *Client) Scan(visit func(protocol.Packet)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, p := range c.received {
+		visit(p)
 	}
 }
 

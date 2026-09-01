@@ -6,9 +6,14 @@ import (
 	"os"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+// testTTL is long enough that nothing in these tests expires mid-run; the tests
+// that care about expiry set their own deadline directly.
+const testTTL = time.Hour
 
 // testPool connects to the development database. These tests exercise real
 // transaction semantics -- particularly the pickup race -- which a fake cannot
@@ -54,7 +59,7 @@ func TestDropThenPickupTransfersOwnership(t *testing.T) {
 	ctx := context.Background()
 	ch := newTestCharacter(t, pool, "pickup")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 42.5, 17.25, 101, 3)
+	drop, err := CreateGroundDrop(ctx, pool, 1, 42.5, 17.25, 101, 3, testTTL)
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -97,7 +102,7 @@ func TestPickedUpItemIsReadableByAFreshConnection(t *testing.T) {
 	ctx := context.Background()
 	ch := newTestCharacter(t, pool, "restart")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 5, 5, 202, 1)
+	drop, err := CreateGroundDrop(ctx, pool, 1, 5, 5, 202, 1, testTTL)
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -124,7 +129,7 @@ func TestConcurrentPickupHasExactlyOneWinner(t *testing.T) {
 	a := newTestCharacter(t, pool, "racer_a")
 	b := newTestCharacter(t, pool, "racer_b")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 1, 1, 303, 1)
+	drop, err := CreateGroundDrop(ctx, pool, 1, 1, 1, 303, 1, testTTL)
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -200,4 +205,166 @@ func containsGround(items []GroundItem, id int64) bool {
 		}
 	}
 	return false
+}
+
+// ---------------------------------------------------------------- expiry
+
+// expireNow backdates a drop's deadline so a test can watch it expire without
+// waiting for one.
+func expireNow(t *testing.T, pool *pgxpool.Pool, groundID int64) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(),
+		`UPDATE ground_items SET expires_at = now() - INTERVAL '1 second' WHERE id = $1`,
+		groundID); err != nil {
+		t.Fatalf("backdate drop: %v", err)
+	}
+}
+
+func itemExists(t *testing.T, pool *pgxpool.Pool, instanceID int64) bool {
+	t.Helper()
+	var n int
+	if err := pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM item_instances WHERE id = $1`, instanceID).Scan(&n); err != nil {
+		t.Fatalf("count item instances: %v", err)
+	}
+	return n > 0
+}
+
+// The defect this guards against is silent and unrecoverable: expiry firing on a
+// drop somebody already picked up would delete the item out of their bag. The
+// delete, not a lock, is what stops it -- the pickup transaction has already
+// removed the ground row, so the sweep finds nothing to act on.
+func TestExpiringAPickedUpDropLeavesTheItemInTheBag(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	ch := newTestCharacter(t, pool, "expire_race")
+
+	drop, err := CreateGroundDrop(ctx, pool, 1, 3, 3, 101, 1, testTTL)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID); err != nil {
+		t.Fatalf("pickup: %v", err)
+	}
+
+	// The sweep arrives late, still holding the ground id it saw.
+	if err := DeleteGroundItem(ctx, pool, drop.GroundID); err != nil {
+		t.Fatalf("expire an already-looted drop: %v", err)
+	}
+
+	inv, err := LoadInventory(ctx, pool, ch.ID)
+	if err != nil {
+		t.Fatalf("load inventory: %v", err)
+	}
+	if len(inv) != 1 || inv[0].InstanceID != drop.InstanceID {
+		t.Fatalf("expiry destroyed an item that was already in a player's bag: inventory = %+v", inv)
+	}
+}
+
+// The ordinary case: nobody picked it up, so both rows go. The item_instances
+// row matters -- the foreign key runs from ground_items to item_instances, so
+// deleting the drop alone would orphan the item forever.
+func TestExpiringAnUnclaimedDropRemovesBothRows(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	drop, err := CreateGroundDrop(ctx, pool, 1, 4, 4, 101, 1, testTTL)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	if err := DeleteGroundItem(ctx, pool, drop.GroundID); err != nil {
+		t.Fatalf("expire drop: %v", err)
+	}
+
+	ground, _ := LoadGroundItems(ctx, pool, 1)
+	if containsGround(ground, drop.GroundID) {
+		t.Fatal("expired drop is still on the ground")
+	}
+	if itemExists(t, pool, drop.InstanceID) {
+		t.Fatal("expiry left an orphaned item_instances row behind")
+	}
+}
+
+// Hydration must not resurrect a drop whose lifetime ran out while the server
+// was down, even for the moment before the sweep catches up.
+func TestHydrationSkipsExpiredDrops(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	drop, err := CreateGroundDrop(ctx, pool, 1, 6, 6, 101, 1, testTTL)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	t.Cleanup(func() { _ = DeleteGroundItem(context.Background(), pool, drop.GroundID) })
+
+	ground, _ := LoadGroundItems(ctx, pool, 1)
+	if !containsGround(ground, drop.GroundID) {
+		t.Fatal("a live drop is not visible to hydration")
+	}
+
+	expireNow(t, pool, drop.GroundID)
+
+	ground, _ = LoadGroundItems(ctx, pool, 1)
+	if containsGround(ground, drop.GroundID) {
+		t.Fatal("hydration resurrected an expired drop")
+	}
+}
+
+// The boot sweep is what stops rows accumulating across restarts, and it has to
+// agree with the hydration filter about which rows are dead.
+func TestBootSweepClearsWhatHydrationSkips(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	expired, err := CreateGroundDrop(ctx, pool, 1, 7, 7, 101, 1, testTTL)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	live, err := CreateGroundDrop(ctx, pool, 1, 8, 8, 101, 1, testTTL)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	t.Cleanup(func() { _ = DeleteGroundItem(context.Background(), pool, live.GroundID) })
+
+	expireNow(t, pool, expired.GroundID)
+
+	swept, err := DeleteExpiredGroundItems(ctx, pool, 1)
+	if err != nil {
+		t.Fatalf("boot sweep: %v", err)
+	}
+	if swept < 1 {
+		t.Fatalf("sweep removed %d rows, want at least the one that expired", swept)
+	}
+	if itemExists(t, pool, expired.InstanceID) {
+		t.Fatal("boot sweep left the expired item behind")
+	}
+	if !itemExists(t, pool, live.InstanceID) {
+		t.Fatal("boot sweep destroyed a drop that had not expired")
+	}
+
+	// Running twice must be a no-op, or a restart loop would keep finding work.
+	if again, err := DeleteExpiredGroundItems(ctx, pool, 1); err != nil || again != 0 {
+		t.Fatalf("second sweep removed %d rows (err %v), want 0", again, err)
+	}
+}
+
+// The lifetime handed to CreateGroundDrop is what ends up on the row, and the
+// deadline is the database's clock rather than the server's.
+func TestCreateGroundDropStampsTheLifetime(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+
+	drop, err := CreateGroundDrop(ctx, pool, 1, 9, 9, 101, 1, 90*time.Second)
+	if err != nil {
+		t.Fatalf("create drop: %v", err)
+	}
+	t.Cleanup(func() { _ = DeleteGroundItem(context.Background(), pool, drop.GroundID) })
+
+	if drop.ExpiresAt.IsZero() {
+		t.Fatal("a drop was created with no deadline, so it would lie there forever")
+	}
+	remaining := time.Until(drop.ExpiresAt)
+	if remaining < 60*time.Second || remaining > 120*time.Second {
+		t.Fatalf("drop expires in %s, want roughly the 90s lifetime it was given", remaining)
+	}
 }

@@ -208,6 +208,34 @@ with no locking; a parse error leaves the running set untouched. Cross-reference
 are validated at load time, so a mob with a dangling drop table fails at boot
 rather than at the moment something dies.
 
+Drops do not lie on the ground forever. `MMO_GROUND_ITEM_TTL` (default `5m`)
+sets how long a drop lasts; the owning zone despawns its own entity on the tick
+and has the row deleted, and anything that expired while the server was down is
+cleared at boot before hydration, so an expired drop is never re-materialised.
+A NULL `expires_at` still means "never expires" -- nothing creates such a row
+any more, and `0002_ground_item_expiry.sql` backfilled the ones that predate the
+feature.
+
+Expiry deletes the `item_instances` row along with the `ground_items` row, since
+the foreign key runs from ground to instance and nothing cascades back. It does
+that with the same `DELETE ... RETURNING` the pickup path uses as its arbiter: a
+pickup that already won has removed the ground row, so the sweep finds nothing
+and the item stays in that player's bag.
+
+Mob aggression is content, not code. A mob's `rank` decides who starts a fight:
+
+| rank | behaviour |
+| --- | --- |
+| `normal` (the default, and what an omitted `rank:` means) | Passive. Ignores players until one hits it, then chases and fights back. |
+| `cursed` | Attacks on sight, out to `aggro_range`. |
+| `boss` | The same, with the stats to go with it. |
+
+Every rank retaliates when hit, so `aggro_range` is unused on a normal mob
+rather than contradictory. `aggro_range` may not exceed `gamedata.MaxAggroRange`
+(8), which mirrors `world.GuaranteedVisionRadius`: proximity aggro scans the 3x3
+area-of-interest neighbourhood, and a longer range would fire only from some
+positions in a cell. Content that breaks any of this is refused at boot.
+
 ---
 
 ## Verification

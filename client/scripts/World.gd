@@ -22,7 +22,14 @@ const PICK_RADIUS_PX := 70.0
 # Mirrors world.PickupRange and world.PlayerAttackRange on the server. Used only
 # to choose what X and Space act on; the server still validates every request.
 const PICKUP_RANGE := 3.0
-const ATTACK_RANGE := 2.0
+# Mirrors world.PlayerAttackRange. The server is still the authority -- it
+# refuses an out-of-reach swing and says why -- but the client checks first so a
+# hopeless attack does not cost an animation and a cooldown.
+const ATTACK_RANGE := 2.5
+# Prediction drifts a little from the server's copy of your position, so the
+# client's own check is slightly the more generous of the two. A swing inside
+# this margin is sent and let the server decide.
+const ATTACK_RANGE_TOLERANCE := 0.25
 
 var enter_packet = null
 
@@ -273,19 +280,30 @@ func _attack_current_target(just_pressed: bool) -> void:
 	if _local == null or _local.hp <= 0:
 		return
 
-	# Space attacks the current target, or acquires the nearest mob in range if
-	# there is none -- so combat needs one key, not a click first.
-	if _entities.get(_target_id) == null:
-		_target_id = _nearest_of_kind(KIND_MOB, ATTACK_RANGE + 4.0)
-	if _target_id == 0:
+	# A melee swing lands on every mob in reach, so the target only decides where
+	# the ring is drawn. What matters for the swing is whether anything at all is
+	# close enough.
+	var in_reach := _nearest_of_kind(KIND_MOB, ATTACK_RANGE + ATTACK_RANGE_TOLERANCE)
+	if in_reach == 0:
+		# Acquisition still reaches further than a swing does, so one key can
+		# both pick a target and walk you to it.
+		if _entities.get(_target_id) == null:
+			_set_target(_nearest_of_kind(KIND_MOB, ATTACK_RANGE + 4.0))
 		if just_pressed:
-			_log("No target in range.")
+			_log("Too far away - get closer." if _target_id != 0 else "No target in range.")
 		return
-		
+
+	# Move the ring onto something reachable. A target acquired earlier and since
+	# walked away from used to gate the swing, so a mob standing on top of the
+	# player took no damage and there was nothing on screen to explain it.
+	if not _within_reach(_target_id):
+		_set_target(in_reach)
+
 	var now := Time.get_ticks_msec() * 0.001
 	if now < _next_attack_time:
 		return
-		
+
+
 	var pkt := Packets.Attack.new()
 	pkt.target_id = _target_id
 	Net.send(pkt)
@@ -321,6 +339,17 @@ func _cycle_target() -> void:
 	mobs.sort()
 	var index := mobs.find(_target_id)
 	_set_target(mobs[(index + 1) % mobs.size()])
+
+
+# _within_reach reports whether a live entity is close enough for a swing to
+# reach it. A missing entity is not reachable, which is what makes it safe to
+# call with a stale or zero target id.
+func _within_reach(id: int) -> bool:
+	var view = _entities.get(id)
+	if view == null:
+		return false
+	var gap := _predicted.distance_to(Vector2(view.position.x, view.position.z))
+	return gap <= ATTACK_RANGE + ATTACK_RANGE_TOLERANCE
 
 
 func _nearest_of_kind(wanted_kind: int, max_range: float) -> int:
@@ -399,6 +428,11 @@ func _on_entity_spawned(pkt) -> void:
 	var view := _make_entity(pkt.id, pkt.kind, pkt.name, pkt.hp, pkt.max_hp,
 		Vector2(pkt.x, pkt.y), pkt.yaw, false)
 	view.set_appearance(pkt.vnum, pkt.weapon)
+	# Someone who was already invisible when they came into range: the
+	# SetInvisible that started their grace period went out before this client
+	# could see them, so Spawn carries the state instead.
+	if pkt.invisible:
+		view.set_invisible(true)
 	if pkt.hp <= 0:
 		view.play_death()
 

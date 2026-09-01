@@ -66,9 +66,9 @@ type Entity struct {
 	Kind  EntityKind
 	InUse bool
 
-	Vnum    int
-	Name    string
-	X, Y    float32
+	Vnum         int
+	Name         string
+	X, Y         float32
 	Yaw          float32
 	HP           int
 	MaxHP        int
@@ -93,8 +93,8 @@ type Entity struct {
 	pendingPickups map[int64]bool
 	// inventory is the in-memory mirror used only to decide auto-equip. The
 	// authoritative rows are in Postgres.
-	inventory  []InventoryEntry
-	lastSaveAt time.Time
+	inventory      []InventoryEntry
+	lastSaveAt     time.Time
 	invisibleUntil time.Time
 
 	// --- mob ---
@@ -102,6 +102,10 @@ type Entity struct {
 	homeX, homeY float32
 	target       EntityID
 	state        MobState
+	// moving mirrors the Moving flag last broadcast for this mob, so the tick
+	// can send exactly one stop packet when it comes to rest rather than one
+	// every tick it stands still.
+	moving       bool
 	lastAttackAt time.Time
 	respawnAt    time.Time
 
@@ -112,6 +116,16 @@ type Entity struct {
 	// claimed marks a drop whose pickup transaction is in flight, so a second
 	// player is refused locally instead of racing to the database.
 	claimed bool
+	// expiresAt is when this drop despawns. The zero value means never, which is
+	// what a row written before drops had a lifetime looks like.
+	expiresAt time.Time
+}
+
+// invisible reports whether a restart-here grace period is still running. The
+// zero time means no grace period at all, which is every entity almost all of
+// the time, so the check is written to fail on that first.
+func (e *Entity) invisible(now time.Time) bool {
+	return !e.invisibleUntil.IsZero() && now.Before(e.invisibleUntil)
 }
 
 // Slab is a preallocated entity pool with a free list. Allocation in the tick

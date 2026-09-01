@@ -404,6 +404,7 @@ class Spawn extends RefCounted:
 	var hp: int = 0
 	var max_hp: int = 0
 	var weapon: int = 0
+	var invisible: bool = false
 
 	func opcode() -> int:
 		return OPCODE
@@ -419,6 +420,7 @@ class Spawn extends RefCounted:
 		w.put_32(hp)
 		w.put_32(max_hp)
 		w.put_u8(weapon)
+		w.put_u8(1 if invisible else 0)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		id = r.get_u32()
@@ -431,6 +433,7 @@ class Spawn extends RefCounted:
 		hp = r.get_32()
 		max_hp = r.get_32()
 		weapon = r.get_u8()
+		invisible = r.get_u8() != 0
 
 class Despawn extends RefCounted:
 	const OPCODE := 0x0207

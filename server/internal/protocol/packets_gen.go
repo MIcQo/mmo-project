@@ -432,16 +432,17 @@ func (p *EnterWorld) Decode(r *Reader) error {
 
 // Spawn is sent server to client.
 type Spawn struct {
-	ID     uint32
-	Kind   uint8
-	Vnum   uint32
-	Name   string
-	X      float32
-	Y      float32
-	Yaw    float32
-	HP     int32
-	MaxHP  int32
-	Weapon uint8
+	ID        uint32
+	Kind      uint8
+	Vnum      uint32
+	Name      string
+	X         float32
+	Y         float32
+	Yaw       float32
+	HP        int32
+	MaxHP     int32
+	Weapon    uint8
+	Invisible bool
 }
 
 func (p *Spawn) Op() uint16 { return OpSpawn }
@@ -457,6 +458,7 @@ func (p *Spawn) Encode(w *Writer) {
 	w.I32(p.HP)
 	w.I32(p.MaxHP)
 	w.U8(p.Weapon)
+	w.Bool(p.Invisible)
 }
 
 func (p *Spawn) Decode(r *Reader) error {
@@ -470,6 +472,7 @@ func (p *Spawn) Decode(r *Reader) error {
 	p.HP = r.I32()
 	p.MaxHP = r.I32()
 	p.Weapon = r.U8()
+	p.Invisible = r.Bool()
 	return r.Err()
 }
 

@@ -31,7 +31,10 @@ const (
 	// whole budget in one burst of tiny hops.
 	MaxMovesPerTick = 8
 
-	PlayerAttackRange    = 2.0
+	// PlayerAttackRange is the reach of a melee swing. It doubles as the ceiling
+	// on a mob's attack_range: a mob that can hit from further than a player can
+	// reach cannot be fought, only endured. TestNoMobOutreachesThePlayer pins it.
+	PlayerAttackRange    = 2.5
 	PlayerAttackCooldown = 800 * time.Millisecond
 	PlayerAttackMin      = 5
 	PlayerAttackMax      = 12
@@ -118,6 +121,11 @@ type Zone struct {
 	pool *pgxpool.Pool
 	rng  *rand.Rand
 
+	// groundTTL is how long a drop lies where it fell. Configurable so the e2e
+	// suite can watch one expire without the durability tests, which restart the
+	// server twice and walk back to a drop, racing the same clock.
+	groundTTL time.Duration
+
 	// in carries client commands and may be dropped when full (the offending
 	// client is disconnected). replies carries committed database outcomes and
 	// is never dropped: losing one would leave a row in Postgres that no player
@@ -146,26 +154,27 @@ type Zone struct {
 }
 
 func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Writer,
-	pool *pgxpool.Pool, tick time.Duration, capacity int) *Zone {
+	pool *pgxpool.Pool, tick time.Duration, capacity int, groundTTL time.Duration) *Zone {
 
 	return &Zone{
-		MapID:   mapID,
-		coll:    coll,
-		grid:    NewGrid(coll.Width, coll.Height, coll.TileSize),
-		slab:    NewSlab(capacity),
-		data:    data,
-		wr:      wr,
-		pool:    pool,
-		rng:     rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(mapID))),
-		in:      make(chan Cmd, inboundQueue),
-		replies: make(chan persist.Result, replyQueue),
-		byConn:  make(map[uint64]EntityID),
-		byChar:  make(map[int64]EntityID),
-		tickDur: tick,
-		cellsA:  make([]int, 0, 9),
-		cellsB:  make([]int, 0, 9),
-		idsBuf:  make([]EntityID, 0, 64),
-		deadBuf: make([]EntityID, 0, 16),
+		MapID:     mapID,
+		groundTTL: groundTTL,
+		coll:      coll,
+		grid:      NewGrid(coll.Width, coll.Height, coll.TileSize),
+		slab:      NewSlab(capacity),
+		data:      data,
+		wr:        wr,
+		pool:      pool,
+		rng:       rand.New(rand.NewPCG(uint64(time.Now().UnixNano()), uint64(mapID))),
+		in:        make(chan Cmd, inboundQueue),
+		replies:   make(chan persist.Result, replyQueue),
+		byConn:    make(map[uint64]EntityID),
+		byChar:    make(map[int64]EntityID),
+		tickDur:   tick,
+		cellsA:    make([]int, 0, 9),
+		cellsB:    make([]int, 0, 9),
+		idsBuf:    make([]EntityID, 0, 64),
+		deadBuf:   make([]EntityID, 0, 16),
 	}
 }
 
@@ -185,6 +194,19 @@ func (z *Zone) Submit(c Cmd) bool {
 // loop starts and is the read half of durability: without the ground-item load,
 // drops committed before a restart would sit in Postgres invisible to everyone.
 func (z *Zone) Boot(ctx context.Context) error {
+	// Sweep before hydrating. A drop whose lifetime ran out while the server was
+	// down must not come back for one tick and then vanish -- and clearing it
+	// here is also what keeps the row count from growing without bound across
+	// restarts.
+	swept, err := db.DeleteExpiredGroundItems(ctx, z.pool, z.MapID)
+	if err != nil {
+		return err
+	}
+	if swept > 0 {
+		slog.Info("zone: swept drops that expired while the server was down",
+			"map", z.MapID, "count", swept)
+	}
+
 	ground, err := db.LoadGroundItems(ctx, z.pool, z.MapID)
 	if err != nil {
 		return err
@@ -192,7 +214,8 @@ func (z *Zone) Boot(ctx context.Context) error {
 	set := z.data.Current()
 	for _, g := range ground {
 		name := itemName(set, g.Vnum)
-		if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name, g.X, g.Y); e == nil {
+		if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name,
+			g.X, g.Y, g.ExpiresAt); e == nil {
 			slog.Warn("zone: slab full while restoring ground items", "map", z.MapID)
 			break
 		}
@@ -591,6 +614,10 @@ func spawnPacketFor(e *Entity) protocol.Packet {
 		ID: uint32(e.ID), Kind: uint8(e.Kind), Vnum: uint32(e.Vnum), Name: e.Name,
 		X: e.X, Y: e.Y, Yaw: e.Yaw, HP: int32(e.HP), MaxHP: int32(e.MaxHP),
 		Weapon: uint8(e.Weapon),
+		// A viewer arriving mid-grace-period never saw the SetInvisible that
+		// started it, so the spawn has to carry the state rather than assume
+		// everyone was watching when it changed.
+		Invisible: e.invisible(time.Now()),
 	}
 }
 
@@ -613,6 +640,19 @@ func dist2D(x1, y1, x2, y2 float32) float32 {
 // client's convention of yaw 0 pointing along +X.
 func yawTo(x1, y1, x2, y2 float32) float32 {
 	return float32(math.Atan2(float64(y2-y1), float64(x2-x1)))
+}
+
+// yawDelta is the shortest signed turn from b to a. Both headings come out of
+// atan2 and wrap at +/-pi, so plain subtraction reports a small turn across the
+// wrap as very nearly a full circle.
+func yawDelta(a, b float32) float32 {
+	d := math.Mod(float64(a-b), 2*math.Pi)
+	if d > math.Pi {
+		d -= 2 * math.Pi
+	} else if d < -math.Pi {
+		d += 2 * math.Pi
+	}
+	return float32(d)
 }
 
 func itemName(set *gamedata.Set, vnum int) string {

@@ -1,5 +1,10 @@
 # Mob definitions. `weapon_type` selects the attack animation, exactly as it
 # does for players.
+#
+# `rank` decides who starts fights. Omitted means `normal`: passive until hit,
+# then it chases and fights back. `cursed` and `boss` aggro on sight, out to
+# `aggro_range`. Every rank retaliates, so aggro_range on a normal mob is unused
+# rather than wrong.
 
 - vnum: 1001
   name: Skeleton Minion
@@ -10,7 +15,7 @@
   move_speed: 3.0
   attack_range: 1.5
   attack_speed_ms: 1200
-  aggro_range: 6.0
+  aggro_range: 0.0
   chase_range: 14.0
   respawn_sec: 15
   exp: 12
@@ -26,7 +31,7 @@
   move_speed: 2.6
   attack_range: 1.8
   attack_speed_ms: 1500
-  aggro_range: 7.0
+  aggro_range: 0.0
   chase_range: 16.0
   respawn_sec: 25
   exp: 30
@@ -42,12 +47,74 @@
   move_speed: 3.6
   attack_range: 1.5
   attack_speed_ms: 900
-  aggro_range: 8.0
+  aggro_range: 0.0
   chase_range: 18.0
   respawn_sec: 20
   exp: 25
   weapon_type: dagger
   drop_table: skeleton_warrior
+
+# The first mob a fresh character meets, and the introduction to chase-and-melee:
+# normal rank, so it ignores you until you swing at it. chase_range must stay
+# non-zero or aggroMob refuses to wake it even when hit.
+- vnum: 1004
+  name: Skeleton Acolyte
+  max_hp: 45
+  attack_min: 2
+  attack_max: 5
+  defense: 1
+  move_speed: 3.0
+  attack_range: 1.5
+  attack_speed_ms: 1400
+  aggro_range: 0.0
+  chase_range: 12.0
+  respawn_sec: 15
+  exp: 10
+  weapon_type: staff
+  drop_table: skeleton_acolyte
+
+# Aggressive rank. Hunts anything that walks into its 8-unit aggro range, which
+# is what makes the cursed field south of town a place you have to be careful
+# in rather than a field of targets.
+- vnum: 1005
+  name: Cursed Skeleton
+  rank: cursed
+  max_hp: 70
+  attack_min: 5
+  attack_max: 9
+  defense: 2
+  move_speed: 3.4
+  attack_range: 1.6
+  attack_speed_ms: 1100
+  aggro_range: 8.0
+  chase_range: 16.0
+  respawn_sec: 25
+  exp: 35
+  weapon_type: axe_2h
+  drop_table: cursed_skeleton
+
+# The one boss on map 1. Tuned so it cannot be stood in front of: it out-damages
+# the 5.5 HP/s a player regenerates, and player attacks land 1..8 after its
+# defense, so a straight trade loses. A player moves at 5.0 against its 3.2, so
+# disengaging and coming back is the way through it.
+- vnum: 1006
+  name: Malakar the Bonelord
+  rank: boss
+  max_hp: 260
+  attack_min: 11
+  attack_max: 17
+  defense: 4
+  move_speed: 3.2
+  attack_range: 2.2
+  attack_speed_ms: 1500
+  # 8.0 is the ceiling: proximity aggro can only see as far as the AoI
+  # neighbourhood guarantees, and gamedata refuses anything larger at boot.
+  aggro_range: 8.0
+  chase_range: 30.0
+  respawn_sec: 300
+  exp: 500
+  weapon_type: axe_2h
+  drop_table: bonelord
 
 # Passive, weak, and always drops. The e2e test kills this one, and matches on
 # its name -- renaming it means updating server/test/e2e_test.go too.

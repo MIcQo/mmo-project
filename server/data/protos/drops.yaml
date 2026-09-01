@@ -1,20 +1,46 @@
 # Drop tables. `chance` is a percentage rolled independently per entry, so a
-# single kill can yield several items.
+# single kill can yield several items -- and, just as deliberately, none at all.
+# The chances below are tuned so a dry kill is the common case rather than a
+# rarity: multiply the complements to read the odds of an empty kill.
 
+# Empty kill: 0.65 * 0.88 * 0.95 = 54%.
 - id: skeleton_minion
   entries:
-    - {vnum: 101, chance: 60, min: 1, max: 2}
-    - {vnum: 103, chance: 25, min: 1, max: 1}
-    - {vnum: 102, chance: 12, min: 1, max: 1}
+    - {vnum: 101, chance: 35, min: 1, max: 2}
+    - {vnum: 103, chance: 12, min: 1, max: 1}
+    - {vnum: 102, chance: 5, min: 1, max: 1}
 
+# Empty kill: 0.60 * 0.85 * 0.94 * 0.96^3 = 42%.
 - id: skeleton_warrior
   entries:
-    - {vnum: 201, chance: 70, min: 1, max: 3}
-    - {vnum: 103, chance: 30, min: 1, max: 2}
-    - {vnum: 104, chance: 15, min: 1, max: 1}
+    - {vnum: 201, chance: 40, min: 1, max: 2}
+    - {vnum: 103, chance: 15, min: 1, max: 2}
+    - {vnum: 104, chance: 6, min: 1, max: 1}
+    - {vnum: 105, chance: 4, min: 1, max: 1}
+    - {vnum: 106, chance: 4, min: 1, max: 1}
+    - {vnum: 107, chance: 4, min: 1, max: 1}
+
+# The starter mob. Empty kill: 0.60 * 0.90 = 54%.
+- id: skeleton_acolyte
+  entries:
+    - {vnum: 101, chance: 40, min: 1, max: 1}
+    - {vnum: 103, chance: 10, min: 1, max: 1}
+
+# The cursed pack. Empty kill: 0.55 * 0.80 * 0.92 = 40%.
+- id: cursed_skeleton
+  entries:
+    - {vnum: 201, chance: 45, min: 1, max: 3}
+    - {vnum: 103, chance: 20, min: 1, max: 2}
     - {vnum: 105, chance: 8, min: 1, max: 1}
-    - {vnum: 106, chance: 8, min: 1, max: 1}
-    - {vnum: 107, chance: 8, min: 1, max: 1}
+
+# The boss. Much better odds than anything else and still not a certainty:
+# empty kill: 0.25 * 0.60 * 0.80 * 0.90 = 11%.
+- id: bonelord
+  entries:
+    - {vnum: 201, chance: 75, min: 2, max: 5}
+    - {vnum: 103, chance: 40, min: 2, max: 3}
+    - {vnum: 105, chance: 20, min: 1, max: 1}
+    - {vnum: 107, chance: 10, min: 1, max: 1}
 
 # Used by the e2e test: guarantees a drop so the acceptance run can never
 # flake on an unlucky roll.
