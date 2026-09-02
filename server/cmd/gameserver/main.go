@@ -16,6 +16,7 @@ import (
 	"mmo/server/internal/db"
 	"mmo/server/internal/game"
 	"mmo/server/internal/gamedata"
+	"mmo/server/internal/metrics"
 	inet "mmo/server/internal/net"
 	"mmo/server/internal/persist"
 	"mmo/server/internal/world"
@@ -106,12 +107,35 @@ func main() {
 	zones := map[int]*world.Zone{DefaultMapID: zone}
 	go zone.Run(ctx)
 
-	handler := game.NewServer(ctx, pool, rdb, data, zones, DefaultMapID)
-	srv, err := inet.Listen(cfg.ListenAddr, handler)
+	handler := game.NewServer(ctx, pool, rdb, data, zones, DefaultMapID,
+		cfg.LoginMaxFailures, cfg.LoginFailureWindow)
+
+	tlsCfg, selfSigned, err := inet.TLSConfig(cfg.TLSCert, cfg.TLSKey)
+	if err != nil {
+		fatal("tls", err)
+	}
+	if selfSigned {
+		slog.Warn("no MMO_TLS_CERT configured, using a self-signed certificate; " +
+			"clients must skip verification and this must not ship")
+	}
+
+	srv, err := inet.Listen(cfg.ListenAddr, handler, tlsCfg)
 	if err != nil {
 		fatal("listen", err)
 	}
-	slog.Info("gameserver listening", "addr", srv.Addr(), "tick_hz", cfg.TickHz)
+	slog.Info("gameserver listening", "addr", srv.Addr(), "tick_hz", cfg.TickHz, "tls", true)
+
+	metrics.Publish("net", func() any { return inet.Snapshot() })
+	metrics.Publish("session", func() any { return handler.Metrics() })
+	metrics.Publish("persist", func() any { return writer.Metrics() })
+	metrics.Publish("zones", func() any {
+		out := make([]world.Metrics, 0, len(zones))
+		for _, z := range zones {
+			out = append(out, z.Metrics())
+		}
+		return out
+	})
+	go metrics.Serve(ctx, cfg.MetricsAddr)
 
 	if *readyFile != "" {
 		if err := os.WriteFile(*readyFile, []byte(srv.Addr()), 0o644); err != nil {

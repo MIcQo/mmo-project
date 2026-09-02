@@ -1,8 +1,14 @@
 # Autoloaded singleton owning the connection to the game server.
 #
 # Frames are length-prefixed (see schema/packets.yaml); this script reassembles
-# them from the TCP stream and emits one signal per packet type. Packets.gd is
+# them from the stream and emits one signal per packet type. Packets.gd is
 # generated from the same schema as the server's codec, so the two cannot drift.
+#
+# The transport is TLS over TCP, and the server has no plaintext mode -- the
+# login exchange carries a password. That makes the connection a two-stage
+# affair: the TCP peer connects, then a StreamPeerTLS is layered over it and
+# handshakes. Everything after the wrap reads and writes the TLS peer; touching
+# the TCP peer directly would bypass encryption and would not frame correctly.
 extends Node
 
 signal connected
@@ -38,14 +44,28 @@ const DEFAULT_PORT := 7777
 const HEADER_SIZE := 4
 const MAX_FRAME_SIZE := 8192
 
+# A development server mints its own certificate at boot, so there is no chain
+# to validate it against. Point MMO_TLS_CERT at a real keypair and set this
+# false before anything faces the internet.
+const TLS_SKIP_VERIFY := true
+
 # The server drops connections idle for 60s. A standing player sends nothing, so
 # a heartbeat well inside that window is what keeps them online -- and it gives
 # us round-trip time for free.
 const PING_INTERVAL := 10.0
 
-var _peer := StreamPeerTCP.new()
+var _tcp := StreamPeerTCP.new()
+var _tls := StreamPeerTLS.new()
+var _host := DEFAULT_HOST
+# _wrapped tracks whether the TLS layer has been attached to the TCP peer yet.
+# Until it is, the TCP status is the only thing worth polling.
+var _wrapped := false
+# _was_connected distinguishes "the handshake never completed" from "the server
+# hung up on an established session". Both arrive as STATUS_ERROR, and the UI
+# needs to tell a login failure apart from a dropped connection.
+var _was_connected := false
 var _rx := PackedByteArray()
-var _status := StreamPeerTCP.STATUS_NONE
+var _tls_status := StreamPeerTLS.STATUS_DISCONNECTED
 var _ping_accum := 0.0
 
 var rtt_ms := 0
@@ -54,24 +74,32 @@ var self_entity_id := 0
 
 func connect_to_server(host: String = DEFAULT_HOST, port: int = DEFAULT_PORT) -> void:
 	_rx.clear()
-	_peer = StreamPeerTCP.new()
-	var err := _peer.connect_to_host(host, port)
+	_wrapped = false
+	_was_connected = false
+	_tls_status = StreamPeerTLS.STATUS_DISCONNECTED
+	_host = host
+	_tcp = StreamPeerTCP.new()
+	_tls = StreamPeerTLS.new()
+	var err := _tcp.connect_to_host(host, port)
 	if err != OK:
 		connection_failed.emit("could not reach %s:%d" % [host, port])
 		return
-	_peer.set_no_delay(true)
-	_status = StreamPeerTCP.STATUS_CONNECTING
+	_tcp.set_no_delay(true)
 
 
 func disconnect_from_server() -> void:
-	if _peer.get_status() != StreamPeerTCP.STATUS_NONE:
-		_peer.disconnect_from_host()
-	_status = StreamPeerTCP.STATUS_NONE
+	if _wrapped:
+		_tls.disconnect_from_stream()
+	if _tcp.get_status() != StreamPeerTCP.STATUS_NONE:
+		_tcp.disconnect_from_host()
+	_wrapped = false
+	_was_connected = false
+	_tls_status = StreamPeerTLS.STATUS_DISCONNECTED
 	self_entity_id = 0
 
 
 func is_online() -> bool:
-	return _peer.get_status() == StreamPeerTCP.STATUS_CONNECTED
+	return _wrapped and _tls.get_status() == StreamPeerTLS.STATUS_CONNECTED
 
 
 func send(pkt) -> void:
@@ -92,25 +120,39 @@ func send(pkt) -> void:
 	frame.put_u16(pkt.opcode())
 	if payload.size() > 0:
 		frame.put_data(payload)
-	_peer.put_data(frame.data_array)
+	_tls.put_data(frame.data_array)
 
 
 func _process(delta: float) -> void:
-	_peer.poll()
-	var status := _peer.get_status()
+	if not _wrapped:
+		_poll_tcp()
+		if not _wrapped:
+			return
 
-	if status != _status:
-		_status = status
+	# poll() is what advances the handshake and moves bytes; without it the TLS
+	# peer never leaves STATUS_HANDSHAKING.
+	_tls.poll()
+	var status := _tls.get_status()
+
+	if status != _tls_status:
+		_tls_status = status
 		match status:
-			StreamPeerTCP.STATUS_CONNECTED:
+			StreamPeerTLS.STATUS_CONNECTED:
 				_ping_accum = 0.0
+				_was_connected = true
 				connected.emit()
-			StreamPeerTCP.STATUS_ERROR:
-				connection_failed.emit("connection error")
-			StreamPeerTCP.STATUS_NONE:
-				disconnected.emit()
+			StreamPeerTLS.STATUS_ERROR:
+				if _was_connected:
+					disconnected.emit()
+				else:
+					connection_failed.emit("TLS handshake failed")
+			StreamPeerTLS.STATUS_ERROR_HOSTNAME_MISMATCH:
+				connection_failed.emit("TLS certificate does not match %s" % _host)
+			StreamPeerTLS.STATUS_DISCONNECTED:
+				if _was_connected:
+					disconnected.emit()
 
-	if status != StreamPeerTCP.STATUS_CONNECTED:
+	if status != StreamPeerTLS.STATUS_CONNECTED:
 		return
 
 	_read_available()
@@ -124,11 +166,30 @@ func _process(delta: float) -> void:
 		send(ping)
 
 
+# _poll_tcp drives the TCP half and wraps it in TLS the moment it connects.
+func _poll_tcp() -> void:
+	_tcp.poll()
+	match _tcp.get_status():
+		StreamPeerTCP.STATUS_CONNECTED:
+			var options := TLSOptions.client_unsafe() if TLS_SKIP_VERIFY else TLSOptions.client()
+			if _tls.connect_to_stream(_tcp, _host, options) != OK:
+				connection_failed.emit("could not start the TLS handshake")
+				_tcp.disconnect_from_host()
+				return
+			_wrapped = true
+		StreamPeerTCP.STATUS_ERROR:
+			connection_failed.emit("connection error")
+		StreamPeerTCP.STATUS_NONE:
+			# Only meaningful once a connection attempt was under way; a fresh
+			# peer sits here and connect_to_server has already reported failure.
+			pass
+
+
 func _read_available() -> void:
-	var available := _peer.get_available_bytes()
+	var available := _tls.get_available_bytes()
 	if available <= 0:
 		return
-	var res := _peer.get_data(available)
+	var res := _tls.get_data(available)
 	if res[0] != OK:
 		return
 	_rx.append_array(res[1])

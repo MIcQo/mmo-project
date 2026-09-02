@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -146,6 +147,14 @@ type Zone struct {
 	tickMax     time.Duration
 	lastStatsAt time.Time
 
+	// The same figures, republished as atomics for the metrics endpoint, which
+	// reads them from an HTTP goroutine. recordTick is the only writer and it
+	// runs on the zone goroutine, so nothing else here needs to be atomic.
+	metTickAvgUs atomic.Int64
+	metTickMaxUs atomic.Int64
+	metEntities  atomic.Int64
+	metPlayers   atomic.Int64
+
 	// Scratch buffers reused every tick so broadcasting allocates nothing.
 	cellsA  []int
 	cellsB  []int
@@ -281,6 +290,16 @@ func (z *Zone) recordTick(d time.Duration, now time.Time) {
 
 	avg := z.tickSum / time.Duration(z.tickCount)
 	players := len(z.byConn)
+
+	// Published for the metrics endpoint. Entity count and tick timings are
+	// zone-goroutine state; an HTTP handler reading them directly would be a
+	// data race, so they are copied into atomics here, on the goroutine that
+	// already owns them.
+	z.metTickAvgUs.Store(avg.Microseconds())
+	z.metTickMaxUs.Store(z.tickMax.Microseconds())
+	z.metEntities.Store(int64(z.slab.Live()))
+	z.metPlayers.Store(int64(players))
+
 	over := ""
 	if z.tickMax > z.tickDur {
 		over = " (budget exceeded)"
@@ -294,6 +313,40 @@ func (z *Zone) recordTick(d time.Duration, now time.Time) {
 		"budget_ms", float64(z.tickDur.Microseconds())/1000,
 	)
 	z.tickCount, z.tickSum, z.tickMax, z.lastStatsAt = 0, 0, 0, now
+}
+
+// Metrics is a snapshot of one zone's health.
+//
+// Tick timings, entity and player counts are read from the atomics recordTick
+// publishes, and so lag one stats interval behind. Mailbox depths are read
+// straight off the channels, which is safe from any goroutine and is the number
+// that matters when the zone is falling behind.
+type Metrics struct {
+	MapID        int     `json:"map_id"`
+	Players      int64   `json:"players"`
+	Entities     int64   `json:"entities"`
+	TickAvgMs    float64 `json:"tick_avg_ms"`
+	TickMaxMs    float64 `json:"tick_max_ms"`
+	TickBudgetMs float64 `json:"tick_budget_ms"`
+	MailboxDepth int     `json:"mailbox_depth"`
+	MailboxCap   int     `json:"mailbox_cap"`
+	RepliesDepth int     `json:"replies_depth"`
+	RepliesCap   int     `json:"replies_cap"`
+}
+
+func (z *Zone) Metrics() Metrics {
+	return Metrics{
+		MapID:        z.MapID,
+		Players:      z.metPlayers.Load(),
+		Entities:     z.metEntities.Load(),
+		TickAvgMs:    float64(z.metTickAvgUs.Load()) / 1000,
+		TickMaxMs:    float64(z.metTickMaxUs.Load()) / 1000,
+		TickBudgetMs: float64(z.tickDur.Microseconds()) / 1000,
+		MailboxDepth: len(z.in),
+		MailboxCap:   cap(z.in),
+		RepliesDepth: len(z.replies),
+		RepliesCap:   cap(z.replies),
+	}
 }
 
 func (z *Zone) handleCmd(cmd Cmd) {

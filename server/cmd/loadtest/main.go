@@ -7,6 +7,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"encoding/binary"
 	"flag"
 	"fmt"
@@ -87,12 +88,16 @@ func main() {
 }
 
 func runBot(addr, name string, deadline time.Time) error {
-	conn, err := net.Dial("tcp", addr)
+	// The listener is TLS-only. A development server mints its own certificate,
+	// so verification is skipped -- what is being measured here is the cost of
+	// the handshake and the record layer, not the trust chain.
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		return fmt.Errorf("dial: %w", err)
 	}
 	defer conn.Close()
-	if tcp, ok := conn.(*net.TCPConn); ok {
+	if tcp, ok := conn.NetConn().(*net.TCPConn); ok {
 		_ = tcp.SetNoDelay(true)
 	}
 

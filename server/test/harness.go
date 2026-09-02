@@ -5,6 +5,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/binary"
 	"fmt"
 	"io"
@@ -47,13 +48,18 @@ type Server struct {
 	// again, and a restarted server that quietly reverted to the default would
 	// make an expiry test pass for the wrong reason.
 	groundTTL time.Duration
+
+	// loginMaxFailures, when set, overrides the per-IP credential limit. Same
+	// reasoning as groundTTL: the production default is deliberately too large
+	// to drive to its edge inside a test.
+	loginMaxFailures int
 }
 
 // StartServer builds the server once per test binary and launches it on an
 // ephemeral port.
 func StartServer(t *testing.T) *Server {
 	t.Helper()
-	return startServer(t, 0)
+	return startServer(t, 0, 0)
 }
 
 // StartServerWithGroundTTL launches a server whose drops expire after ttl. The
@@ -61,18 +67,26 @@ func StartServer(t *testing.T) *Server {
 // a test that has to watch one expire.
 func StartServerWithGroundTTL(t *testing.T, ttl time.Duration) *Server {
 	t.Helper()
-	return startServer(t, ttl)
+	return startServer(t, ttl, 0)
 }
 
-func startServer(t *testing.T, groundTTL time.Duration) *Server {
+// StartServerWithLoginLimit launches a server that throttles a source IP after
+// max failed credential attempts.
+func StartServerWithLoginLimit(t *testing.T, max int) *Server {
+	t.Helper()
+	return startServer(t, 0, max)
+}
+
+func startServer(t *testing.T, groundTTL time.Duration, loginMaxFailures int) *Server {
 	t.Helper()
 
 	s := &Server{
-		t:         t,
-		binary:    buildServer(t),
-		dataDir:   dataDir(t),
-		readyPath: filepath.Join(t.TempDir(), "ready"),
-		groundTTL: groundTTL,
+		t:                t,
+		binary:           buildServer(t),
+		dataDir:          dataDir(t),
+		readyPath:        filepath.Join(t.TempDir(), "ready"),
+		groundTTL:        groundTTL,
+		loginMaxFailures: loginMaxFailures,
 	}
 	s.Launch()
 	t.Cleanup(s.Stop)
@@ -91,9 +105,19 @@ func (s *Server) Launch() {
 		"MMO_REDIS_ADDR="+redisAddr(),
 		"MMO_DATA_DIR="+s.dataDir,
 		"MMO_LOG_LEVEL=warn",
+		// Off, so several servers in one `go test` run do not fight over a port.
+		"MMO_METRICS_ADDR=",
+		// The suite creates accounts and mistypes passwords on purpose, all from
+		// 127.0.0.1. The production default would be reached by the suite itself
+		// rather than by the test that means to reach it.
+		"MMO_LOGIN_MAX_FAILURES=1000",
 	)
 	if s.groundTTL > 0 {
 		cmd.Env = append(cmd.Env, "MMO_GROUND_ITEM_TTL="+s.groundTTL.String())
+	}
+	if s.loginMaxFailures > 0 {
+		cmd.Env = append(cmd.Env,
+			fmt.Sprintf("MMO_LOGIN_MAX_FAILURES=%d", s.loginMaxFailures))
 	}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
@@ -242,9 +266,12 @@ type Client struct {
 	closed  bool
 }
 
+// Dial opens a TLS connection. The server mints its own certificate at boot, so
+// there is nothing to verify it against -- the point of the handshake here is
+// that the listener has no plaintext mode at all.
 func Dial(t *testing.T, addr string) *Client {
 	t.Helper()
-	conn, err := net.Dial("tcp", addr)
+	conn, err := tls.Dial("tcp", addr, &tls.Config{InsecureSkipVerify: true})
 	if err != nil {
 		t.Fatalf("dial %s: %v", addr, err)
 	}
