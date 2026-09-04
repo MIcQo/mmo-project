@@ -49,45 +49,62 @@ def glb_mesh_node_names(path):
     return [n.get("name", "") for n in doc.get("nodes", []) if "mesh" in n]
 
 
-def referenced_names(source):
-    """Collect animation names from EntityView.gd.
+# Idles that every rig ships (KayKit + Metin2). Every other idle, and every
+# per-weapon walk/run, is a Metin2-player-only clip that the client falls back
+# out of, so it is only required where it appears at all.
+GENERIC_IDLES = {"Idle", "Unarmed_Idle", "2H_Melee_Idle", "1H_Ranged_Aiming"}
 
-    Two shapes matter: the per-weapon ANIMATIONS table, and the ANIM_* string
-    constants. The `looping` list holds constant *references*, not literals, so
-    it is resolved through the constants rather than scraped for quotes.
+
+def referenced_names(source):
+    """Split the animation names EntityView.gd asks for into two tiers.
+
+    `always` -- must be in every model: the ANIM_* constants, every attack, and
+    the idles shared by all rigs. `weapon` -- the per-weapon walk/run and the
+    sword/dagger/staff idles that only the Metin2 bodies carry; a model that has
+    any of them must have all of them, a model with none is fine.
     """
     constants = dict(re.findall(r'^const (ANIM_\w+) := "([^"]+)"', source, re.M))
-    names = set(constants.values())
-    names |= set(re.findall(r'"(?:idle|attack)":\s*"([^"]+)"', source))
+    always = set(constants.values())
+    always |= set(re.findall(r'"attack":\s*"([^"]+)"', source))
+    # _locomotion_clip / _play_locomotion fall back to "Idle" by name for every
+    # rig, so it is required even though it is no longer an ANIMATIONS value.
+    always.add("Idle")
 
-    looping = re.search(r"var looping := \[([^\]]+)\]", source)
-    if looping:
-        for token in looping.group(1).split(","):
-            token = token.strip()
-            if token.startswith('"'):
-                names.add(token.strip('"'))
-            elif token in constants:
-                names.add(constants[token])
-            elif token:
-                raise SystemExit(f"check_animations: unresolved token {token!r} in `looping`")
-    return {n for n in names if n}
+    weapon = set()
+    for role in ("idle", "walk", "run"):
+        for name in re.findall(r'"%s":\s*"([^"]+)"' % role, source):
+            if role == "idle" and name in GENERIC_IDLES:
+                always.add(name)
+            else:
+                weapon.add(name)
+    return {n for n in always if n}, {n for n in weapon if n}
 
 
 def main():
-    names = referenced_names(open(VIEW).read())
+    always, weapon = referenced_names(open(VIEW).read())
     models = sorted(p for pattern in MODEL_GLOBS for p in glob.glob(pattern))
     if not models:
         raise SystemExit("check_animations: no models found -- were the assets downloaded?")
 
-    print(f"checking {len(names)} animation names against {len(models)} models")
+    print(f"checking {len(always)} always + {len(weapon)} per-weapon animation "
+          f"names against {len(models)} models")
     failures = 0
     for path in models:
-        missing = sorted(n for n in names if n not in glb_animation_names(path))
-        if missing:
+        have = glb_animation_names(path)
+        missing = sorted(n for n in always if n not in have)
+        present_weapon = weapon & have
+        partial = sorted(weapon - have) if present_weapon and present_weapon != weapon else []
+        if missing or partial:
             failures += 1
-            print(f"  FAIL {os.path.basename(path):24} missing: {', '.join(missing)}")
+            bits = []
+            if missing:
+                bits.append("missing: " + ", ".join(missing))
+            if partial:
+                bits.append("incomplete weapon set, missing: " + ", ".join(partial))
+            print(f"  FAIL {os.path.basename(path):24} {'; '.join(bits)}")
         else:
-            print(f"  ok   {os.path.basename(path)}")
+            tag = "full weapon set" if present_weapon else "generic only"
+            print(f"  ok   {os.path.basename(path):24} {tag}")
 
     if failures:
         print(f"\n{failures} model(s) are missing animations the client asks for")

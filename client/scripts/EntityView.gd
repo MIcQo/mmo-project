@@ -82,15 +82,28 @@ const WEAPON_MODELS := {
 	WEAPON_CROSSBOW: "res://assets/models/weapons/crossbow_1handed.gltf",
 }
 
-# Animation set per weapon type: idle, attack. Every KayKit character ships all
-# of these, so the same table works for players and skeletons alike.
+# Animation set per weapon type: idle, attack, and run. The attack names and the
+# unarmed/2H/ranged idles ship on every KayKit and Metin2 model (check_assets
+# enforces it). The per-weapon run and the sword/dagger/staff idles exist only
+# on the Metin2 player bodies -- KayKit and mob rigs fall back to Running_A /
+# Idle via _locomotion_clip. No "walk" key: players always run.
 const ANIMATIONS := {
 	WEAPON_UNARMED: {"idle": "Unarmed_Idle", "attack": "Unarmed_Melee_Attack_Punch_A"},
-	WEAPON_SWORD_1H: {"idle": "Idle", "attack": "1H_Melee_Attack_Slice_Diagonal"},
-	WEAPON_DAGGER: {"idle": "Idle", "attack": "1H_Melee_Attack_Stab"},
-	WEAPON_AXE_2H: {"idle": "2H_Melee_Idle", "attack": "2H_Melee_Attack_Chop"},
-	WEAPON_STAFF: {"idle": "Idle", "attack": "Spellcast_Shoot"},
-	WEAPON_CROSSBOW: {"idle": "1H_Ranged_Aiming", "attack": "1H_Ranged_Shoot"},
+	WEAPON_SWORD_1H: {
+		"idle": "1H_Melee_Idle", "attack": "1H_Melee_Attack_Slice_Diagonal",
+		"run": "1H_Melee_Run"},
+	WEAPON_DAGGER: {
+		"idle": "Dual_Melee_Idle", "attack": "1H_Melee_Attack_Stab",
+		"run": "Dual_Melee_Run"},
+	WEAPON_AXE_2H: {
+		"idle": "2H_Melee_Idle", "attack": "2H_Melee_Attack_Chop",
+		"run": "2H_Melee_Run"},
+	WEAPON_STAFF: {
+		"idle": "Spellcast_Idle", "attack": "Spellcast_Shoot",
+		"run": "Spellcast_Run"},
+	WEAPON_CROSSBOW: {
+		"idle": "1H_Ranged_Aiming", "attack": "1H_Ranged_Shoot",
+		"run": "1H_Ranged_Run"},
 }
 
 const ANIM_WALK := "Walking_A"
@@ -243,8 +256,14 @@ func _find_animation_player(node: Node) -> AnimationPlayer:
 
 # _configure_loops marks the looping clips as looping. One-shot clips (attacks,
 # hits, death) are deliberately left alone so they end and hand control back.
+# The looping set is every idle/walk/run the ANIMATIONS table can ask for, plus
+# the generic fallbacks, so a new weapon entry needs no change here.
 func _configure_loops() -> void:
-	var looping := [ANIM_WALK, ANIM_RUN, "Idle", "Unarmed_Idle", "2H_Melee_Idle", "1H_Ranged_Aiming"]
+	var looping := {"Idle": true, ANIM_WALK: true, ANIM_RUN: true}
+	for aset in ANIMATIONS.values():
+		for role in ["idle", "walk", "run"]:
+			if aset.has(role):
+				looping[aset[role]] = true
 	for name in looping:
 		if not _anim.has_animation(name):
 			continue
@@ -363,17 +382,20 @@ func set_invisible(invisible: bool) -> void:
 
 
 func play_attack() -> void:
-	_play_once(_anim_for("attack"), 0.85)
+	# Hold for the clip's own length: Metin2 swing clips run 1.0-1.7s and differ
+	# per weapon, so a fixed hold would cut a swing off mid-arc. Back-to-back
+	# swings still restart it (server cooldown is world.PlayerAttackCooldown).
+	_play_once(_anim_for("attack"), 0.0)
 
 
 func play_hit() -> void:
 	# A hit reaction would fight with the attacker's own swing on a fast trade,
-	# so it is kept short and never interrupts a death.
+	# so it is capped short and never interrupts a death.
 	_play_once(ANIM_HIT, 0.4)
 
 
 func play_pickup() -> void:
-	_play_once(ANIM_PICKUP, 0.9)
+	_play_once(ANIM_PICKUP, 0.0)
 
 
 func play_death() -> void:
@@ -398,17 +420,30 @@ func _anim_for(role: String) -> String:
 	return set.get(role, "")
 
 
+# _locomotion_clip is the clip the entity should be playing right now given its
+# weapon and whether it is moving. It prefers the weapon-specific walk/run/idle
+# and falls back to the generic Running_A / Walking_A / Idle that every rig
+# ships, so KayKit players and mobs keep working unchanged.
+func _locomotion_clip() -> String:
+	if _anim == null:
+		return "Idle"
+	if _moving:
+		var role := "run" if _run_speed() else "walk"
+		var c := _anim_for(role)
+		if c != "" and _anim.has_animation(c):
+			return c
+		return ANIM_RUN if _run_speed() else ANIM_WALK
+	var idle := _anim_for("idle")
+	return idle if (idle != "" and _anim.has_animation(idle)) else "Idle"
+
+
 func _play_locomotion() -> void:
 	if _anim == null or _dying:
 		return
 	if Time.get_ticks_msec() * 0.001 < _busy_until:
 		return
-	var wanted := ""
-	if _moving:
-		wanted = ANIM_RUN if _run_speed() else ANIM_WALK
-	else:
-		wanted = _anim_for("idle")
-	if wanted == "" or not _anim.has_animation(wanted):
+	var wanted := _locomotion_clip()
+	if not _anim.has_animation(wanted):
 		wanted = "Idle"
 	if _anim.current_animation != wanted:
 		_anim.play(wanted, 0.2)
@@ -422,18 +457,21 @@ func _run_speed() -> bool:
 	return kind == KIND_PLAYER
 
 
+# _play_once plays a one-shot clip and blocks locomotion from overriding it.
+# duration <= 0 means "hold for the clip's whole length"; a positive duration is
+# a ceiling, for reactions that must stay shorter than the clip.
 func _play_once(name: String, duration: float) -> void:
 	if _anim == null or _dying or name == "" or not _anim.has_animation(name):
 		return
-	_busy_until = Time.get_ticks_msec() * 0.001 + duration
+	var hold := duration if duration > 0.0 else _anim.get_animation(name).length
+	_busy_until = Time.get_ticks_msec() * 0.001 + hold
 	_anim.play(name, 0.1)
 
 
 func _process(delta: float) -> void:
 	if _anim != null and not _dying and Time.get_ticks_msec() * 0.001 >= _busy_until:
 		# Fall back to locomotion once a one-shot clip has had its moment.
-		var expected := ANIM_RUN if (_moving and _run_speed()) else (ANIM_WALK if _moving else _anim_for("idle"))
-		if _anim.current_animation != expected:
+		if _anim.current_animation != _locomotion_clip():
 			_play_locomotion()
 
 	if is_local or _dying:

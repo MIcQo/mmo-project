@@ -15,6 +15,12 @@ const NEEDED := [
 	"1H_Melee_Attack_Slice_Diagonal", "1H_Melee_Attack_Stab",
 	"2H_Melee_Attack_Chop", "Unarmed_Melee_Attack_Punch_A",
 	"Spellcast_Shoot", "1H_Ranged_Shoot",
+	# per-weapon idle + run, Metin2 players only
+	"1H_Melee_Idle", "1H_Melee_Run",
+	"Dual_Melee_Idle", "Dual_Melee_Run",
+	"2H_Melee_Run",
+	"Spellcast_Idle", "Spellcast_Run",
+	"1H_Ranged_Run",
 ]
 const WEAPON_BONE := "handslot.r"
 

@@ -23,27 +23,61 @@ import struct
 import sys
 import mathutils
 
-# general <action>  ->  one or more KayKit clip names the client asks for.
-# Several weapon styles reuse the same Metin2 clip; that is fine as a first
-# pass and can be swapped for real per-weapon motions later.
-CLIP_MAP = {
-    "wait": ["Idle", "Unarmed_Idle", "2H_Melee_Idle", "1H_Ranged_Aiming"],
-    "walk": ["Walking_A"],
-    "run": ["Running_A"],
-    "attack": [
-        "1H_Melee_Attack_Slice_Diagonal",
-        "1H_Melee_Attack_Stab",
-        "Unarmed_Melee_Attack_Punch_A",
-        "Spellcast_Shoot",
-        "1H_Ranged_Shoot",
-    ],
-    "attack_1": ["2H_Melee_Attack_Chop"],
-    "damage": ["Hit_A"],
-    "dead": ["Death_A"],
-    "pick_up": ["PickUp"],
+# Metin2 blends carry a motion group per weapon style (`onehand_sword`,
+# `twohand_sword`, `dualhand_sword`, `bow`, `bell`, `fan`), plus `general` for
+# the unarmed/no-weapon case. Not every class has every group -- a shaman has no
+# sword, a warrior has no bow -- so each client weapon resolves down a chain of
+# groups to whatever this blend actually ships, ending at `general`.
+WEAPON_GROUPS = {
+    "sword_1h": ["onehand_sword", "general"],
+    "dagger": ["dualhand_sword", "onehand_sword", "general"],
+    "axe_2h": ["twohand_sword", "onehand_sword", "general"],
+    "staff": ["fan", "bell", "onehand_sword", "general"],
+    "crossbow": ["bow", "onehand_sword", "general"],
 }
-# If general attack_1 is missing, fall 2H chop back onto general attack.
-CLIP_FALLBACK = {"2H_Melee_Attack_Chop": "attack"}
+
+# KayKit-named output clip -> (weapon key or None for `general`, source role,
+# [trim_end]). role "attack" takes the group's `attack` action, or `combo_01`
+# when the group only has numbered combos (two-hand, dual, bell, fan).
+#
+# trim_end drops N frames off the end of the source. Metin2 actions end on a
+# duplicate of frame 1 for loop continuity; harmless for a looping or a
+# returns-to-neutral one-shot, but on `dead` it snaps the corpse back upright.
+# The settled prone pose is ~2 frames before the end.
+#
+# No per-weapon *_Walk: the client runs players at all times (_run_speed) and
+# every mob is a KayKit rig, so a weapon walk clip would never play. Weapon
+# idle + run + attack are what an equipped player actually shows.
+CLIPS = [
+    ("Idle", None, "wait"),
+    ("Unarmed_Idle", None, "wait"),
+    ("Walking_A", None, "walk"),
+    ("Running_A", None, "run"),
+    ("Hit_A", None, "damage"),
+    ("Death_A", None, "dead", 2),
+    ("PickUp", None, "pick_up"),
+    ("Unarmed_Melee_Attack_Punch_A", None, "attack"),
+
+    ("1H_Melee_Idle", "sword_1h", "wait"),
+    ("1H_Melee_Run", "sword_1h", "run"),
+    ("1H_Melee_Attack_Slice_Diagonal", "sword_1h", "attack"),
+
+    ("Dual_Melee_Idle", "dagger", "wait"),
+    ("Dual_Melee_Run", "dagger", "run"),
+    ("1H_Melee_Attack_Stab", "dagger", "attack"),
+
+    ("2H_Melee_Idle", "axe_2h", "wait"),
+    ("2H_Melee_Run", "axe_2h", "run"),
+    ("2H_Melee_Attack_Chop", "axe_2h", "attack"),
+
+    ("Spellcast_Idle", "staff", "wait"),
+    ("Spellcast_Run", "staff", "run"),
+    ("Spellcast_Shoot", "staff", "attack"),
+
+    ("1H_Ranged_Aiming", "crossbow", "wait"),
+    ("1H_Ranged_Run", "crossbow", "run"),
+    ("1H_Ranged_Shoot", "crossbow", "attack"),
+]
 
 KEEP_SUFFIX = "_Body"   # novice body pieces
 FACE_SUFFIX = "_Head"   # face
@@ -197,33 +231,42 @@ def main():
     # --- rebuild animations as KayKit-named NLA tracks ----------------
     actions = {a.name: a for a in bpy.data.actions}
 
-    def find_action(base):
-        for key in ("general %s" % base, base):
-            if key in actions:
-                return actions[key]
-        return None
+    def resolve(weapon, role):
+        groups = ["general"] if weapon is None else WEAPON_GROUPS[weapon]
+        for g in groups:
+            a = actions.get("%s %s" % (g, role))
+            if a is None and role == "attack":
+                a = actions.get("%s combo_01" % g)
+            if a is not None:
+                return a, g
+        return actions.get("general wait"), "general"
 
     ad = arm.animation_data_create()
     ad.action = None
     for tr in list(ad.nla_tracks):
         ad.nla_tracks.remove(tr)
 
-    made, missing = [], []
-    for base, clip_names in CLIP_MAP.items():
-        src = find_action(base)
-        for clip in clip_names:
-            use = src
-            if use is None and clip in CLIP_FALLBACK:
-                use = find_action(CLIP_FALLBACK[clip])
-            if use is None:
-                missing.append(clip)
-                continue
-            tr = ad.nla_tracks.new()
-            tr.name = clip
-            st = tr.strips.new(clip, int(use.frame_range[0]), use)
-            st.name = clip
-            st.mute = False
-            made.append(clip)
+    made, fallbacks = [], []
+    for entry in CLIPS:
+        clip, weapon, role = entry[0], entry[1], entry[2]
+        trim_end = entry[3] if len(entry) > 3 else 0
+        src, grp = resolve(weapon, role)
+        if src is None:
+            fallbacks.append("%s: NO SOURCE" % clip)
+            continue
+        a0 = int(src.frame_range[0])
+        a1 = int(src.frame_range[1]) - trim_end
+        tr = ad.nla_tracks.new()
+        tr.name = clip
+        st = tr.strips.new(clip, a0, src)
+        st.name = clip
+        st.mute = False
+        if trim_end:
+            st.action_frame_end = a1
+            st.frame_end = st.frame_start + (a1 - a0)
+        made.append(clip)
+        if weapon is not None and grp == "general":
+            fallbacks.append("%s <- general (no %s group)" % (clip, weapon))
     for tr in ad.nla_tracks:
         tr.mute = False
 
@@ -293,9 +336,9 @@ def main():
     print("  prefix   :", prefix)
     print("  body     :", [o.name for o in body])
     print("  hair     :", hair.name if hair else None)
-    print("  clips    :", sorted(set(made)))
-    if missing:
-        print("  MISSING  :", sorted(set(missing)))
+    print("  clips    :", len(set(made)))
+    for f in fallbacks:
+        print("  note     :", f)
 
 
 main()
