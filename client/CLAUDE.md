@@ -74,6 +74,13 @@ and its answer wins. `ATTACK_RANGE_TOLERANCE` covers the gap between predicted
 and server position; widening it to make attacks "feel better" just moves
 rejections server-side.
 
+The error is not symmetric, though. A client constant *larger* than the
+server's costs a refused packet and a line in the log. One that is *smaller*
+means the client never sends at all, and the action becomes impossible with
+nothing on screen to explain it — `_nearest_of_kind` simply finds nothing and
+X reports "Nothing to pick up nearby." Keep these at or above their server
+counterparts.
+
 Every HUD `Button` sets `focus_mode = Control.FOCUS_NONE`. A focused Button
 treats Space as a press, and Space is attack; the status window's `+` buttons
 would otherwise spend a status point on every swing.

@@ -40,7 +40,14 @@ const (
 	PlayerAttackRange    = 2.5
 	PlayerAttackCooldown = 800 * time.Millisecond
 
-	PickupRange = 3.0
+	// PickupRange has to cover a whole scattered pile from wherever the killing
+	// blow was struck, not just from the body: a stack lands up to
+	// DropScatterRadius from the corpse and the killer stands up to
+	// PlayerAttackRange from it. With 2.5 + 0.9 the far side of a pile is 3.4
+	// away, so a 3.0 reach left part of a kill's own loot permanently
+	// uncollectable -- it read as an item that refuses to be picked up.
+	// TestAKillNeverScattersLootOutOfItsKillersReach pins the relationship.
+	PickupRange = 3.5
 
 	// CheckpointInterval is how often a player's position is written back.
 	// This write is allowed to be lossy; item ownership writes are not.

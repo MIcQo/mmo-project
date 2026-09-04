@@ -465,8 +465,11 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 // filling, because there is another underneath it. A melee swing that kills two
 // mobs standing on the same spot produces the same heap.
 //
-// Well inside PickupRange, so every piece of a scattered pile is still reachable
-// from where the player was standing when the mob died.
+// The radius is bounded by PickupRange rather than chosen freely: the killer
+// stands up to PlayerAttackRange from the body, so the far side of a pile is
+// PlayerAttackRange + DropScatterRadius from them and must still be inside
+// their reach. Widening this without widening PickupRange scatters loot the
+// killer cannot pick up.
 const DropScatterRadius = 0.9
 
 // dropScatterSteps is how far in the radius is pulled when a spot is blocked. The

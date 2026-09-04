@@ -21,7 +21,9 @@ const KIND_GROUND := 3
 const PICK_RADIUS_PX := 70.0
 # Mirrors world.PickupRange and world.PlayerAttackRange on the server. Used only
 # to choose what X and Space act on; the server still validates every request.
-const PICKUP_RANGE := 3.0
+# This one must not be smaller than the server's: X finds nothing to loot at a
+# distance the server would have accepted, and the drop looks stuck.
+const PICKUP_RANGE := 3.5
 # Mirrors world.PlayerAttackRange. The server is still the authority -- it
 # refuses an out-of-reach swing and says why -- but the client checks first so a
 # hopeless attack does not cost an animation and a cooldown.

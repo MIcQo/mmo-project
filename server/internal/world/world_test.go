@@ -837,19 +837,42 @@ func TestScatteredDropsNeverShareAPosition(t *testing.T) {
 }
 
 // Scattered stacks have to stay close enough that the player who made the kill
-// can loot all of them without walking around.
+// can loot all of them without walking around -- and the distance that decides
+// that is from the player, not from the corpse. Measuring from the body is what
+// let a pile scatter out of its own killer's reach: every stack was inside the
+// scatter radius and this test passed, while the player stood a full attack
+// range away and could not collect the far half of it.
 func TestScatteredDropsStayWithinPickupRange(t *testing.T) {
 	z := newTestZone(t)
-	at := z.scatterDrops(20, 20, 6)
+	const bodyX, bodyY = float32(20), float32(20)
+	// The worst case a kill can produce: the killing blow landed at the very
+	// edge of reach, so the far side of the pile is as far from the player as
+	// the geometry allows.
+	playerX, playerY := bodyX-PlayerAttackRange, bodyY
+
+	at := z.scatterDrops(bodyX, bodyY, 6)
 	for i, p := range at {
-		d := dist2D(20, 20, p[0], p[1])
-		if d > DropScatterRadius+0.001 {
+		if d := dist2D(bodyX, bodyY, p[0], p[1]); d > DropScatterRadius+0.001 {
 			t.Errorf("stack %d landed %.3f from the body, past the %.2f scatter radius",
 				i, d, DropScatterRadius)
 		}
-		if d >= PickupRange {
-			t.Errorf("stack %d landed %.3f away, out of the %.1f pickup range", i, d, PickupRange)
+		if d := dist2D(playerX, playerY, p[0], p[1]); d > PickupRange {
+			t.Errorf("stack %d landed %.3f from where the killing blow was struck, "+
+				"past the %.1f a player can reach", i, d, PickupRange)
 		}
+	}
+}
+
+// The same rule as a statement about the constants, so a retune of any of the
+// three is caught even if the scatter geometry changes underneath it. The
+// margin matters: the client picks what to loot with a strict "closer than
+// PICKUP_RANGE" test, so a stack sitting exactly at the limit is one nothing
+// can collect.
+func TestAKillNeverScattersLootOutOfItsKillersReach(t *testing.T) {
+	if PlayerAttackRange+DropScatterRadius >= PickupRange {
+		t.Fatalf("a kill struck at %.1f can scatter loot %.1f further, which is %.1f away "+
+			"against a pickup reach of %.1f: part of every pile would be uncollectable",
+			PlayerAttackRange, DropScatterRadius, PlayerAttackRange+DropScatterRadius, PickupRange)
 	}
 }
 
