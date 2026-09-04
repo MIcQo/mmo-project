@@ -17,8 +17,10 @@ import (
 	"mmo/server/internal/protocol"
 )
 
-// Tuning constants for the MVP. Player combat stats are flat because equipment
-// and skills are out of scope; mob stats come from mobs.yaml.
+// Tuning constants for the MVP. Player attack, defence and maximum HP are not
+// here: they are derived from level, status points and the equipped weapon in
+// stats.go. Attack speed and move speed are still flat because DX and mounts
+// are later phases; mob stats come from mobs.yaml.
 const (
 	PlayerMoveSpeed = 5.0 // world units per second
 
@@ -37,12 +39,15 @@ const (
 	// reach cannot be fought, only endured. TestNoMobOutreachesThePlayer pins it.
 	PlayerAttackRange    = 2.5
 	PlayerAttackCooldown = 800 * time.Millisecond
-	PlayerAttackMin      = 5
-	PlayerAttackMax      = 12
-	PlayerDefense        = 2
-	PlayerMaxHP          = 100
 
-	PickupRange = 3.0
+	// PickupRange has to cover a whole scattered pile from wherever the killing
+	// blow was struck, not just from the body: a stack lands up to
+	// DropScatterRadius from the corpse and the killer stands up to
+	// PlayerAttackRange from it. With 2.5 + 0.9 the far side of a pile is 3.4
+	// away, so a 3.0 reach left part of a kill's own loot permanently
+	// uncollectable -- it read as an item that refuses to be picked up.
+	// TestAKillNeverScattersLootOutOfItsKillersReach pins the relationship.
+	PickupRange = 3.5
 
 	// CheckpointInterval is how often a player's position is written back.
 	// This write is allowed to be lossy; item ownership writes are not.
@@ -93,12 +98,20 @@ type CmdRespawnReq struct {
 	Type   uint8
 }
 
-func (CmdEnter) isCmd()      {}
-func (CmdLeave) isCmd()      {}
-func (CmdMove) isCmd()       {}
-func (CmdAttack) isCmd()     {}
-func (CmdPickup) isCmd()     {}
-func (CmdRespawnReq) isCmd() {}
+// CmdAllocStatPoint spends one status point. Stat is a protocol.StatType value
+// and is validated on the zone goroutine, like everything else in a command.
+type CmdAllocStatPoint struct {
+	ConnID uint64
+	Stat   uint8
+}
+
+func (CmdEnter) isCmd()          {}
+func (CmdLeave) isCmd()          {}
+func (CmdMove) isCmd()           {}
+func (CmdAttack) isCmd()         {}
+func (CmdPickup) isCmd()         {}
+func (CmdRespawnReq) isCmd()     {}
+func (CmdAllocStatPoint) isCmd() {}
 
 // ---------------------------------------------------------------- zone
 
@@ -363,6 +376,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onPickup(c)
 	case CmdRespawnReq:
 		z.onRespawnReq(c)
+	case CmdAllocStatPoint:
+		z.onAllocStatPoint(c)
 	}
 }
 
@@ -371,9 +386,20 @@ func (z *Zone) handleCmd(cmd Cmd) {
 func (z *Zone) onEnter(c CmdEnter) {
 	// A character already in the world (a reconnect that raced the old
 	// connection's cleanup) is evicted first, so one character is never two
-	// entities.
+	// entities. Its live progression is carried over rather than re-read from
+	// the row: the row was read on the connection goroutine and can lag a
+	// level-up whose write is still in flight, and the entity that levelled is
+	// the authority until that write lands. Slab.Free zeroes the slot, so the
+	// state is taken before the eviction.
+	var carried progressState
+	hasCarried := false
 	if prev, ok := z.byChar[c.Char.ID]; ok {
+		if old := z.slab.Get(prev); old != nil {
+			carried, hasCarried = old.progress(), true
+		}
 		z.removeEntity(prev, true)
+		// removeEntity issued the logout snapshot, which took the next version.
+		carried.version++
 	}
 
 	e := z.slab.Alloc()
@@ -394,8 +420,30 @@ func (z *Zone) onEnter(c CmdEnter) {
 		e.Vnum = int(PlayerAppearance(c.Char.Name))
 	}
 	e.X, e.Y = c.Char.X, c.Char.Y
-	e.HP, e.MaxHP = c.Char.HP, c.Char.MaxHP
+	e.HP = c.Char.HP
 	e.level = c.Char.Level
+	e.exp = c.Char.Exp
+	e.st, e.ht, e.dx, e.iq = c.Char.ST, c.Char.HT, c.Char.DX, c.Char.IQ
+	e.statusPoints = c.Char.StatusPoints
+	e.sp = c.Char.SP
+	e.progressVersion = c.Char.ProgressVersion
+	if hasCarried {
+		e.X, e.Y = carried.x, carried.y
+		e.HP, e.sp = carried.hp, carried.sp
+		e.level, e.exp = carried.level, carried.exp
+		e.st, e.ht, e.dx, e.iq = carried.st, carried.ht, carried.dx, carried.iq
+		e.statusPoints = carried.statusPoints
+		if carried.version > e.progressVersion {
+			e.progressVersion = carried.version
+		}
+	}
+	if e.level < 1 || e.st < 1 || e.ht < 1 || e.dx < 1 || e.iq < 1 {
+		// Migration 0004 backfilled every row and CreateCharacter writes the
+		// class base, so this is a row written around both. The derived
+		// numbers below will be wrong for it; say so rather than guess.
+		slog.Warn("player entered with unset progression", "char", c.Char.Name,
+			"level", e.level, "st", e.st, "ht", e.ht, "dx", e.dx, "iq", e.iq)
+	}
 	e.conn = c.Conn
 	e.connID = c.Conn.ID
 	e.charID = c.Char.ID
@@ -411,7 +459,14 @@ func (z *Zone) onEnter(c CmdEnter) {
 			InstanceID: it.InstanceID, Vnum: it.Vnum, Count: it.Count, Slot: it.Slot,
 		})
 	}
-	e.Weapon = bestWeapon(set, e.inventory)
+	if item := bestWeaponItem(set, e.inventory); item != nil {
+		e.Weapon, e.weaponVnum = ParseWeaponType(item.WeaponType), item.Vnum
+	} else {
+		e.Weapon, e.weaponVnum = WeaponUnarmed, 0
+	}
+	// The maxima are derived, not read: the row's max_hp is a cache for the
+	// character list, and a stale one must not cap a character in the world.
+	z.recomputeStats(e)
 
 	// A character whose stored position has since become blocked (a map edit,
 	// or a logout inside a mob) would otherwise be stuck forever.
@@ -452,6 +507,11 @@ func (z *Zone) onEnter(c CmdEnter) {
 	}
 	c.Conn.Send(&protocol.Inventory{Slots: slots})
 
+	// The status window and SP. EnterWorld carries HP only; a client that has
+	// not received these yet shows dashes rather than guessing.
+	z.sendStatus(e)
+	c.Conn.Send(vitalsPacketFor(e))
+
 	// Tell the newcomer about its surroundings, and its surroundings about it.
 	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
 	z.sendVisible(e, z.cellsA)
@@ -468,15 +528,45 @@ func (z *Zone) onLeave(c CmdLeave) {
 	z.removeEntity(id, false)
 }
 
-// removeEntity despawns a player and checkpoints their position. The final
-// checkpoint is still lossy by design -- it is position, not item ownership.
+// recomputeStats re-derives a player's cached combat numbers from level,
+// status points and the equipped weapon. It never raises HP or SP; it only
+// clamps them to a maximum that may have shrunk. Level-up sets them to full
+// explicitly, because a full heal is a rule of levelling, not of recomputing.
+func (z *Zone) recomputeStats(e *Entity) {
+	set := z.data.Current()
+	cls := set.ClassByID(int(ClassOf(e.Vnum)))
+	if cls == nil {
+		// validate guarantees every class row exists, so this is unreachable
+		// unless content was swapped out from under a running zone.
+		slog.Error("zone: no class row for appearance", "appearance", e.Vnum)
+		if cls = set.ClassByID(int(ClassWarrior)); cls == nil {
+			return
+		}
+	}
+	e.stats = ComputeStats(cls, e.level, e.st, e.ht, e.dx, e.iq, set.Items[e.weaponVnum])
+	e.MaxHP = e.stats.MaxHP
+	e.maxSP = e.stats.MaxSP
+	if e.HP > e.MaxHP {
+		e.HP = e.MaxHP
+	}
+	if e.sp > e.maxSP {
+		e.sp = e.maxSP
+	}
+	if e.sp < 0 {
+		e.sp = 0
+	}
+}
+
+// removeEntity despawns a player and writes their full progression snapshot,
+// position included. Logout is the one moment exp gained since the last
+// level-up would otherwise be left to the lossy checkpoint's timer.
 func (z *Zone) removeEntity(id EntityID, closeConn bool) {
 	e := z.slab.Get(id)
 	if e == nil {
 		return
 	}
 	if e.Kind == KindPlayer {
-		z.wr.SaveCharacter(e.charID, e.X, e.Y, e.HP)
+		z.saveProgress(e)
 		delete(z.byConn, e.connID)
 		delete(z.byChar, e.charID)
 		if closeConn && e.conn != nil {
@@ -724,10 +814,106 @@ func itemName(set *gamedata.Set, vnum int) string {
 func (z *Zone) shutdown() {
 	z.slab.Each(func(e *Entity) {
 		if e.Kind == KindPlayer {
-			z.wr.SaveCharacter(e.charID, e.X, e.Y, e.HP)
+			z.saveProgress(e)
 		}
 	})
 	slog.Info("zone stopped", "map", z.MapID)
+}
+
+// ---------------------------------------------------------------- persistence
+
+// checkpoint is the lossy write: position, vitals and within-level exp, on the
+// 30 s timer and on death and respawn. A progress write the critical queue
+// refused earlier is retried here instead, so a level is never left to the
+// lossy path.
+func (z *Zone) checkpoint(e *Entity) {
+	if e.progressDirty {
+		z.saveProgress(e)
+		return
+	}
+	z.wr.SaveCharacter(db.CharacterState{
+		CharID: e.charID, X: e.X, Y: e.Y, HP: e.HP, SP: e.sp, Level: e.level, Exp: e.exp,
+	})
+}
+
+// saveProgress is the critical write: the full progression snapshot under a
+// bumped version, on level-up, allocation, logout and shutdown. Position rides
+// along so a logout needs one write, not two. The zone has already applied the
+// change; the version lets Postgres discard a snapshot a newer one overtook,
+// and a refusal is remembered so the next checkpoint retries it.
+func (z *Zone) saveProgress(e *Entity) {
+	e.progressVersion++
+	ok := z.wr.SaveCharacterProgress(db.CharacterProgress{
+		CharID: e.charID, Version: e.progressVersion, X: e.X, Y: e.Y,
+		Level: e.level, Exp: e.exp,
+		ST: e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
+		MaxHP: e.MaxHP, MaxSP: e.maxSP, HP: e.HP, SP: e.sp,
+	}, z.replies)
+	e.progressDirty = !ok
+}
+
+// onProgressRefused handles a snapshot that did not land. The zone applied the
+// change long ago; what is at stake is only whether it survives a crash. A
+// newer snapshot for the same character supersedes the refused one and carries
+// everything, so only a report about the latest version is acted on. A version
+// the row had already moved past -- a fast relog that loaded the row before
+// the previous session's logout snapshot landed -- is climbed past and written
+// again at once. A database error marks the character dirty for the next
+// checkpoint instead, so a database that is down is not hammered from here.
+func (z *Zone) onProgressRefused(r persist.ProgressResult) {
+	id, ok := z.byChar[r.CharID]
+	if !ok {
+		// The logout snapshot itself, and the character is gone. The row keeps
+		// whatever the previous snapshot left; nothing here can retry it.
+		slog.Error("zone: progress write refused for a character no longer in the zone",
+			"map", z.MapID, "char_id", r.CharID, "version", r.Version, "err", r.Err)
+		return
+	}
+	e := z.slab.Get(id)
+	if e == nil || e.progressVersion != r.Version {
+		return
+	}
+	if r.Err != nil {
+		e.progressDirty = true
+		return
+	}
+	if r.RowVersion > e.progressVersion {
+		e.progressVersion = r.RowVersion
+	}
+	z.saveProgress(e)
+}
+
+// vitalsPacketFor is the HP/SP snapshot observers need after regeneration, a
+// revive, a level-up or a raised maximum. Mobs have no SP and report 0.
+func vitalsPacketFor(e *Entity) *protocol.VitalsUpdate {
+	return &protocol.VitalsUpdate{
+		ID: uint32(e.ID), HP: int32(e.HP), MaxHP: int32(e.MaxHP),
+		SP: int32(e.sp), MaxSP: int32(e.maxSP),
+	}
+}
+
+// sendStatus tells a player their own progression numbers. Nobody else gets
+// it: an observer sees a level-up and a health bar, not a status window.
+func (z *Zone) sendStatus(e *Entity) {
+	if e.conn == nil {
+		return
+	}
+	set := z.data.Current()
+	e.conn.Send(&protocol.StatusUpdate{
+		Level: uint16(e.level), Exp: uint64(e.exp), ExpNext: uint64(set.ExpToNext(e.level)),
+		ST: uint16(e.st), HT: uint16(e.ht), DX: uint16(e.dx), IQ: uint16(e.iq),
+		Points:    uint16(e.statusPoints),
+		AttackMin: int32(e.stats.AttackMin), AttackMax: int32(e.stats.AttackMax),
+		Defense: int32(e.stats.Defense),
+	})
+}
+
+// refuse answers a request the zone will not honour, the way pickup does: a
+// silent drop is indistinguishable from a bug on the client.
+func (z *Zone) refuse(e *Entity, code uint16, msg string) {
+	if e.conn != nil {
+		e.conn.Send(&protocol.ServerError{Code: code, Message: msg})
+	}
 }
 
 // SpawnPoint is the map's default arrival position, used when creating a

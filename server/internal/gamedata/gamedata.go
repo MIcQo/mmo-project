@@ -1,4 +1,5 @@
-// Package gamedata loads item, mob, drop and spawn definitions from YAML.
+// Package gamedata loads item, mob, drop, spawn, level and class definitions
+// from YAML.
 //
 // The loaded set is immutable and published behind an atomic pointer, so a
 // SIGHUP reload swaps in a whole new set without locking any reader. A zone
@@ -90,12 +91,92 @@ type Spawn struct {
 	Region     Region `yaml:"region"`
 }
 
+// ClassCount is how many player classes there are. It mirrors
+// world.PlayerAppearanceCount / 2: the eight player models are ordered
+// class-major, so a class is appearance / 2. world.TestMirroredConstantsAgree
+// pins the two together.
+const ClassCount = 4
+
+// Level is one row of levels.yaml: the EXP a character at this level needs to
+// reach the next. The last row is the cap and its Exp is ignored.
+type Level struct {
+	Level int   `yaml:"level"`
+	Exp   int64 `yaml:"exp"`
+}
+
+// StatWeights is an integer-weighted sum over the four status points, divided
+// by Div. Integer weights keep every derived stat exact and reproducible.
+type StatWeights struct {
+	ST  int `yaml:"st"`
+	HT  int `yaml:"ht"`
+	DX  int `yaml:"dx"`
+	IQ  int `yaml:"iq"`
+	Div int `yaml:"div"`
+}
+
+// Class is one row of classes.yaml: the starting status points and the
+// coefficients world/stats.go derives HP, SP, attack and defence from.
+type Class struct {
+	ID         int         `yaml:"id"`
+	Name       string      `yaml:"name"`
+	ST         int         `yaml:"st"`
+	HT         int         `yaml:"ht"`
+	DX         int         `yaml:"dx"`
+	IQ         int         `yaml:"iq"`
+	BaseHP     int         `yaml:"base_hp"`
+	BaseSP     int         `yaml:"base_sp"`
+	HPPerHT    int         `yaml:"hp_per_ht"`
+	SPPerIQ    int         `yaml:"sp_per_iq"`
+	HPPerLevel int         `yaml:"hp_per_level"`
+	SPPerLevel int         `yaml:"sp_per_level"`
+	Attack     StatWeights `yaml:"attack"`
+	Defense    StatWeights `yaml:"defense"`
+}
+
+// classesFile is the shape of classes.yaml.
+type classesFile struct {
+	StatusPointsPerLevel int     `yaml:"status_points_per_level"`
+	MaxStat              int     `yaml:"max_stat"`
+	Classes              []Class `yaml:"classes"`
+}
+
 // Set is one immutable snapshot of all game content.
 type Set struct {
 	Items      map[int]*Item
 	Mobs       map[int]*Mob
 	DropTables map[string]*DropTable
 	Spawns     []Spawn
+
+	// Levels is indexed by level-1 and validated contiguous, so the last row
+	// is the cap.
+	Levels []Level
+	// Classes holds exactly ClassCount entries with ids 0..ClassCount-1, in
+	// file order; ClassByID does the lookup.
+	Classes              []*Class
+	StatusPointsPerLevel int
+	MaxStatValue         int
+}
+
+// MaxLevel is the level cap: the last row of levels.yaml.
+func (s *Set) MaxLevel() int { return len(s.Levels) }
+
+// ExpToNext is what a character at level needs to reach level+1, or 0 at the
+// cap and for any level the table does not know.
+func (s *Set) ExpToNext(level int) int64 {
+	if level < 1 || level >= s.MaxLevel() {
+		return 0
+	}
+	return s.Levels[level-1].Exp
+}
+
+// ClassByID returns the class for a wire class index, or nil if there is none.
+func (s *Set) ClassByID(id int) *Class {
+	for _, c := range s.Classes {
+		if c != nil && c.ID == id {
+			return c
+		}
+	}
+	return nil
 }
 
 // Store publishes the current Set. Readers call Current with no locking.
@@ -143,12 +224,27 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "spawns.yaml"), &spawns); err != nil {
 		return nil, err
 	}
+	var levels []Level
+	if err := readYAML(filepath.Join(dir, "levels.yaml"), &levels); err != nil {
+		return nil, err
+	}
+	var classes classesFile
+	if err := readYAML(filepath.Join(dir, "classes.yaml"), &classes); err != nil {
+		return nil, err
+	}
 
 	set := &Set{
-		Items:      make(map[int]*Item, len(items)),
-		Mobs:       make(map[int]*Mob, len(mobs)),
-		DropTables: make(map[string]*DropTable, len(tables)),
-		Spawns:     spawns,
+		Items:                make(map[int]*Item, len(items)),
+		Mobs:                 make(map[int]*Mob, len(mobs)),
+		DropTables:           make(map[string]*DropTable, len(tables)),
+		Spawns:               spawns,
+		Levels:               levels,
+		Classes:              make([]*Class, 0, len(classes.Classes)),
+		StatusPointsPerLevel: classes.StatusPointsPerLevel,
+		MaxStatValue:         classes.MaxStat,
+	}
+	for i := range classes.Classes {
+		set.Classes = append(set.Classes, &classes.Classes[i])
 	}
 	for i := range items {
 		if _, dup := set.Items[items[i].Vnum]; dup {
@@ -228,6 +324,9 @@ func (s *Set) validate() error {
 		if m.MaxHP <= 0 {
 			return fmt.Errorf("mob %d (%s): max_hp must be positive", m.Vnum, m.Name)
 		}
+		if m.Exp < 0 {
+			return fmt.Errorf("mob %d (%s): exp must not be negative", m.Vnum, m.Name)
+		}
 		switch m.Rank {
 		case RankNormal:
 			// Passive by default. aggro_range is simply unused here.
@@ -263,6 +362,93 @@ func (s *Set) validate() error {
 		}
 		if sp.Region.MaxX < sp.Region.MinX || sp.Region.MaxY < sp.Region.MinY {
 			return fmt.Errorf("spawns.yaml entry %d: inverted region", i)
+		}
+	}
+	if err := s.validateLevels(); err != nil {
+		return err
+	}
+	return s.validateClasses()
+}
+
+// validateLevels pins the shape awardExp relies on: rows contiguous from 1, so
+// a level indexes the table directly, and a reachable requirement on every row
+// below the cap, so a character can never be stuck needing zero exp forever.
+func (s *Set) validateLevels() error {
+	if len(s.Levels) < 2 {
+		return fmt.Errorf("levels.yaml: need at least two rows (level 1 and the cap), got %d", len(s.Levels))
+	}
+	for i, l := range s.Levels {
+		if l.Level != i+1 {
+			return fmt.Errorf("levels.yaml row %d has level %d, want %d (rows must be contiguous from 1)", i, l.Level, i+1)
+		}
+		if i < len(s.Levels)-1 && l.Exp <= 0 {
+			return fmt.Errorf("levels.yaml: level %d is below the cap and needs exp > 0", l.Level)
+		}
+	}
+	return nil
+}
+
+// validateClasses requires exactly ClassCount classes with ids 0..ClassCount-1,
+// because the class index is derived from the appearance a client chose at
+// creation and a missing row would fail at the moment that character enters.
+func (s *Set) validateClasses() error {
+	if s.MaxStatValue < 1 {
+		return fmt.Errorf("classes.yaml: max_stat must be at least 1, got %d", s.MaxStatValue)
+	}
+	if s.StatusPointsPerLevel < 0 {
+		return fmt.Errorf("classes.yaml: status_points_per_level must not be negative, got %d", s.StatusPointsPerLevel)
+	}
+	if len(s.Classes) != ClassCount {
+		return fmt.Errorf("classes.yaml: expected exactly %d classes, got %d", ClassCount, len(s.Classes))
+	}
+	seen := make([]bool, ClassCount)
+	for _, c := range s.Classes {
+		if c == nil {
+			return fmt.Errorf("classes.yaml: nil class entry")
+		}
+		if c.ID < 0 || c.ID >= ClassCount {
+			return fmt.Errorf("classes.yaml: class id %d is outside 0..%d", c.ID, ClassCount-1)
+		}
+		if seen[c.ID] {
+			return fmt.Errorf("classes.yaml: class id %d declared twice", c.ID)
+		}
+		seen[c.ID] = true
+		if c.Name == "" {
+			return fmt.Errorf("classes.yaml: class %d has no name", c.ID)
+		}
+		for _, st := range []struct {
+			name string
+			v    int
+		}{{"st", c.ST}, {"ht", c.HT}, {"dx", c.DX}, {"iq", c.IQ}} {
+			if st.v < 1 {
+				return fmt.Errorf("classes.yaml: %s: starting %s must be at least 1, got %d", c.Name, st.name, st.v)
+			}
+			if st.v > s.MaxStatValue {
+				return fmt.Errorf("classes.yaml: %s: starting %s %d exceeds max_stat %d", c.Name, st.name, st.v, s.MaxStatValue)
+			}
+		}
+		if c.BaseHP <= 0 {
+			return fmt.Errorf("classes.yaml: %s: base_hp must be positive, got %d", c.Name, c.BaseHP)
+		}
+		for _, co := range []struct {
+			name string
+			v    int
+		}{{"base_sp", c.BaseSP}, {"hp_per_ht", c.HPPerHT}, {"sp_per_iq", c.SPPerIQ},
+			{"hp_per_level", c.HPPerLevel}, {"sp_per_level", c.SPPerLevel}} {
+			if co.v < 0 {
+				return fmt.Errorf("classes.yaml: %s: %s must not be negative, got %d", c.Name, co.name, co.v)
+			}
+		}
+		for _, w := range []struct {
+			name string
+			w    StatWeights
+		}{{"attack", c.Attack}, {"defense", c.Defense}} {
+			if w.w.Div <= 0 {
+				return fmt.Errorf("classes.yaml: %s: %s.div must be positive, got %d", c.Name, w.name, w.w.Div)
+			}
+			if w.w.ST < 0 || w.w.HT < 0 || w.w.DX < 0 || w.w.IQ < 0 {
+				return fmt.Errorf("classes.yaml: %s: %s weights must not be negative", c.Name, w.name)
+			}
 		}
 	}
 	return nil

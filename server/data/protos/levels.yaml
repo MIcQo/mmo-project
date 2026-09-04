@@ -1,0 +1,111 @@
+# Experience table: the EXP a character at each level must accumulate to
+# reach the next one. A character's exp is progress within its current level
+# and is reduced by this amount on level-up, Metin2 style, so one big kill can
+# cross several rows at once.
+#
+# Rows must be contiguous from 1. The last row is the level cap; its exp is
+# ignored and kept 0. Every row below the cap needs exp > 0. Loaded and
+# validated by gamedata at boot, reloaded on SIGHUP with everything else.
+#
+# Rows 1-20 follow the classic exp_table [verify]. Rows 21-98 continue at
+# roughly x1.115 per level, rounded to three significant figures, so row 98
+# stays under 2^32 like the original table [verify].
+- {level: 1, exp: 300}
+- {level: 2, exp: 800}
+- {level: 3, exp: 1500}
+- {level: 4, exp: 2500}
+- {level: 5, exp: 4300}
+- {level: 6, exp: 7200}
+- {level: 7, exp: 11000}
+- {level: 8, exp: 17000}
+- {level: 9, exp: 24000}
+- {level: 10, exp: 33000}
+- {level: 11, exp: 43000}
+- {level: 12, exp: 58000}
+- {level: 13, exp: 76000}
+- {level: 14, exp: 100000}
+- {level: 15, exp: 130000}
+- {level: 16, exp: 169000}
+- {level: 17, exp: 219000}
+- {level: 18, exp: 283000}
+- {level: 19, exp: 365000}
+- {level: 20, exp: 472000}
+- {level: 21, exp: 526000}
+- {level: 22, exp: 586000}
+- {level: 23, exp: 653000}
+- {level: 24, exp: 728000}
+- {level: 25, exp: 812000}
+- {level: 26, exp: 905000}
+- {level: 27, exp: 1010000}
+- {level: 28, exp: 1130000}
+- {level: 29, exp: 1260000}
+- {level: 30, exp: 1400000}
+- {level: 31, exp: 1560000}
+- {level: 32, exp: 1740000}
+- {level: 33, exp: 1940000}
+- {level: 34, exp: 2160000}
+- {level: 35, exp: 2410000}
+- {level: 36, exp: 2690000}
+- {level: 37, exp: 3000000}
+- {level: 38, exp: 3340000}
+- {level: 39, exp: 3720000}
+- {level: 40, exp: 4150000}
+- {level: 41, exp: 4630000}
+- {level: 42, exp: 5160000}
+- {level: 43, exp: 5750000}
+- {level: 44, exp: 6410000}
+- {level: 45, exp: 7150000}
+- {level: 46, exp: 7970000}
+- {level: 47, exp: 8890000}
+- {level: 48, exp: 9910000}
+- {level: 49, exp: 11000000}
+- {level: 50, exp: 12300000}
+- {level: 51, exp: 13700000}
+- {level: 52, exp: 15300000}
+- {level: 53, exp: 17100000}
+- {level: 54, exp: 19100000}
+- {level: 55, exp: 21300000}
+- {level: 56, exp: 23700000}
+- {level: 57, exp: 26400000}
+- {level: 58, exp: 29400000}
+- {level: 59, exp: 32800000}
+- {level: 60, exp: 36600000}
+- {level: 61, exp: 40800000}
+- {level: 62, exp: 45500000}
+- {level: 63, exp: 50700000}
+- {level: 64, exp: 56500000}
+- {level: 65, exp: 63000000}
+- {level: 66, exp: 70200000}
+- {level: 67, exp: 78300000}
+- {level: 68, exp: 87300000}
+- {level: 69, exp: 97300000}
+- {level: 70, exp: 108000000}
+- {level: 71, exp: 120000000}
+- {level: 72, exp: 134000000}
+- {level: 73, exp: 149000000}
+- {level: 74, exp: 166000000}
+- {level: 75, exp: 185000000}
+- {level: 76, exp: 206000000}
+- {level: 77, exp: 230000000}
+- {level: 78, exp: 256000000}
+- {level: 79, exp: 285000000}
+- {level: 80, exp: 318000000}
+- {level: 81, exp: 355000000}
+- {level: 82, exp: 396000000}
+- {level: 83, exp: 442000000}
+- {level: 84, exp: 493000000}
+- {level: 85, exp: 550000000}
+- {level: 86, exp: 613000000}
+- {level: 87, exp: 683000000}
+- {level: 88, exp: 762000000}
+- {level: 89, exp: 850000000}
+- {level: 90, exp: 948000000}
+- {level: 91, exp: 1060000000}
+- {level: 92, exp: 1180000000}
+- {level: 93, exp: 1320000000}
+- {level: 94, exp: 1470000000}
+- {level: 95, exp: 1640000000}
+- {level: 96, exp: 1830000000}
+- {level: 97, exp: 2040000000}
+- {level: 98, exp: 2270000000}
+- {level: 99, exp: 0}

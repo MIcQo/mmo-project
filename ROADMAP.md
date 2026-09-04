@@ -43,10 +43,10 @@ removes it.
 
 | Placeholder | Where | Replaced by |
 |---|---|---|
-| `PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` as flat constants | `world/zone.go:39-42` | Derived stats from level + status points + equipment — **Phase 1**, finished in **Phase 4** |
+| ~~`PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` as flat constants~~ | ~~`world/zone.go:39-42`~~ | **Done in Phase 1** — `world/stats.go` derives them from level, status points and the auto-equipped weapon; equipment *slots* still land in **Phase 4** |
 | `bestWeapon` auto-equip on every pickup | `world/weapon.go` | Real equipment slots and an equip UI — **Phase 4** |
-| The `Damage` packet carrying a *negative* value to mean regen or resurrection | `world/zone_combat.go` (`tickRegen`, `onRespawnReq`) | A proper `VitalsUpdate` (HP/SP/max, one packet, no sign trick) — **Phase 1** |
-| `RespawnReq.type` as a bare `u8` with `1 = town` in a comment | `schema/packets.yaml` | Named constants generated alongside the packet — **Phase 1** |
+| ~~The `Damage` packet carrying a *negative* value to mean regen or resurrection~~ | ~~`world/zone_combat.go` (`tickRegen`, `onRespawnReq`)~~ | **Done in Phase 1** — `VitalsUpdate` carries HP/SP and both maxima; `Damage` is always a hit |
+| ~~`RespawnReq.type` as a bare `u8` with `1 = town` in a comment~~ | ~~`schema/packets.yaml`~~ | **Done in Phase 1** — the schema has an `enums:` section and both codecs get named constants |
 | Code-built `Label` HUD, `_build_hud()` | `client/scripts/World.gd:156` | `.tscn` UI scenes: orbs, quickslots, grid inventory, minimap, chat — **Phase 3** |
 | `PlaneMesh` + grid shader for the ground | `client/scripts/World.gd:102` | Heightmap terrain with texture splatting — **Phase 3** |
 | `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
@@ -174,36 +174,27 @@ connections, which a per-connection counter would survive) and
 
 ---
 
-### Phase 1 — Progression: EXP, levels, status points, real stats
+### Phase 1 — Progression: EXP, levels, status points, real stats — **done**
 
-The cheapest real win in the document. `characters.level` exists, is set to 1 at
-creation and never updated after; `characters.exp` is read into the struct and
-never used at all; `mobs.yaml` already carries `exp:` and nothing reads it. The
-wiring is most of the work.
+The cheapest real win in the document. `characters.level` existed, was set to 1
+at creation and never updated after; `characters.exp` was read into the struct
+and never used; `mobs.yaml` carried `exp:` and nothing read it. The wiring was
+most of the work.
 
-**Adds:** EXP on kill, an experience table, level-up with HP/SP gain, status
-points (VIT/STR/DEX/INT) allocated by the player, and derived combat stats that
-replace the flat constants.
+| Item | Detail | Landed as |
+|---|---|---|
+| Content | Per-level EXP requirement, and per-class starting points and coefficients. | `levels.yaml` (99 rows, classic-shaped curve, every number `[verify]`) and `classes.yaml` (four classes, id = `appearance / 2`, Metin2-shaped formulas, `[verify]`). Both validated at boot: contiguous levels, exactly four classes, positive bases. Training Dummy `exp` tuned so three kills reach level 2, pinned by `TestDummyExpReachesLevelTwoInThreeKills`. Mob attack rescaled ×8 against the new ~800 HP. |
+| Migration `0004` | `characters` gains `st`, `ht`, `dx`, `iq`, `status_points`, `sp`, `max_sp` and `progress_version`. | Existing rows backfilled to their class base from `appearance / 2` (a snapshot of `classes.yaml`; the row is the authority once written). 0003 was already `appearance`. |
+| `world/stats.go` | Derived combat stats. | `ComputeStats` (pure) from class, level, status points and the auto-equipped weapon's `attack_min/max`; `recomputeStats` caches them on the entity on enter, level-up, allocation and weapon change. `PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` deleted. Attack speed and move speed stay constants until DX and mounts. |
+| `world/zone_combat.go` | EXP and level-up. | `onMobDeath` → `awardExp(killer, proto.Exp)` before the slab slot is freed; exp is within-level and one award can cross several levels; level-up restores HP/SP, grants points, broadcasts `LevelUp` + `VitalsUpdate`, and writes at once. `onAllocStatPoint` checks `points > 0` and the cap on the zone goroutine before decrementing; refusals are `ServerError` 20-22. |
+| `persist` | Progression is not lossy. | `SaveCharacterProgress` on the **critical** queue, guarded by `progress_version` so two in-flight snapshots cannot land out of order. A snapshot that fails or is refused by the version comes back as a `ProgressResult` into the zone mailbox and is retried -- at once when the zone was merely behind the row, at the next checkpoint on a database error. The 30 s checkpoint stays lossy, never writes `level`, and level-guards hp/sp/exp (`exp` only ever grows within a level). Logout and shutdown write the full snapshot; a reconnect carries the evicted entity's live progression over rather than re-reading a row that may lag; the persistence workers outlive the signal context so the shutdown snapshots actually run. |
+| Schema | Five packets and generated constants. | `ExpGain`, `LevelUp`, `VitalsUpdate` (replaces every negative `Damage`), `StatusUpdate`, `c2s AllocStatPoint`. `packetgen` gained an `enums:` section: `RespawnType` and `StatType` come out as `protocol.RespawnTypeTown` / `Packets.RESPAWN_TYPE_TOWN`, with `protocol.<Enum>Name` as the validity check for values off the wire. |
+| Client | Temporary HUD. | Code-built status window on `C` with `+` buttons (kept out of the focus chain, or Space would press them), an EXP bar, an expanding level-up ring, and a synthesised chime via `AudioStreamGenerator` -- the client ships no audio assets. |
 
-| Area | Work |
-|---|---|
-| Content | New `server/data/protos/levels.yaml`: per-level EXP requirement, HP/SP gain, status points granted. Loaded into `gamedata.Set` under the same validate-then-swap rule. |
-| Migration `0003` | `characters` gains `st`, `ht`, `dx`, `iq`, `status_points`, `sp`, `max_sp`. Defaults chosen so existing rows are valid level-1 characters. |
-| `world/stats.go` (new) | One place that computes max HP, max SP, attack min/max, defence, attack speed and move speed from level + status points (+ equipment, from Phase 4). `PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` are deleted, not shadowed. |
-| `world/zone_combat.go` | `onMobDeath` awards `proto.Exp` to the killer. Level-up applies immediately and checkpoints immediately — position may be lossy, a level may not. |
-| `persist` | `SaveCharacter` widens to carry exp/level/stats. No new `Result` type needed; this follows the existing lossy-checkpoint path, except on level-up. |
-| Schema | `s2c ExpGain{amount, total}`, `s2c LevelUp{id, level}` (broadcast — observers should see the effect), `s2c VitalsUpdate{id, hp, max_hp, sp, max_sp}` replacing the negative-`Damage` trick, `s2c StatusUpdate{level, exp, exp_next, st, ht, dx, iq, points, attack_min, attack_max, defense}`, `c2s AllocStatPoint{stat}`. `RespawnReq.type` gains generated named constants. |
-| Client | Status window (temporary, ahead of Phase 3's real UI), EXP bar, level-up effect and sound. |
-
-**Watch for:** `AllocStatPoint` is the first packet that mutates a persistent
-character attribute from a client request while in-world. It goes through the
-zone mailbox like everything else, and the whole guard is that
-`status_points > 0` is checked on the zone goroutine before it is decremented —
-a client sending twice is spending twice, which is what it asked for.
-
-**Acceptance (e2e):** kill training dummies until level 2; assert `LevelUp`
-arrives and `StatusUpdate` shows the new points; spend one; `kill -9`; restart;
-the level, the exp and the spent point are all still there.
+**Acceptance:** `TestLevelUpSurvivesKill9` kills training dummies until level 2,
+asserts `LevelUp` and the new points, spends one, asserts the `characters` row
+matches what the client was told, `kill -9`s, restarts, and finds the level,
+the exp and the spent point still there.
 
 ---
 

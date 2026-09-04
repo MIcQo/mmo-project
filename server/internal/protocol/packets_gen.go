@@ -13,6 +13,7 @@ const (
 	OpAttack                uint16 = 0x0107
 	OpPickup                uint16 = 0x0108
 	OpRespawnReq            uint16 = 0x010A
+	OpAllocStatPoint        uint16 = 0x010B
 	OpPing                  uint16 = 0x0109
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
@@ -32,6 +33,10 @@ const (
 	OpPong                  uint16 = 0x0210
 	OpEntityWeapon          uint16 = 0x0212
 	OpSetInvisible          uint16 = 0x0213
+	OpExpGain               uint16 = 0x0214
+	OpLevelUp               uint16 = 0x0215
+	OpVitalsUpdate          uint16 = 0x0216
+	OpStatusUpdate          uint16 = 0x0217
 	OpServerError           uint16 = 0x0211
 )
 
@@ -46,6 +51,7 @@ var OpcodeName = map[uint16]string{
 	OpAttack:                "Attack",
 	OpPickup:                "Pickup",
 	OpRespawnReq:            "RespawnReq",
+	OpAllocStatPoint:        "AllocStatPoint",
 	OpPing:                  "Ping",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
@@ -65,7 +71,41 @@ var OpcodeName = map[uint16]string{
 	OpPong:                  "Pong",
 	OpEntityWeapon:          "EntityWeapon",
 	OpSetInvisible:          "SetInvisible",
+	OpExpGain:               "ExpGain",
+	OpLevelUp:               "LevelUp",
+	OpVitalsUpdate:          "VitalsUpdate",
+	OpStatusUpdate:          "StatusUpdate",
 	OpServerError:           "ServerError",
+}
+
+// RespawnType values. Used by: RespawnReq.type.
+const (
+	RespawnTypeHere uint8 = 0
+	RespawnTypeTown uint8 = 1
+)
+
+// RespawnTypeName maps a RespawnType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var RespawnTypeName = map[uint8]string{
+	RespawnTypeHere: "here",
+	RespawnTypeTown: "town",
+}
+
+// StatType values. Used by: AllocStatPoint.stat.
+const (
+	StatTypeST uint8 = 0
+	StatTypeHT uint8 = 1
+	StatTypeDX uint8 = 2
+	StatTypeIQ uint8 = 3
+)
+
+// StatTypeName maps a StatType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var StatTypeName = map[uint8]string{
+	StatTypeST: "st",
+	StatTypeHT: "ht",
+	StatTypeDX: "dx",
+	StatTypeIQ: "iq",
 }
 
 type CharSummary struct {
@@ -284,6 +324,22 @@ func (p *RespawnReq) Encode(w *Writer) {
 
 func (p *RespawnReq) Decode(r *Reader) error {
 	p.Type = r.U8()
+	return r.Err()
+}
+
+// AllocStatPoint is sent client to server.
+type AllocStatPoint struct {
+	Stat uint8
+}
+
+func (p *AllocStatPoint) Op() uint16 { return OpAllocStatPoint }
+
+func (p *AllocStatPoint) Encode(w *Writer) {
+	w.U8(p.Stat)
+}
+
+func (p *AllocStatPoint) Decode(r *Reader) error {
+	p.Stat = r.U8()
 	return r.Err()
 }
 
@@ -742,6 +798,118 @@ func (p *SetInvisible) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// ExpGain is sent server to client.
+type ExpGain struct {
+	Amount uint32
+	Total  uint64
+}
+
+func (p *ExpGain) Op() uint16 { return OpExpGain }
+
+func (p *ExpGain) Encode(w *Writer) {
+	w.U32(p.Amount)
+	w.U64(p.Total)
+}
+
+func (p *ExpGain) Decode(r *Reader) error {
+	p.Amount = r.U32()
+	p.Total = r.U64()
+	return r.Err()
+}
+
+// LevelUp is sent server to client.
+type LevelUp struct {
+	ID    uint32
+	Level uint16
+}
+
+func (p *LevelUp) Op() uint16 { return OpLevelUp }
+
+func (p *LevelUp) Encode(w *Writer) {
+	w.U32(p.ID)
+	w.U16(p.Level)
+}
+
+func (p *LevelUp) Decode(r *Reader) error {
+	p.ID = r.U32()
+	p.Level = r.U16()
+	return r.Err()
+}
+
+// VitalsUpdate is sent server to client.
+type VitalsUpdate struct {
+	ID    uint32
+	HP    int32
+	MaxHP int32
+	SP    int32
+	MaxSP int32
+}
+
+func (p *VitalsUpdate) Op() uint16 { return OpVitalsUpdate }
+
+func (p *VitalsUpdate) Encode(w *Writer) {
+	w.U32(p.ID)
+	w.I32(p.HP)
+	w.I32(p.MaxHP)
+	w.I32(p.SP)
+	w.I32(p.MaxSP)
+}
+
+func (p *VitalsUpdate) Decode(r *Reader) error {
+	p.ID = r.U32()
+	p.HP = r.I32()
+	p.MaxHP = r.I32()
+	p.SP = r.I32()
+	p.MaxSP = r.I32()
+	return r.Err()
+}
+
+// StatusUpdate is sent server to client.
+type StatusUpdate struct {
+	Level     uint16
+	Exp       uint64
+	ExpNext   uint64
+	ST        uint16
+	HT        uint16
+	DX        uint16
+	IQ        uint16
+	Points    uint16
+	AttackMin int32
+	AttackMax int32
+	Defense   int32
+}
+
+func (p *StatusUpdate) Op() uint16 { return OpStatusUpdate }
+
+func (p *StatusUpdate) Encode(w *Writer) {
+	w.U16(p.Level)
+	w.U64(p.Exp)
+	w.U64(p.ExpNext)
+	w.U16(p.ST)
+	w.U16(p.HT)
+	w.U16(p.DX)
+	w.U16(p.IQ)
+	w.U16(p.Points)
+	w.I32(p.AttackMin)
+	w.I32(p.AttackMax)
+	w.I32(p.Defense)
+}
+
+func (p *StatusUpdate) Decode(r *Reader) error {
+	p.Level = r.U16()
+	p.Exp = r.U64()
+	p.ExpNext = r.U64()
+	p.ST = r.U16()
+	p.HT = r.U16()
+	p.DX = r.U16()
+	p.IQ = r.U16()
+	p.Points = r.U16()
+	p.AttackMin = r.I32()
+	p.AttackMax = r.I32()
+	p.Defense = r.I32()
+	return r.Err()
+}
+
 // ServerError is sent server to client.
 type ServerError struct {
 	Code    uint16
@@ -782,6 +950,8 @@ func NewByOpcode(op uint16) Packet {
 		return &Pickup{}
 	case OpRespawnReq:
 		return &RespawnReq{}
+	case OpAllocStatPoint:
+		return &AllocStatPoint{}
 	case OpPing:
 		return &Ping{}
 	case OpCreateAccountResult:
@@ -820,6 +990,14 @@ func NewByOpcode(op uint16) Packet {
 		return &EntityWeapon{}
 	case OpSetInvisible:
 		return &SetInvisible{}
+	case OpExpGain:
+		return &ExpGain{}
+	case OpLevelUp:
+		return &LevelUp{}
+	case OpVitalsUpdate:
+		return &VitalsUpdate{}
+	case OpStatusUpdate:
+		return &StatusUpdate{}
 	case OpServerError:
 		return &ServerError{}
 	}

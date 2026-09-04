@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -166,6 +167,34 @@ func (s *Server) Stop() {
 		_, _ = s.cmd.Process.Wait()
 		s.cmd = nil
 	}
+}
+
+// StopGracefully sends SIGTERM and waits for the process to exit on its own.
+// The durability tests use Kill9 deliberately, but the graceful path has its
+// own failure mode -- work the shutdown itself enqueues, onto workers the same
+// signal could have stopped -- and only this exercises it.
+func (s *Server) StopGracefully(timeout time.Duration) {
+	s.t.Helper()
+	if s.cmd == nil || s.cmd.Process == nil {
+		return
+	}
+	if err := s.cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		s.t.Fatalf("signal server: %v", err)
+	}
+	done := make(chan struct{})
+	go func() {
+		_, _ = s.cmd.Process.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		_ = s.cmd.Process.Kill()
+		<-done
+		s.t.Fatalf("server did not stop within %s of SIGTERM", timeout)
+	}
+	s.cmd = nil
+	s.Addr = ""
 }
 
 var (
@@ -371,6 +400,23 @@ func (c *Client) ExpectNone(what string, d time.Duration, pred func(protocol.Pac
 		c.mu.Unlock()
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// ClaimAll marks every already-received packet matching pred as consumed, so
+// a following Await sees only what arrives from now on. It reports how many it
+// claimed. Regeneration, for instance, produces VitalsUpdates for as long as a
+// character is hurt, and a wait for the revive has to look past all of them.
+func (c *Client) ClaimAll(pred func(protocol.Packet) bool) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	n := 0
+	for i, p := range c.received {
+		if !c.matched[i] && pred(p) {
+			c.matched[i] = true
+			n++
+		}
+	}
+	return n
 }
 
 // Scan visits every packet received so far, in arrival order. Unlike Await it

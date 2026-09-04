@@ -413,6 +413,43 @@ func play_death_then_free() -> void:
 	timer.timeout.connect(queue_free)
 
 
+# Level-up rings expand from the feet and fade. This is a mesh and a tween, not
+# an animation clip, so it needs no ANIM_ constant -- check_assets.py requires
+# every clip name in every model, and no model ships a level-up clip.
+const LEVEL_UP_RING_DURATION := 0.9
+
+func play_level_up() -> void:
+	if kind == KIND_GROUND:
+		return
+	_spawn_level_ring()
+	get_tree().create_timer(0.2).timeout.connect(_spawn_level_ring)
+
+
+func _spawn_level_ring() -> void:
+	if not is_inside_tree():
+		return
+	var ring := MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	var scale_factor := _model_scale()
+	torus.inner_radius = 0.5 * scale_factor
+	torus.outer_radius = 0.65 * scale_factor
+	ring.mesh = torus
+	ring.position.y = 0.05
+	var material := StandardMaterial3D.new()
+	material.albedo_color = Color(1.0, 0.85, 0.3, 1.0)
+	material.emission_enabled = true
+	material.emission = Color(1.0, 0.7, 0.2)
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	ring.material_override = material
+	ring.scale = Vector3(0.2, 1.0, 0.2)
+	add_child(ring)
+	var tween := create_tween().set_parallel(true)
+	tween.tween_property(ring, "scale", Vector3(3.5, 1.0, 3.5), LEVEL_UP_RING_DURATION)
+	tween.tween_property(material, "albedo_color:a", 0.0, LEVEL_UP_RING_DURATION)
+	tween.chain().tween_callback(ring.queue_free)
+
+
 # ---------------------------------------------------------------- animation
 
 func _anim_for(role: String) -> String:

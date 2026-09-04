@@ -54,11 +54,12 @@ func PlayerAppearance(name string) uint32 {
 	return h.Sum32() % PlayerAppearanceCount
 }
 
-// bestWeapon picks what a character auto-equips: the highest-damage weapon in
-// their inventory. There is no equip UI at MVP -- looting a better weapon
-// changes your attack animation, and everyone around you sees it change.
-func bestWeapon(set *gamedata.Set, inv []InventoryEntry) WeaponType {
-	best := WeaponUnarmed
+// bestWeaponItem picks what a character auto-equips: the highest-damage weapon
+// in their inventory, or nil when there is none. There is no equip UI at MVP --
+// looting a better weapon changes your attack numbers and animation, and
+// everyone around you sees the animation change.
+func bestWeaponItem(set *gamedata.Set, inv []InventoryEntry) *gamedata.Item {
+	var best *gamedata.Item
 	bestDamage := 0
 	for _, it := range inv {
 		proto, ok := set.Items[it.Vnum]
@@ -67,10 +68,18 @@ func bestWeapon(set *gamedata.Set, inv []InventoryEntry) WeaponType {
 		}
 		if proto.AttackMax > bestDamage {
 			bestDamage = proto.AttackMax
-			best = ParseWeaponType(proto.WeaponType)
+			best = proto
 		}
 	}
 	return best
+}
+
+// bestWeapon is the animation set for bestWeaponItem.
+func bestWeapon(set *gamedata.Set, inv []InventoryEntry) WeaponType {
+	if it := bestWeaponItem(set, inv); it != nil {
+		return ParseWeaponType(it.WeaponType)
+	}
+	return WeaponUnarmed
 }
 
 // InventoryEntry is the slice of inventory state the zone keeps in memory --

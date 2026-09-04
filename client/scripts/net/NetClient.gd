@@ -29,6 +29,10 @@ signal entity_weapon_changed(id: int, weapon: int)
 signal entity_damaged(pkt)
 signal entity_died(id: int)
 signal entity_invisible(id: int, invisible: bool)
+signal exp_gained(amount: int, total: int)
+signal level_up(id: int, level: int)
+signal entity_vitals(pkt)
+signal status_updated(pkt)
 
 signal ground_item_spawned(pkt)
 signal ground_item_removed(ground_id: int)
@@ -253,6 +257,14 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			entity_died.emit(pkt.id)
 		Packets.OP_SET_INVISIBLE:
 			entity_invisible.emit(pkt.id, pkt.invisible)
+		Packets.OP_EXP_GAIN:
+			exp_gained.emit(pkt.amount, pkt.total)
+		Packets.OP_LEVEL_UP:
+			level_up.emit(pkt.id, pkt.level)
+		Packets.OP_VITALS_UPDATE:
+			entity_vitals.emit(pkt)
+		Packets.OP_STATUS_UPDATE:
+			status_updated.emit(pkt)
 		Packets.OP_GROUND_ITEM_SPAWN:
 			ground_item_spawned.emit(pkt)
 		Packets.OP_GROUND_ITEM_REMOVE:

@@ -1,0 +1,195 @@
+---
+name: add-content
+description: Add or change game content — items, mobs, drop tables, spawns, the level table and the class table — in server/data/protos/*.yaml, with the cross-reference rules that are validated at boot. Use when adding a weapon, a monster, a loot table, a spawn region, or retuning experience or class stats.
+---
+
+# Adding content
+
+Content lives in `server/data/protos/`: `items.yaml`, `mobs.yaml`,
+`drops.yaml`, `spawns.yaml`, `levels.yaml`, `classes.yaml`. They load into an
+immutable `gamedata.Set` published behind an `atomic.Pointer`.
+
+Everything here is validated at **load time** by `gamedata.Set.validate()`. A
+dangling reference fails at boot, not at the moment something dies. That is the
+design — when you add a field, add its rule to `validate()` in the same change
+rather than checking at the point of use.
+
+## Items
+
+```yaml
+- vnum: 108
+  name: Steel Longsword
+  type: weapon
+  weapon_type: sword_1h
+  stackable: false
+  attack_min: 8
+  attack_max: 14
+```
+
+- `vnum` must be unique across `items.yaml`. Existing items sit in a `1xx` block
+  (materials and every weapon) and a `2xx` block; follow the neighbours rather
+  than starting a new range.
+- `weapon_type` must be one of `unarmed`, `sword_1h`, `dagger`, `axe_2h`,
+  `staff`, `crossbow`, or empty. It selects the client's animation set, so a
+  typo would otherwise render every attack as a punch — `KnownWeaponTypes` in
+  `gamedata` mirrors the `WeaponType` constants in
+  `server/internal/world/weapon.go` and rejects it at boot instead. Adding a
+  new weapon type means touching all three: the constant, that mirror map, and
+  the `ANIMATIONS` table in `client/scripts/EntityView.gd`.
+- An item with `type: weapon` **must** have a non-empty `weapon_type`.
+- `stackable: true` means a pickup merges into a slot the character already
+  holds of that vnum instead of taking a new one. It is read at pickup time and
+  passed into the transaction (`db.PickupGroundItem`), because the database has
+  no notion of content. A material left non-stackable fills a bag forty-five
+  rows deep; there is no stack size cap yet.
+- There is no equip UI. The server auto-equips the highest-damage weapon in the
+  inventory on login and after every pickup, so a new weapon changes animations
+  for the wielder and every observer as soon as it is looted.
+
+## Drop tables
+
+```yaml
+- id: skeleton_captain
+  entries:
+    - {vnum: 101, chance: 35, min: 1, max: 2}
+    - {vnum: 108, chance: 5, min: 1, max: 1}
+```
+
+- `id` unique — existing tables are named after the mob that uses them. Every
+  `vnum` must exist in `items.yaml`.
+- `chance` is a percentage, 0–100. Each entry rolls independently, so one kill
+  can yield several stacks.
+- `min >= 1` and `max >= min`.
+
+## Mobs
+
+```yaml
+- vnum: 1007
+  name: Skeleton Captain
+  max_hp: 60
+  attack_min: 4
+  attack_max: 8
+  defense: 2
+  move_speed: 3.0
+  attack_range: 1.8
+  attack_speed_ms: 1200
+  aggro_range: 0.0
+  chase_range: 14.0
+  respawn_sec: 30
+  exp: 12
+  weapon_type: sword_1h
+  drop_table: skeleton_captain
+```
+
+- `vnum` unique, in the `1xxx` block used by mobs; `max_hp` positive;
+  `weapon_type` from the same list as items.
+- `drop_table` may be empty, but if set it must exist in `drops.yaml`.
+- `rank` is `normal` (the default when omitted), `cursed` or `boss`.
+- `exp` is what the killing blow credits to the player; it must not be
+  negative. The Training Dummy's `exp` is tuned so three kills leave level 1
+  (`world.TestDummyExpReachesLevelTwoInThreeKills`), because the acceptance
+  test levels up on it.
+- Scale: a level-1 player has ~800 HP, ~9 HP/s regeneration, unarmed attack 7
+  and defence 3-4; a starter weapon adds 3-15. Tune `attack_min/max` and
+  `max_hp` against that, not against the old 100-HP MVP numbers.
+
+**Rank decides proximity aggro only.** Every rank retaliates when hit; only
+`cursed` and `boss` pick their own fights. A mob declared aggressive must be
+able to act on it, so for those two ranks `aggro_range`, `move_speed` and
+`chase_range` must all be positive — otherwise it would be nominally dangerous
+forever and never move.
+
+`aggro_range` must be **≤ 8** (`gamedata.MaxAggroRange`). Proximity aggro scans
+the 3×3 area-of-interest neighbourhood, which is only guaranteed to contain
+entities within `world.GuaranteedVisionRadius`. A larger range would aggro or
+not depending on where in its cell the mob happened to stand.
+`world.TestMirroredConstantsAgree` pins the two constants together.
+
+## Spawns
+
+```yaml
+- map_id: 1
+  mob_vnum: 1007
+  count: 8
+  respawn_sec: 30
+  region: {min_x: 100, min_y: 100, max_x: 160, max_y: 160}
+```
+
+- `mob_vnum` must exist in `mobs.yaml`; `count` positive; the region must not be
+  inverted (`max >= min` on both axes).
+- Spawn regions must sit on walkable ground and **clear of a safezone** —
+  combat is refused inside one, so a mob standing there is unkillable.
+  `server/data/maps/map01.grid` is generated by `make seed`, and its landmarks —
+  the rock cluster, the river, the safezone — are named constants in
+  `server/cmd/mapgen` because the acceptance test walks into them. Do not place
+  a spawn region over one without checking `make e2e` still passes.
+- Mob instances are never persisted. They are recreated from this file on every
+  boot, which is why a restart repopulates the world.
+
+## Levels and classes
+
+`levels.yaml` is the experience table: one row per level, the `exp` a character
+at that level needs to reach the next. Rows must be contiguous from 1; the last
+row is the cap and its `exp` is ignored (keep it 0); every row below the cap
+needs `exp > 0`. A character's exp is progress *within* its level and is
+reduced by the row's value on level-up, so raising a row makes that level
+longer and nothing else.
+
+`classes.yaml` holds `status_points_per_level`, `max_stat` (the per-stat cap)
+and exactly four classes with ids 0..3 — class is `appearance / 2`, the
+class-major model order the character-select screen and the server share. Each
+class has starting `st ht dx iq` (each ≥ 1 and ≤ `max_stat`), `base_hp` (> 0),
+`base_sp`, `hp_per_ht`, `sp_per_iq`, `hp_per_level`, `sp_per_level` (≥ 0), and
+integer stat weights for `attack` and `defense` with a positive `div`. The
+formulas are in the file header and in `server/internal/world/stats.go`; the
+level-1 baselines are pinned by `world.TestComputeStatsMatchesTheClassBaselines`,
+so a retune fails that test first and the migration's backfill snapshot second.
+Numbers marked `[verify]` were transcribed from memory and are meant to be
+checked against the target version before they are relied on.
+
+A live character is not recomputed on SIGHUP; its next kill, allocation, pickup
+or relog picks the new numbers up.
+
+## Applying the change
+
+Validate by loading. The cheapest check is to start the server, or run the unit
+tests:
+
+```bash
+cd server && go test ./internal/gamedata/...
+```
+
+A running server reloads content on **SIGHUP**, with no restart and no locking:
+
+```bash
+kill -HUP $(pgrep -f bin/gameserver)
+```
+
+A parse or validation error leaves the running set completely untouched — the
+swap only happens if every file was valid. Check the server log to confirm the
+reload was accepted rather than assuming it was.
+
+Ask before signalling a server the user is actually playing on.
+
+## Verify
+
+```bash
+make test
+```
+
+Add `make e2e` if you changed the mob, drop table or spawn the acceptance test
+depends on for its kill → drop → loot → restart sequence.
+
+## Checklist
+
+- [ ] `vnum` / `id` unique within its file
+- [ ] Every cross-reference resolves: drop entries → items, mob → drop table,
+      spawn → mob
+- [ ] `weapon_type` is a known name; `type: weapon` implies one is set
+- [ ] `cursed`/`boss` have positive `aggro_range`, `move_speed`, `chase_range`
+- [ ] `aggro_range` ≤ 8
+- [ ] Spawn region non-inverted and on walkable ground
+- [ ] Levels contiguous from 1, cap row last, `exp > 0` below the cap
+- [ ] Exactly four classes, ids 0..3, positive bases, positive `div`
+- [ ] New field? Its rule added to `gamedata.Set.validate()`
+- [ ] Loaded cleanly (test, boot, or accepted SIGHUP)

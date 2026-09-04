@@ -3,11 +3,13 @@
 //
 // Two classes of write, deliberately different:
 //
-//   - Lossy: character position and HP checkpoints. Dropped under overload,
+//   - Lossy: character position and vitals checkpoints. Dropped under overload,
 //     because losing a few seconds of walking is acceptable.
-//   - Critical: anything that moves item ownership. Never dropped, and the
-//     caller is told the outcome so it can announce the item only after the
-//     transaction has committed.
+//   - Critical: anything that moves item ownership, and every progression
+//     write (level, exp, status points). Never dropped. Item writes tell the
+//     caller the outcome so it can announce the item only after the
+//     transaction has committed; progression writes carry a version so the
+//     database can discard a superseded one, and need no reply.
 //
 // Results are posted back to a channel the zone owns and drains on its tick,
 // rather than the zone blocking on a reply. That keeps a slow database from
@@ -50,8 +52,24 @@ type PickupResult struct {
 	Err          error
 }
 
-func (DropResult) isResult()   {}
-func (PickupResult) isResult() {}
+// ProgressResult reports a progression snapshot that did not land: a database
+// error, or a version the row had already moved past. Snapshots that applied
+// send nothing -- the zone has no decision to make about them, and the common
+// case stays free of reply traffic.
+type ProgressResult struct {
+	CharID int64
+	// Version is what the refused snapshot carried, so the zone can tell a
+	// stale report from one about its latest write.
+	Version int64
+	// RowVersion is what the row holds, when the refusal was a version check
+	// rather than an error; the zone climbs past it and writes again.
+	RowVersion int64
+	Err        error
+}
+
+func (DropResult) isResult()     {}
+func (PickupResult) isResult()   {}
+func (ProgressResult) isResult() {}
 
 // ErrOverloaded means the critical queue was full. It surfaces to the player as
 // a failed pickup rather than being silently swallowed.
@@ -76,6 +94,10 @@ type Writer struct {
 	// trend.
 	criticalDropped atomic.Uint64
 	lossyDropped    atomic.Uint64
+
+	// inFlight counts jobs a worker has taken off a queue and not finished, so
+	// Flush can wait for the last write to commit rather than merely dequeue.
+	inFlight atomic.Int64
 }
 
 func New(pool *pgxpool.Pool) *Writer {
@@ -103,9 +125,11 @@ func (w *Writer) run(ctx context.Context, queue chan job) {
 		case <-ctx.Done():
 			return
 		case j := <-queue:
+			w.inFlight.Add(1)
 			jobCtx, cancel := context.WithTimeout(ctx, jobTimeout)
 			j(jobCtx)
 			cancel()
+			w.inFlight.Add(-1)
 		}
 	}
 }
@@ -138,11 +162,13 @@ func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name strin
 }
 
 // Pickup transfers a ground drop into a character's inventory atomically.
+// stackable comes from the caller because it is content, and this package does
+// not read content; see db.PickupGroundItem.
 func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint32,
-	name string, reply chan<- Result) {
+	name string, stackable bool, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		item, err := db.PickupGroundItem(ctx, w.pool, groundID, charID)
+		item, err := db.PickupGroundItem(ctx, w.pool, groundID, charID, stackable)
 		deliver(ctx, reply, PickupResult{
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
 			GroundID: groundID, Item: item, Name: name, Err: err,
@@ -183,19 +209,56 @@ func (w *Writer) RemoveGroundItem(groundID int64) {
 	}
 }
 
-// SaveCharacter checkpoints position and HP. Deliberately fire-and-forget: it
-// is dropped under load rather than delaying anything a player is waiting on.
-func (w *Writer) SaveCharacter(charID int64, x, y float32, hp int) {
+// SaveCharacter checkpoints position, vitals and within-level exp.
+// Deliberately fire-and-forget: it is dropped under load rather than delaying
+// anything a player is waiting on. It never writes level; see
+// db.SaveCharacterState for how a stale checkpoint is kept harmless.
+func (w *Writer) SaveCharacter(s db.CharacterState) {
 	j := func(ctx context.Context) {
-		if err := db.SaveCharacterState(ctx, w.pool, charID, x, y, hp); err != nil {
-			slog.Warn("persist: character checkpoint failed", "char_id", charID, "err", err)
+		if err := db.SaveCharacterState(ctx, w.pool, s); err != nil {
+			slog.Warn("persist: character checkpoint failed", "char_id", s.CharID, "err", err)
 		}
 	}
 	select {
 	case w.lossy <- j:
 	default:
 		w.lossyDropped.Add(1)
-		slog.Debug("persist: lossy queue full, skipping checkpoint", "char_id", charID)
+		slog.Debug("persist: lossy queue full, skipping checkpoint", "char_id", s.CharID)
+	}
+}
+
+// SaveCharacterProgress writes a full progression snapshot on the critical
+// queue: a level may not be lossy the way a position is. The zone applied the
+// change before enqueuing, and the version on the snapshot lets Postgres
+// discard one that a newer write has overtaken. A snapshot that lands sends
+// nothing back; one that does not -- an error, or a row already past this
+// version -- is reported through reply so the zone can retry rather than log
+// and forget.
+//
+// It reports false when the queue was full and the snapshot was not enqueued,
+// so the zone can mark the character dirty and try again at its next
+// checkpoint instead of losing the level silently.
+func (w *Writer) SaveCharacterProgress(p db.CharacterProgress, reply chan<- Result) bool {
+	j := func(ctx context.Context) {
+		applied, rowVersion, err := db.SaveCharacterProgress(ctx, w.pool, p)
+		if err != nil {
+			slog.Warn("persist: progress write failed", "char_id", p.CharID, "version", p.Version, "err", err)
+			deliver(ctx, reply, ProgressResult{CharID: p.CharID, Version: p.Version, Err: err})
+			return
+		}
+		if !applied {
+			slog.Debug("persist: progress write refused by version", "char_id", p.CharID,
+				"version", p.Version, "row_version", rowVersion)
+			deliver(ctx, reply, ProgressResult{CharID: p.CharID, Version: p.Version, RowVersion: rowVersion})
+		}
+	}
+	select {
+	case w.critical <- j:
+		return true
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, progress write deferred", "char_id", p.CharID, "version", p.Version)
+		return false
 	}
 }
 
@@ -221,18 +284,21 @@ func (w *Writer) Metrics() Metrics {
 	}
 }
 
-// Flush blocks until both queues have drained or the deadline passes. Used on
-// graceful shutdown; correctness never depends on it, since every critical
-// write is already committed before its result is announced.
+// Flush blocks until both queues have drained and every job taken off them
+// has finished, or the deadline passes. Used on graceful shutdown. Item
+// durability never depends on it, since every item write is committed before
+// its result is announced; the zone's final progression snapshots do, which is
+// why the caller keeps the workers alive until this returns.
 func (w *Writer) Flush(timeout time.Duration) {
 	deadline := time.After(timeout)
 	for {
-		if len(w.critical) == 0 && len(w.lossy) == 0 {
+		if len(w.critical) == 0 && len(w.lossy) == 0 && w.inFlight.Load() == 0 {
 			return
 		}
 		select {
 		case <-deadline:
-			slog.Warn("persist: flush timed out", "critical", len(w.critical), "lossy", len(w.lossy))
+			slog.Warn("persist: flush timed out", "critical", len(w.critical), "lossy", len(w.lossy),
+				"in_flight", w.inFlight.Load())
 			return
 		case <-time.After(10 * time.Millisecond):
 		}

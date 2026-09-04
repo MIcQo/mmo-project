@@ -1,12 +1,14 @@
 package world
 
 import (
+	"errors"
 	"math/rand/v2"
 	"testing"
 	"time"
 
 	"mmo/server/internal/gamedata"
 	"mmo/server/internal/persist"
+	"mmo/server/internal/protocol"
 )
 
 func TestSlabRecyclingInvalidatesOldIDs(t *testing.T) {
@@ -178,12 +180,29 @@ func (z *Zone) addEntity(kind EntityKind, vnum int, x, y float32, hp int) *Entit
 	return e
 }
 
+// addPlayer places a level-1 Warrior with real derived stats, the way onEnter
+// does, so the damage math in tests runs on the numbers the game uses.
+func (z *Zone) addPlayer(x, y float32) *Entity {
+	e := z.slab.Alloc()
+	e.Kind = KindPlayer
+	e.Vnum = 0
+	e.X, e.Y = x, y
+	cls := z.data.Current().ClassByID(int(ClassWarrior))
+	e.level = 1
+	e.st, e.ht, e.dx, e.iq = cls.ST, cls.HT, cls.DX, cls.IQ
+	z.recomputeStats(e)
+	e.HP, e.sp = e.MaxHP, e.maxSP
+	e.cellIdx = z.grid.CellAt(x, y)
+	z.grid.Add(e.cellIdx, e.ID)
+	return e
+}
+
 // A mob that is hit must fight back even when the player never entered its
 // aggro radius: the starter mob has aggro_range 0 and is only ever provoked.
 func TestHittingAMobMakesItChaseTheAttacker(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1004, 20, 20, 45)
-	player := z.addEntity(KindPlayer, 1, 21, 20, PlayerMaxHP)
+	player := z.addPlayer(21, 20)
 
 	if got := z.nearestPlayerWithin(mob, z.data.Current().Mobs[1004].AggroRange); !got.IsZero() {
 		t.Fatal("the starter mob acquired a target by proximity; it is supposed to be provoked only")
@@ -204,7 +223,7 @@ func TestHittingAMobMakesItChaseTheAttacker(t *testing.T) {
 func TestHittingAReturningMobPullsItBack(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1001, 20, 20, 40)
-	player := z.addEntity(KindPlayer, 1, 21, 20, PlayerMaxHP)
+	player := z.addPlayer(21, 20)
 	mob.state = MobReturning
 
 	z.applyDamage(player, mob, 1)
@@ -223,7 +242,7 @@ func TestRetaliationRespectsTheChaseLeash(t *testing.T) {
 	chase := z.data.Current().Mobs[1001].ChaseRange
 	mob.X = mob.homeX + chase + 5
 	mob.state = MobReturning
-	player := z.addEntity(KindPlayer, 1, mob.X+1, mob.Y, PlayerMaxHP)
+	player := z.addPlayer(mob.X+1, mob.Y)
 
 	z.applyDamage(player, mob, 1)
 
@@ -237,7 +256,7 @@ func TestRetaliationRespectsTheChaseLeash(t *testing.T) {
 func TestPassiveMobDoesNotRetaliate(t *testing.T) {
 	z := newTestZone(t)
 	dummy := z.addEntity(KindMob, 1099, 20, 20, 20)
-	player := z.addEntity(KindPlayer, 1, 21, 20, PlayerMaxHP)
+	player := z.addPlayer(21, 20)
 
 	z.applyDamage(player, dummy, 1)
 
@@ -295,7 +314,7 @@ func TestDropTablesAreNotGuaranteed(t *testing.T) {
 func TestChasingMobDropsATargetThatReachesASafezone(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1001, 20, 20, 40)
-	player := z.addEntity(KindPlayer, 1, 23, 20, PlayerMaxHP)
+	player := z.addPlayer(23, 20)
 	mob.target, mob.state = player.ID, MobChasing
 
 	// One tick of ordinary chasing first, so a later MobReturning cannot be
@@ -318,7 +337,7 @@ func TestChasingMobDropsATargetThatReachesASafezone(t *testing.T) {
 func TestChasingMobDropsAnInvisibleTarget(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1001, 20, 20, 40)
-	player := z.addEntity(KindPlayer, 1, 23, 20, PlayerMaxHP)
+	player := z.addPlayer(23, 20)
 	mob.target, mob.state = player.ID, MobChasing
 
 	player.invisibleUntil = time.Now().Add(5 * time.Second)
@@ -334,7 +353,7 @@ func TestChasingMobDropsAnInvisibleTarget(t *testing.T) {
 func TestMobDoesNotRetaliateAgainstAPlayerInASafezone(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1001, 20, 20, 40)
-	player := z.addEntity(KindPlayer, 1, 21, 20, PlayerMaxHP)
+	player := z.addPlayer(21, 20)
 	z.coll.SetAttr(int(player.X), int(player.Y), AttrSafezone)
 
 	z.applyDamage(player, mob, 1)
@@ -351,7 +370,7 @@ func TestMobDoesNotRetaliateAgainstAPlayerInASafezone(t *testing.T) {
 func TestNormalRankMobIgnoresANearbyPlayer(t *testing.T) {
 	z := newTestZone(t)
 	mob := z.addEntity(KindMob, 1001, 20, 20, 40)
-	z.addEntity(KindPlayer, 1, 20.5, 20, PlayerMaxHP)
+	z.addPlayer(20.5, 20)
 
 	for i := 0; i < 5; i++ {
 		z.tickMob(mob, time.Now(), 0.1)
@@ -375,7 +394,7 @@ func TestAggressiveRanksAggroOnProximity(t *testing.T) {
 		mob := z.addEntity(KindMob, vnum, 20, 20, proto.MaxHP)
 		// Just inside aggro range, so the test fails if the radius is ignored
 		// rather than passing on a mob that would aggro from anywhere.
-		player := z.addEntity(KindPlayer, 1, 20+proto.AggroRange-0.5, 20, PlayerMaxHP)
+		player := z.addPlayer(20+proto.AggroRange-0.5, 20)
 
 		z.tickMob(mob, time.Now(), 0.1)
 
@@ -392,7 +411,7 @@ func TestAggressiveMobIgnoresAPlayerBeyondAggroRange(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1005]
 	mob := z.addEntity(KindMob, 1005, 20, 20, proto.MaxHP)
-	z.addEntity(KindPlayer, 1, 20+proto.AggroRange+2, 20, PlayerMaxHP)
+	z.addPlayer(20+proto.AggroRange+2, 20)
 
 	z.tickMob(mob, time.Now(), 0.1)
 
@@ -408,7 +427,7 @@ func TestEveryRankStillRetaliates(t *testing.T) {
 		z := newTestZone(t)
 		proto := z.data.Current().Mobs[vnum]
 		mob := z.addEntity(KindMob, vnum, 20, 20, proto.MaxHP)
-		player := z.addEntity(KindPlayer, 1, 21, 20, PlayerMaxHP)
+		player := z.addPlayer(21, 20)
 
 		z.applyDamage(player, mob, 1)
 
@@ -428,6 +447,13 @@ func TestMirroredConstantsAgree(t *testing.T) {
 			"proximity aggro would be unreliable at the difference",
 			gamedata.MaxAggroRange, GuaranteedVisionRadius)
 	}
+	// A class is appearance / 2, so the model count must be exactly twice the
+	// class count or some appearance resolves to a class that has no row.
+	if PlayerAppearanceCount != 2*gamedata.ClassCount {
+		t.Fatalf("PlayerAppearanceCount is %d but gamedata.ClassCount is %d; "+
+			"class = appearance / 2 needs the first to be exactly twice the second",
+			PlayerAppearanceCount, gamedata.ClassCount)
+	}
 }
 
 // ---------------------------------------------------------------- stop packets
@@ -439,7 +465,7 @@ func TestMobAnnouncesItStoppedOnReachingMeleeRange(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
 	mob := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
-	player := z.addEntity(KindPlayer, 1, 25, 20, PlayerMaxHP)
+	player := z.addPlayer(25, 20)
 	mob.target, mob.state = player.ID, MobChasing
 
 	z.tickMob(mob, time.Now(), 0.1)
@@ -501,7 +527,7 @@ func TestWedgedMobIsNotLeftRunningOnTheSpot(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
 	mob := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
-	player := z.addEntity(KindPlayer, 1, 25, 20, PlayerMaxHP)
+	player := z.addPlayer(25, 20)
 	mob.target, mob.state = player.ID, MobChasing
 
 	z.tickMob(mob, time.Now(), 0.1)
@@ -537,7 +563,7 @@ func TestMobTurnsToFaceAPlayerWhoMovesAroundIt(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
 	mob := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
-	player := z.addEntity(KindPlayer, 1, 20, 21, PlayerMaxHP)
+	player := z.addPlayer(20, 21)
 	mob.target, mob.state = player.ID, MobChasing
 
 	z.tickMob(mob, time.Now(), 0.1)
@@ -567,7 +593,7 @@ func TestMobDoesNotBroadcastANegligibleTurn(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
 	mob := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
-	player := z.addEntity(KindPlayer, 1, 20, 21, PlayerMaxHP)
+	player := z.addPlayer(20, 21)
 	mob.target, mob.state = player.ID, MobChasing
 
 	z.tickMob(mob, time.Now(), 0.1)
@@ -622,7 +648,7 @@ func (z *Zone) attackFrom(p *Entity) {
 func TestOneSwingHitsEveryMobInReach(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
-	player := z.addEntity(KindPlayer, 1, 20, 20, PlayerMaxHP)
+	player := z.addPlayer(20, 20)
 
 	// One overlapping the player, one beside them, one just out of reach.
 	stacked := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
@@ -648,7 +674,7 @@ func TestOneSwingHitsEveryMobInReach(t *testing.T) {
 func TestASweepAggrosEveryMobItHits(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
-	player := z.addEntity(KindPlayer, 1, 20, 20, PlayerMaxHP)
+	player := z.addPlayer(20, 20)
 	first := z.addEntity(KindMob, 1001, 20, 20, proto.MaxHP)
 	second := z.addEntity(KindMob, 1001, 21, 20, proto.MaxHP)
 
@@ -666,7 +692,7 @@ func TestASweepAggrosEveryMobItHits(t *testing.T) {
 func TestASwingAtNothingIsRefusedOutLoud(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
-	player := z.addEntity(KindPlayer, 1, 20, 20, PlayerMaxHP)
+	player := z.addPlayer(20, 20)
 	far := z.addEntity(KindMob, 1001, 40, 40, proto.MaxHP)
 
 	z.attackFrom(player)
@@ -685,13 +711,13 @@ func TestASwingAtNothingIsRefusedOutLoud(t *testing.T) {
 // that would leak in by accident.
 func TestASweepNeverHitsAnotherPlayer(t *testing.T) {
 	z := newTestZone(t)
-	attacker := z.addEntity(KindPlayer, 1, 20, 20, PlayerMaxHP)
-	bystander := z.addEntity(KindPlayer, 1, 20.5, 20, PlayerMaxHP)
+	attacker := z.addPlayer(20, 20)
+	bystander := z.addPlayer(20.5, 20)
 	z.addEntity(KindMob, 1001, 20.5, 20, z.data.Current().Mobs[1001].MaxHP)
 
 	z.attackFrom(attacker)
 
-	if bystander.HP != PlayerMaxHP {
+	if bystander.HP != bystander.MaxHP {
 		t.Fatalf("a bystanding player was hit by a melee sweep: %d HP", bystander.HP)
 	}
 }
@@ -700,7 +726,7 @@ func TestASweepNeverHitsAnotherPlayer(t *testing.T) {
 func TestASweepSkipsMobsInASafezone(t *testing.T) {
 	z := newTestZone(t)
 	proto := z.data.Current().Mobs[1001]
-	player := z.addEntity(KindPlayer, 1, 20, 20, PlayerMaxHP)
+	player := z.addPlayer(20, 20)
 	sheltered := z.addEntity(KindMob, 1001, 21, 20, proto.MaxHP)
 	z.coll.SetAttr(21, 20, AttrSafezone)
 
@@ -811,19 +837,42 @@ func TestScatteredDropsNeverShareAPosition(t *testing.T) {
 }
 
 // Scattered stacks have to stay close enough that the player who made the kill
-// can loot all of them without walking around.
+// can loot all of them without walking around -- and the distance that decides
+// that is from the player, not from the corpse. Measuring from the body is what
+// let a pile scatter out of its own killer's reach: every stack was inside the
+// scatter radius and this test passed, while the player stood a full attack
+// range away and could not collect the far half of it.
 func TestScatteredDropsStayWithinPickupRange(t *testing.T) {
 	z := newTestZone(t)
-	at := z.scatterDrops(20, 20, 6)
+	const bodyX, bodyY = float32(20), float32(20)
+	// The worst case a kill can produce: the killing blow landed at the very
+	// edge of reach, so the far side of the pile is as far from the player as
+	// the geometry allows.
+	playerX, playerY := bodyX-PlayerAttackRange, bodyY
+
+	at := z.scatterDrops(bodyX, bodyY, 6)
 	for i, p := range at {
-		d := dist2D(20, 20, p[0], p[1])
-		if d > DropScatterRadius+0.001 {
+		if d := dist2D(bodyX, bodyY, p[0], p[1]); d > DropScatterRadius+0.001 {
 			t.Errorf("stack %d landed %.3f from the body, past the %.2f scatter radius",
 				i, d, DropScatterRadius)
 		}
-		if d >= PickupRange {
-			t.Errorf("stack %d landed %.3f away, out of the %.1f pickup range", i, d, PickupRange)
+		if d := dist2D(playerX, playerY, p[0], p[1]); d > PickupRange {
+			t.Errorf("stack %d landed %.3f from where the killing blow was struck, "+
+				"past the %.1f a player can reach", i, d, PickupRange)
 		}
+	}
+}
+
+// The same rule as a statement about the constants, so a retune of any of the
+// three is caught even if the scatter geometry changes underneath it. The
+// margin matters: the client picks what to loot with a strict "closer than
+// PICKUP_RANGE" test, so a stack sitting exactly at the limit is one nothing
+// can collect.
+func TestAKillNeverScattersLootOutOfItsKillersReach(t *testing.T) {
+	if PlayerAttackRange+DropScatterRadius >= PickupRange {
+		t.Fatalf("a kill struck at %.1f can scatter loot %.1f further, which is %.1f away "+
+			"against a pickup reach of %.1f: part of every pile would be uncollectable",
+			PlayerAttackRange, DropScatterRadius, PlayerAttackRange+DropScatterRadius, PickupRange)
 	}
 }
 
@@ -857,5 +906,287 @@ func TestScatteredDropsNeverLandInsideTerrain(t *testing.T) {
 		if !z.coll.Walkable(p[0], p[1]) {
 			t.Fatalf("a stack landed at (%.2f, %.2f), inside blocked terrain", p[0], p[1])
 		}
+	}
+}
+
+// ---------------------------------------------------------------- progression content
+
+// The acceptance test levels up on training dummies, and the content is tuned
+// so that takes three kills: two is too few and three is enough. A retune of
+// either levels.yaml or the dummy's exp shows up here before it shows up as a
+// 90-second e2e timeout.
+func TestDummyExpReachesLevelTwoInThreeKills(t *testing.T) {
+	set := loadProtos(t)
+	exp := int64(set.Mobs[1099].Exp)
+	need := set.ExpToNext(1)
+	if 2*exp >= need {
+		t.Fatalf("two dummy kills (%d exp) already reach level 2 (%d)", 2*exp, need)
+	}
+	if 3*exp < need {
+		t.Fatalf("three dummy kills (%d exp) do not reach level 2 (%d)", 3*exp, need)
+	}
+}
+
+// ---------------------------------------------------------------- progression
+
+// allocFrom spends one point the way a client command would.
+func (z *Zone) allocFrom(p *Entity, stat uint8) {
+	z.byConn[p.connID] = p.ID
+	z.onAllocStatPoint(CmdAllocStatPoint{ConnID: p.connID, Stat: stat})
+}
+
+// The whole point of exp: killing something credits its proto's exp to the
+// player who landed the killing blow, and nothing else changes at that size.
+func TestKillingAMobAwardsItsExpToTheKiller(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[1099]
+	dummy := z.addEntity(KindMob, 1099, 20, 20, 1)
+	player := z.addPlayer(21, 20)
+
+	z.applyDamage(player, dummy, 1)
+
+	if player.exp != int64(proto.Exp) {
+		t.Fatalf("killer has %d exp after the kill, want the proto's %d", player.exp, proto.Exp)
+	}
+	if player.level != 1 || player.statusPoints != 0 {
+		t.Fatalf("one dummy kill changed level %d / points %d", player.level, player.statusPoints)
+	}
+	if player.progressVersion != 0 {
+		t.Fatal("exp without a level-up issued a critical progress write")
+	}
+}
+
+func TestReachingTheThresholdLevelsUpRestoresVitalsAndGrantsPoints(t *testing.T) {
+	z := newTestZone(t)
+	set := z.data.Current()
+	player := z.addPlayer(20, 20)
+	before := player.MaxHP
+	player.HP, player.sp = 1, 0
+
+	z.awardExp(player, set.ExpToNext(1))
+
+	if player.level != 2 || player.exp != 0 {
+		t.Fatalf("level %d exp %d after exactly the threshold, want 2 and 0", player.level, player.exp)
+	}
+	if player.statusPoints != set.StatusPointsPerLevel {
+		t.Fatalf("level-up granted %d points, want %d", player.statusPoints, set.StatusPointsPerLevel)
+	}
+	if player.MaxHP <= before {
+		t.Fatalf("max HP %d did not rise from %d on level-up", player.MaxHP, before)
+	}
+	if player.HP != player.MaxHP || player.sp != player.maxSP {
+		t.Fatalf("level-up left HP %d/%d SP %d/%d, want full", player.HP, player.MaxHP, player.sp, player.maxSP)
+	}
+	if player.progressVersion != 1 || player.progressDirty {
+		t.Fatalf("level-up was not written critically: version %d dirty %v", player.progressVersion, player.progressDirty)
+	}
+}
+
+func TestOneLargeExpAwardCrossesSeveralLevels(t *testing.T) {
+	z := newTestZone(t)
+	set := z.data.Current()
+	player := z.addPlayer(20, 20)
+
+	z.awardExp(player, set.ExpToNext(1)+set.ExpToNext(2)+5)
+
+	if player.level != 3 || player.exp != 5 {
+		t.Fatalf("level %d exp %d, want 3 and a remainder of 5", player.level, player.exp)
+	}
+	if player.statusPoints != 2*set.StatusPointsPerLevel {
+		t.Fatalf("two levels granted %d points, want %d", player.statusPoints, 2*set.StatusPointsPerLevel)
+	}
+	if player.progressVersion != 1 {
+		t.Fatalf("crossing two levels in one award issued %d progress writes, want 1", player.progressVersion)
+	}
+}
+
+func TestExpAtTheLevelCapIsDiscarded(t *testing.T) {
+	z := newTestZone(t)
+	set := z.data.Current()
+	capped := z.addPlayer(20, 20)
+	capped.level = set.MaxLevel()
+	z.recomputeStats(capped)
+
+	z.awardExp(capped, 1_000_000)
+
+	if capped.exp != 0 || capped.level != set.MaxLevel() || capped.statusPoints != 0 {
+		t.Fatalf("exp at the cap changed something: level %d exp %d points %d", capped.level, capped.exp, capped.statusPoints)
+	}
+
+	// Crossing into the cap zeroes the remainder rather than banking it.
+	almost := z.addPlayer(22, 20)
+	almost.level = set.MaxLevel() - 1
+	z.recomputeStats(almost)
+	z.awardExp(almost, set.ExpToNext(set.MaxLevel()-1)+123)
+	if almost.level != set.MaxLevel() || almost.exp != 0 {
+		t.Fatalf("reaching the cap left level %d exp %d", almost.level, almost.exp)
+	}
+}
+
+func TestAllocRefusedWithNoPoints(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	st := player.st
+
+	z.allocFrom(player, protocol.StatTypeST)
+
+	if player.st != st || player.statusPoints != 0 || player.progressVersion != 0 {
+		t.Fatalf("an allocation with no points changed st %d->%d, points %d, version %d",
+			st, player.st, player.statusPoints, player.progressVersion)
+	}
+}
+
+func TestAllocSpendsAPointAndRaisesMaxHP(t *testing.T) {
+	z := newTestZone(t)
+	cls := z.data.Current().ClassByID(int(ClassWarrior))
+	player := z.addPlayer(20, 20)
+	player.statusPoints = 2
+	before, hp := player.MaxHP, player.HP
+
+	z.allocFrom(player, protocol.StatTypeHT)
+
+	if player.ht != cls.HT+1 || player.statusPoints != 1 {
+		t.Fatalf("ht %d points %d after one allocation, want %d and 1", player.ht, player.statusPoints, cls.HT+1)
+	}
+	if player.MaxHP != before+cls.HPPerHT {
+		t.Fatalf("one HT raised max HP by %d, want %d", player.MaxHP-before, cls.HPPerHT)
+	}
+	if player.HP != hp {
+		t.Fatal("an allocation healed the player; it should only raise the ceiling")
+	}
+	if player.progressVersion != 1 || player.progressDirty {
+		t.Fatalf("allocation was not written critically: version %d dirty %v", player.progressVersion, player.progressDirty)
+	}
+}
+
+func TestAllocRefusedAtTheStatCap(t *testing.T) {
+	z := newTestZone(t)
+	set := z.data.Current()
+	player := z.addPlayer(20, 20)
+	player.statusPoints = 1
+	player.st = set.MaxStatValue
+
+	z.allocFrom(player, protocol.StatTypeST)
+
+	if player.st != set.MaxStatValue || player.statusPoints != 1 {
+		t.Fatalf("a capped stat was raised to %d, points %d", player.st, player.statusPoints)
+	}
+}
+
+// A stat index the schema does not name is refused; it must not map onto a
+// real stat by accident and must not consume the point.
+func TestInvalidStatIndexChangesNothing(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.statusPoints = 1
+	st, ht, dx, iq := player.st, player.ht, player.dx, player.iq
+
+	z.allocFrom(player, 9)
+
+	if player.st != st || player.ht != ht || player.dx != dx || player.iq != iq || player.statusPoints != 1 {
+		t.Fatal("an invalid stat index changed a stat or spent the point")
+	}
+	if player.progressVersion != 0 {
+		t.Fatal("a refused allocation issued a progress write")
+	}
+}
+
+// Looting a better weapon changes the numbers as well as the animation.
+func TestStatsRecomputeOnWeaponChange(t *testing.T) {
+	z := newTestZone(t)
+	set := z.data.Current()
+	axe := set.Items[105]
+	player := z.addPlayer(20, 20)
+	base := player.stats.AttackMin
+
+	player.inventory = append(player.inventory, InventoryEntry{InstanceID: 1, Vnum: 105, Count: 1, Slot: 0})
+	z.refreshWeapon(player)
+
+	if player.Weapon != WeaponAxe2H || player.weaponVnum != 105 {
+		t.Fatalf("auto-equip picked weapon %d vnum %d, want the Battle Axe", player.Weapon, player.weaponVnum)
+	}
+	if player.stats.AttackMin != base+axe.AttackMin || player.stats.AttackMax != base+axe.AttackMax {
+		t.Fatalf("attack %d-%d after equipping, want %d-%d",
+			player.stats.AttackMin, player.stats.AttackMax, base+axe.AttackMin, base+axe.AttackMax)
+	}
+}
+
+func TestProgressVersionAdvancesPerWrite(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.statusPoints = 2
+
+	z.allocFrom(player, protocol.StatTypeST)
+	z.allocFrom(player, protocol.StatTypeDX)
+
+	if player.progressVersion != 2 || player.progressDirty {
+		t.Fatalf("two allocations left version %d dirty %v, want 2 and clean", player.progressVersion, player.progressDirty)
+	}
+}
+
+// Regeneration and the revive no longer travel as negative damage; a dead
+// player's HP is restored on the entity and the timer that drives regen
+// resets on death so a revived character regenerates on a fresh cadence.
+func TestRespawnRestoresHalfVitalsAndRefusesAnUnknownType(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.HP, player.sp = 0, 0
+	z.byConn[player.connID] = player.ID
+
+	z.onRespawnReq(CmdRespawnReq{ConnID: player.connID, Type: 7})
+	if player.HP != 0 {
+		t.Fatal("an unknown respawn type revived the player")
+	}
+
+	z.onRespawnReq(CmdRespawnReq{ConnID: player.connID, Type: protocol.RespawnTypeHere})
+	if player.HP != player.MaxHP/2 || player.sp != player.maxSP/2 {
+		t.Fatalf("respawn left HP %d/%d SP %d/%d, want half of each", player.HP, player.MaxHP, player.sp, player.maxSP)
+	}
+}
+
+// A snapshot refused by the version guard is not the zone's change being
+// wrong, it is the zone being behind: a relog that read the row before the
+// previous session's last write landed. The retry climbs past the row's
+// version and goes out at once.
+func TestRefusedProgressWriteIsRetriedPastTheRowVersion(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	z.byChar[player.charID] = player.ID
+	player.statusPoints = 1
+	z.allocFrom(player, protocol.StatTypeST)
+	if player.progressVersion != 1 {
+		t.Fatalf("setup: version %d, want 1", player.progressVersion)
+	}
+
+	z.handleReply(persist.ProgressResult{CharID: player.charID, Version: 1, RowVersion: 5})
+
+	if player.progressVersion != 6 || player.progressDirty {
+		t.Fatalf("after a version refusal: version %d dirty %v, want 6 and a clean re-issue", player.progressVersion, player.progressDirty)
+	}
+
+	// A report about an older snapshot is stale: the newer one carries everything.
+	z.handleReply(persist.ProgressResult{CharID: player.charID, Version: 1, RowVersion: 9})
+	if player.progressVersion != 6 {
+		t.Fatalf("a stale refusal moved the version to %d", player.progressVersion)
+	}
+}
+
+// A database error is retried at the next checkpoint, not immediately: a
+// database that is down must not be hammered from the zone goroutine.
+func TestFailedProgressWriteIsRetriedAtTheNextCheckpoint(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	z.byChar[player.charID] = player.ID
+	player.statusPoints = 1
+	z.allocFrom(player, protocol.StatTypeST)
+
+	z.handleReply(persist.ProgressResult{CharID: player.charID, Version: 1, Err: errors.New("connection refused")})
+
+	if !player.progressDirty || player.progressVersion != 1 {
+		t.Fatalf("after a failed write: dirty %v version %d, want dirty at version 1", player.progressDirty, player.progressVersion)
+	}
+	z.checkpoint(player)
+	if player.progressDirty || player.progressVersion != 2 {
+		t.Fatalf("the checkpoint did not re-issue the snapshot: dirty %v version %d", player.progressDirty, player.progressVersion)
 	}
 }

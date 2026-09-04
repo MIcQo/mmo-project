@@ -496,8 +496,9 @@ func TestAggressiveMobAttacksOnSight(t *testing.T) {
 		return ok && s.Name == "Cursed Skeleton" && s.HP > 0
 	})
 
-	// AttackerID 0 is the server healing the player, which regeneration emits
-	// as negative damage; a positive hit from a real entity is an attack.
+	// Regeneration travels as VitalsUpdate, never as Damage, so any Damage
+	// aimed at the player is a hit from a real entity. AttackerID 0 is kept
+	// out of the match anyway: it is the sentinel for "no entity".
 	hit := c.Await("an unprovoked attack", func(pk protocol.Packet) bool {
 		d, ok := pk.(*protocol.Damage)
 		return ok && d.TargetID == p.id && d.AttackerID != 0 && d.Damage > 0
@@ -573,13 +574,19 @@ func TestRespawnDoesNotHideYouFromYourself(t *testing.T) {
 	}
 	t.Log("victim was killed by the cursed field")
 
-	victim.c.Send(&protocol.RespawnReq{Type: 0}) // 0 = restart here
+	// Regeneration produced VitalsUpdates for the victim all the way down;
+	// claim them so the wait below sees only the revive.
+	victim.c.ClaimAll(func(pk protocol.Packet) bool {
+		v, ok := pk.(*protocol.VitalsUpdate)
+		return ok && v.ID == victim.id
+	})
+	victim.c.Send(&protocol.RespawnReq{Type: protocol.RespawnTypeHere})
 
-	// The revive itself arrives as negative damage, and is the point after
-	// which the client must be able to see its own character.
+	// The revive itself arrives as a VitalsUpdate with HP back above zero, and
+	// is the point after which the client must be able to see its own character.
 	victim.c.Await("the revive", func(pk protocol.Packet) bool {
-		d, ok := pk.(*protocol.Damage)
-		return ok && d.TargetID == victim.id && d.Damage < 0 && d.TargetHP > 0
+		v, ok := pk.(*protocol.VitalsUpdate)
+		return ok && v.ID == victim.id && v.HP > 0
 	})
 
 	// Everyone else is told to hide them...

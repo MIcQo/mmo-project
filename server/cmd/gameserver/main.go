@@ -85,8 +85,15 @@ func main() {
 		"drop_tables", len(set.DropTables), "spawns", len(set.Spawns))
 	go watchReloads(ctx, data)
 
+	// The persistence workers outlive the signal context on purpose. The zone
+	// writes its final progression snapshots from its own shutdown, which runs
+	// *after* the signal arrives; workers cancelled by that same signal would
+	// refuse every one of them with context.Canceled. They stop only once the
+	// zone has finished and the queues have drained, at the bottom of main.
+	writerCtx, stopWriter := context.WithCancel(context.Background())
+	defer stopWriter()
 	writer := persist.New(pool)
-	writer.Start(ctx, criticalWorkers, lossyWorkers)
+	writer.Start(writerCtx, criticalWorkers, lossyWorkers)
 
 	coll, err := world.LoadCollisionMap(filepath.Join(cfg.DataDir, "maps", "map01.grid"))
 	if err != nil {
@@ -105,7 +112,11 @@ func main() {
 		fatal("zone boot", err)
 	}
 	zones := map[int]*world.Zone{DefaultMapID: zone}
-	go zone.Run(ctx)
+	zoneDone := make(chan struct{})
+	go func() {
+		zone.Run(ctx)
+		close(zoneDone)
+	}()
 
 	handler := game.NewServer(ctx, pool, rdb, data, zones, DefaultMapID,
 		cfg.LoginMaxFailures, cfg.LoginFailureWindow)
@@ -147,10 +158,18 @@ func main() {
 		slog.Error("serve", "err", err)
 	}
 
-	// Nothing about durability depends on this flush: every item write was
-	// already committed before it was announced. It only avoids losing the last
-	// few seconds of position checkpoints on a clean shutdown.
+	// The zone's shutdown enqueues a progression snapshot for everyone still in
+	// the world. Wait for it, then let the workers drain before they are
+	// stopped. Item writes never depend on this -- each was committed before it
+	// was announced -- but exp gained since the last level-up and the last few
+	// seconds of position do.
+	select {
+	case <-zoneDone:
+	case <-time.After(5 * time.Second):
+		slog.Warn("zone did not stop in time; final snapshots may be missing")
+	}
 	writer.Flush(5 * time.Second)
+	stopWriter()
 	slog.Info("gameserver stopped")
 }
 

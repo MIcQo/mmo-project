@@ -216,7 +216,13 @@ func CreateGroundDrop(ctx context.Context, pool *pgxpool.Pool, mapID int, x, y f
 // row lock, and after the first commits the second sees zero rows and gets
 // ErrGroundItemGone. No application-level locking is involved, and the outcome
 // is correct even across multiple server processes.
-func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID int64) (InventoryItem, error) {
+//
+// A stackable item merges into a slot the character already holds of the same
+// vnum rather than taking a new one, and the picked-up row is consumed by the
+// merge. Without that, forty-five Bone Fragments fill forty-five slots and a
+// character's bag is full of one material. Whether a vnum stacks is content, so
+// the caller passes it: this package does not read items.yaml.
+func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID int64, stackable bool) (InventoryItem, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return InventoryItem{}, err
@@ -231,6 +237,20 @@ func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID 
 	}
 	if err != nil {
 		return InventoryItem{}, err
+	}
+
+	if stackable {
+		merged, err := mergeIntoStack(ctx, tx, charID, instanceID)
+		if err != nil {
+			return InventoryItem{}, err
+		}
+		if merged != nil {
+			if err := tx.Commit(ctx); err != nil {
+				return InventoryItem{}, err
+			}
+			return *merged, nil
+		}
+		// Nothing of this vnum in the bag yet: take a slot like anything else.
 	}
 
 	// Lowest free slot, computed inside the transaction so a concurrent pickup
@@ -263,4 +283,38 @@ func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID 
 		return InventoryItem{}, err
 	}
 	return it, nil
+}
+
+// mergeIntoStack adds a picked-up instance to a stack the character already
+// holds, and reports nil when they hold none. It runs inside the pickup
+// transaction: the UPDATE takes the target row's lock, so two pickups of the
+// same material by one character serialise and both counts land.
+//
+// A merge needs no free slot, which is what lets a character with a full bag
+// keep collecting a material they are already carrying.
+func mergeIntoStack(ctx context.Context, tx pgx.Tx, charID, instanceID int64) (*InventoryItem, error) {
+	var merged InventoryItem
+	err := tx.QueryRow(ctx, `
+		UPDATE item_instances AS target
+		SET count = target.count + picked.count
+		FROM (SELECT vnum, count FROM item_instances WHERE id = $2) AS picked
+		WHERE target.id = (
+			SELECT id FROM item_instances
+			WHERE owner_char_id = $1 AND vnum = picked.vnum
+			ORDER BY slot LIMIT 1
+		)
+		RETURNING target.id, target.slot, target.vnum, target.count`,
+		charID, instanceID).Scan(&merged.InstanceID, &merged.Slot, &merged.Vnum, &merged.Count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	// The picked-up row has been absorbed into the stack. Leaving it would
+	// strand an ownerless instance that nothing can ever reach.
+	if _, err := tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, instanceID); err != nil {
+		return nil, err
+	}
+	return &merged, nil
 }
