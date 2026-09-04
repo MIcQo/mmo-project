@@ -1,0 +1,118 @@
+# server/CLAUDE.md
+
+Rules that hold across this module. The README explains *why* the design is
+shaped this way; this file is the enforcement list.
+
+## Two goroutine worlds, and the line between them
+
+**Session layer (`internal/game`)** — every callback for a connection runs on
+that connection's own read goroutine. A blocking database call or a bcrypt hash
+stalls only the client that asked for it. `session` is therefore touched by
+exactly one goroutine and needs no synchronisation; do not add a mutex to it.
+
+**Zone actor (`internal/world`)** — one goroutine per zone, a ticker at 20 Hz,
+and a mailbox. *All* entity mutation happens there. No mutexes on entity state.
+
+Once a player is `phaseInWorld`, packets stop being handled in the session layer
+and are forwarded to the zone. Nothing in `internal/game` may mutate world state
+directly.
+
+### The zone never blocks
+
+Not on the database, not on a slow client, not on a reply channel. Inside the
+tick path, none of these are acceptable: a `pgx` or Redis call, an unbuffered
+channel send, a channel receive, `WaitGroup.Wait`, `time.Sleep`, or a blocking
+send to a client's outbound queue.
+
+Database work runs on the `internal/persist` worker pool and posts its **result
+back into the zone's own mailbox**, applied on a later tick. Do not add a reply
+channel the zone waits on — that reintroduces exactly the stall this avoids.
+
+A client that falls behind is disconnected, never allowed to block a broadcast.
+`forward()` closes the connection when the zone mailbox is full, for the same
+reason.
+
+## Adding a c2s packet
+
+1. Schema entry in `schema/packets.yaml`, then `make gen` (a hook does this).
+2. A `world.Cmd` type in `internal/world/zone.go` and a case in `handleCmd`.
+3. A case in `Server.OnPacket`'s type switch in `internal/game/game.go`.
+4. For in-world packets, route through `forward()` — it enforces
+   `phase == phaseInWorld` and handles the full-mailbox case. Do not reach into
+   `s.zones` directly.
+
+`/add-packet` walks this. Run **protocol-authority-reviewer** afterwards.
+
+## Every c2s field is attacker-controlled
+
+The Godot client is not a security boundary. Recompute from server state or
+bound the value; never trust the packet.
+
+- **`phase` gates every handler.** A handler that assumes an account or a
+  selected character must reject the case where there is none.
+- **`db.LoadCharacter` takes `accountID` deliberately** — it is in the lookup so
+  a forged `char_id` cannot select another account's character. Any new
+  by-id load of player-owned data needs the same shape.
+- **Movement is the reference standard**: collision byte, plus a budget that
+  refills at `PlayerMoveSpeed` and banks `MoveBudgetSeconds` (0.5 s), plus a
+  strictly increasing `seq`, plus `MaxMovesPerTick` (8). Collision and speed are
+  independent — collision alone still permits a teleport across open ground.
+  Replacing the budget with a per-packet elapsed-time check is a regression: a
+  tick drains several moves at once and would wrongly reject all but the first.
+- Login returns the **same message** for an unknown user and a wrong password,
+  so responses cannot enumerate accounts. `maxLoginFailures` then closes the
+  connection so an attacker pays a new handshake per few guesses.
+
+## Persistence
+
+An item is announced to clients **only after its transaction has committed**.
+`GroundItemSpawn` is the proof of commit, not `Die`.
+
+`DELETE FROM ground_items ... RETURNING` is the pickup race arbiter. Do not add
+application-level locking or a `SELECT` before the `DELETE` — the row lock
+already settles the double-loot race correctly, including across processes.
+
+Character position and HP checkpoint every 30 s and are allowed to be lossy.
+Item ownership never is.
+
+## Entity identity
+
+`EntityID` packs a slab index with a generation counter, so an ID captured
+before a disconnect cannot address the entity that later occupies the slot.
+Never treat an `EntityID` as a bare index. `EntityID(0)` is the "no entity"
+sentinel and index 0 is never handed out.
+
+## Content validation belongs in gamedata
+
+Cross-references and range rules are checked in `gamedata.Set.validate()`, at
+load time — not at the point of use. A mob with a dangling drop table must fail
+at boot, not when something dies. When you add a field to `Item`, `Mob`,
+`DropTable` or `Spawn`, add its rule to `validate()` in the same change.
+
+The loaded `Set` is immutable behind an `atomic.Pointer`. Never mutate a loaded
+proto. `Reload()` swaps only if every file parsed, so a typo leaves the running
+set untouched.
+
+## Mirrored constants
+
+`gamedata.MaxAggroRange` (8) mirrors `world.GuaranteedVisionRadius`, which is
+`CellTiles`. Proximity aggro scans the 3×3 AoI neighbourhood, which only
+guarantees entities within that radius; a larger `aggro_range` would fire
+depending on where in its cell the mob stood. `world.TestMirroredConstantsAgree`
+pins the two together — if you change one, that test tells you about the other.
+
+## Config
+
+`internal/config` reads everything from the environment so the e2e harness can
+start servers on isolated ports. Add new knobs there with a validated default,
+and document them in `.env.example`. `GroundItemTTL` is the pattern to copy: it
+exists as a knob because the e2e suite needs a lifetime short enough to watch
+expire while the durability tests need one long enough to survive two SIGKILLs.
+
+## Tests
+
+`cd server && go test ./internal/... ./cmd/...` for unit and integration.
+`make e2e` is the acceptance test and owns the server as a child process so it
+can SIGKILL it — a graceful stop would pass against a broken write-behind
+design. `make loadtest` is where accidental allocation in the broadcast path
+shows up, as rising RSS or tick time against the 50 ms budget.
