@@ -162,11 +162,13 @@ func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name strin
 }
 
 // Pickup transfers a ground drop into a character's inventory atomically.
+// stackable comes from the caller because it is content, and this package does
+// not read content; see db.PickupGroundItem.
 func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint32,
-	name string, reply chan<- Result) {
+	name string, stackable bool, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		item, err := db.PickupGroundItem(ctx, w.pool, groundID, charID)
+		item, err := db.PickupGroundItem(ctx, w.pool, groundID, charID, stackable)
 		deliver(ctx, reply, PickupResult{
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
 			GroundID: groundID, Item: item, Name: name, Err: err,

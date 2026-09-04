@@ -37,6 +37,11 @@ rather than checking at the point of use.
   new weapon type means touching all three: the constant, that mirror map, and
   the `ANIMATIONS` table in `client/scripts/EntityView.gd`.
 - An item with `type: weapon` **must** have a non-empty `weapon_type`.
+- `stackable: true` means a pickup merges into a slot the character already
+  holds of that vnum instead of taking a new one. It is read at pickup time and
+  passed into the transaction (`db.PickupGroundItem`), because the database has
+  no notion of content. A material left non-stackable fills a bag forty-five
+  rows deep; there is no stack size cap yet.
 - There is no equip UI. The server auto-equips the highest-damage weapon in the
   inventory on login and after every pickup, so a new weapon changes animations
   for the wielder and every observer as soon as it is looted.

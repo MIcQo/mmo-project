@@ -72,6 +72,12 @@ An item is announced to clients **only after its transaction has committed**.
 application-level locking or a `SELECT` before the `DELETE` — the row lock
 already settles the double-loot race correctly, including across processes.
 
+A stackable item merges into a slot its owner already holds, inside that same
+transaction, and the picked-up row is deleted. Stackability is content, so the
+zone reads it from `gamedata` and passes it down; `internal/db` never reads
+content itself. A merge needs no free slot, which is what keeps a full bag from
+being a dead end for a material the character is already carrying.
+
 Character position and vitals checkpoint every 30 s and are allowed to be lossy.
 Item ownership never is, and neither is progression: a level-up, a spent status
 point, a logout and a shutdown write the full snapshot (`db.CharacterProgress`)

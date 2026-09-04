@@ -731,7 +731,15 @@ func (z *Zone) onPickup(c CmdPickup) {
 	drop.claimed = true
 	player.pendingPickups[drop.groundID] = true
 
-	z.wr.Pickup(drop.groundID, player.charID, player.connID, uint32(drop.ID), drop.Name, z.replies)
+	// Whether this vnum stacks is content, and the transaction needs to know:
+	// a stackable material merges into a slot the character already holds
+	// instead of consuming a new one.
+	stackable := false
+	if proto, ok := z.data.Current().Items[drop.Vnum]; ok {
+		stackable = proto.Stackable
+	}
+	z.wr.Pickup(drop.groundID, player.charID, player.connID, uint32(drop.ID), drop.Name,
+		stackable, z.replies)
 }
 
 // ---------------------------------------------------------------- replies
@@ -801,10 +809,24 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 	if player == nil {
 		return
 	}
-	player.inventory = append(player.inventory, InventoryEntry{
-		InstanceID: r.Item.InstanceID, Vnum: r.Item.Vnum,
-		Count: r.Item.Count, Slot: r.Item.Slot,
-	})
+	// A stackable pickup comes back as the stack it merged into, which is
+	// already in the mirror: update it rather than listing the same instance
+	// twice.
+	merged := false
+	for i := range player.inventory {
+		if player.inventory[i].InstanceID == r.Item.InstanceID {
+			player.inventory[i].Count = r.Item.Count
+			player.inventory[i].Slot = r.Item.Slot
+			merged = true
+			break
+		}
+	}
+	if !merged {
+		player.inventory = append(player.inventory, InventoryEntry{
+			InstanceID: r.Item.InstanceID, Vnum: r.Item.Vnum,
+			Count: r.Item.Count, Slot: r.Item.Slot,
+		})
+	}
 	if player.conn != nil {
 		player.conn.Send(&protocol.ItemAdd{
 			Slot:       uint16(r.Item.Slot),
