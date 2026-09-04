@@ -50,7 +50,7 @@ removes it.
 | Code-built `Label` HUD, `_build_hud()` | `client/scripts/World.gd:156` | `.tscn` UI scenes: orbs, quickslots, grid inventory, minimap, chat — **Phase 3** |
 | `PlaneMesh` + grid shader for the ground | `client/scripts/World.gd:102` | Heightmap terrain with texture splatting — **Phase 3** |
 | `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
-| Passwords sent in the clear over TCP | `game/game.go`, `net/conn.go` | TLS or an authenticated handshake — **Phase 0**, and this one is not optional before any public test |
+| ~~Passwords sent in the clear over TCP~~ | ~~`game/game.go`, `net/conn.go`~~ | **Done in Phase 0** — the listener is TLS-only (`net/tls.go`) |
 
 ### 1.3 The one structural hole
 
@@ -155,19 +155,22 @@ the e2e suite makes, ideally one that survives a `kill -9`.
 
 ---
 
-### Phase 0 — Hardening before anyone else connects
+### Phase 0 — Hardening before anyone else connects — **done**
 
-Small, and it blocks any public or semi-public test.
+Small, and it blocked any public or semi-public test.
 
-| Item | Detail |
-|---|---|
-| Wire encryption | Passwords are sent in the clear. Either TLS on the listener (`net/server.go`) or an authenticated handshake. bcrypt at rest is already correct; the wire is not. |
-| Login rate limiting beyond `maxLoginFailures` | Per-IP, not just per-connection — the current counter costs an attacker one TCP handshake per five guesses. |
-| Packet size and rate ceilings | `net/conn.go` frames on a `uint16` length, which bounds one packet; nothing bounds packets per second per connection except the zone mailbox filling up. |
-| Structured metrics | The `zone stats` log line is the only visibility. Counters for tick time, entity count, mailbox depth, persist queue depth. |
+| Item | Detail | Landed as |
+|---|---|---|
+| Wire encryption | Passwords were sent in the clear. bcrypt at rest was already correct; the wire was not. | TLS-only listener. `net/tls.go` builds the config and mints a self-signed certificate when no keypair is configured; `Listen` refuses a nil config, so there is no plaintext mode to regress into. All four clients (Godot, e2e harness, loadtest, unit tests) speak TLS. |
+| Login rate limiting beyond `maxLoginFailures` | Per-IP, not just per-connection — the old counter cost an attacker one TCP handshake per five guesses. | `game/ratelimit.go`. Keyed on the host from `Conn.Remote`, counting failures only so a shared NAT is not punished for its successful traffic. Bounded map with a timer sweep. `CreateAccount` also gained a pre-hash duplicate check, so a repeated username no longer costs a bcrypt round. |
+| Packet size and rate ceilings | Size was already bounded by the `uint16` frame header; the rate was not. | `maxPacketsPerWindow` (200/s) on the read goroutine in `net/conn.go`, set above the 160/s the zone itself will honour so a lag burst does not disconnect a real player. |
+| Structured metrics | The `zone stats` log line was the only visibility. | `internal/metrics`, expvar at `/debug/vars` on `MMO_METRICS_ADDR` (loopback by default). Tick timings and entity counts are republished into atomics from `recordTick`, on the zone goroutine that owns them; queue depths are read straight off the channels. |
 
 **Acceptance:** the loadtest runs against a TLS listener with no tick-time
-regression.
+regression. Pinned in the e2e suite by `TestListenerRefusesPlaintext`,
+`TestLoginThrottleIsPerIPNotPerConnection` (spends its guesses across separate
+connections, which a per-connection counter would survive) and
+`TestPacketRateCeilingDropsAFlood`.
 
 ---
 

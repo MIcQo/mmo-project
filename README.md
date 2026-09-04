@@ -323,10 +323,31 @@ Compose services on `:5433` and `:6380`.
 For headless client testing: `MMO_AUTOLOGIN_USER`, `MMO_AUTOLOGIN_PASS`,
 `MMO_AUTOLOGIN_CHAR`, `MMO_AUTOLOGIN_REGISTER=1`.
 
+### Transport
+
+The listener is TLS-only — the login exchange carries a password, and there is
+no plaintext mode to fall back to. With `MMO_TLS_CERT` and `MMO_TLS_KEY` unset
+the server mints a self-signed certificate at boot and logs a warning; every
+client in this repo (the Godot client, the e2e harness, the loadtest) skips
+verification to match. Point those two variables at a real keypair, and flip
+`TLS_SKIP_VERIFY` in `client/scripts/net/NetClient.gd`, before anything faces
+the internet.
+
+### Metrics
+
+`MMO_METRICS_ADDR` (default `127.0.0.1:9095`, empty disables) serves expvar
+counters at `/debug/vars`: connection totals, session throttles, zone tick
+timings and mailbox depth, and the persistence queue depths. It is
+unauthenticated, so keep it on loopback.
+
+```bash
+curl -s localhost:9095/debug/vars | jq '{net, zones, persist}'
+```
+
 ## Deliberately out of scope
 
 Skills, quests, guilds, trade, party, chat, NPC shops, equipment stats and an
-equip UI, Lua scripting, a GM web UI, multi-process sharding, and TLS. The zone
+equip UI, Lua scripting, a GM web UI, and multi-process sharding. The zone
 actor, content pipeline, and packet codegen are shaped so these land as
 additions rather than rewrites.
 

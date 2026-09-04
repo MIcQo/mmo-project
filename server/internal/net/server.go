@@ -2,8 +2,11 @@ package net
 
 import (
 	"context"
+	"crypto/tls"
+	"errors"
 	"log/slog"
 	"net"
+	"sync/atomic"
 	"time"
 
 	"mmo/server/internal/protocol"
@@ -25,14 +28,24 @@ type Handler interface {
 type Server struct {
 	listener net.Listener
 	handler  Handler
+	tlsCfg   *tls.Config
 }
 
-func Listen(addr string, h Handler) (*Server, error) {
+// ErrNoTLS is returned when Listen is called without a TLS configuration.
+// Credentials cross this socket in the login exchange, so there is no
+// plaintext mode to fall back to.
+var ErrNoTLS = errors.New("net: a TLS configuration is required")
+
+// Listen binds addr and serves TLS. Build tlsCfg with TLSConfig.
+func Listen(addr string, h Handler, tlsCfg *tls.Config) (*Server, error) {
+	if tlsCfg == nil {
+		return nil, ErrNoTLS
+	}
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, err
 	}
-	return &Server{listener: l, handler: h}, nil
+	return &Server{listener: l, handler: h, tlsCfg: tlsCfg}, nil
 }
 
 // Addr reports the bound address, which matters when the caller asked for :0.
@@ -57,10 +70,19 @@ func (s *Server) Serve(ctx context.Context) error {
 		}
 		if tcp, ok := sock.(*net.TCPConn); ok {
 			// Movement packets are small and latency-sensitive; Nagle would
-			// coalesce them into visible stutter.
+			// coalesce them into visible stutter. This has to happen before the
+			// TLS wrap, because after it the socket is no longer a *net.TCPConn
+			// and the type assertion would silently stop matching.
 			_ = tcp.SetNoDelay(true)
 		}
+		// The handshake is deliberately left implicit. crypto/tls runs it on the
+		// first Read, which happens on this connection's own read goroutine;
+		// handshaking here instead would block Accept behind one slow client.
+		sock = tls.Server(sock, s.tlsCfg)
+
 		c := newConn(sock)
+		accepted.Add(1)
+		active.Add(1)
 		slog.Debug("client connected", "conn", c.ID, "remote", c.Remote)
 		s.handler.OnConnect(c)
 		go c.writeLoop()
@@ -69,3 +91,33 @@ func (s *Server) Serve(ctx context.Context) error {
 }
 
 func (s *Server) Close() error { return s.listener.Close() }
+
+// ---------------------------------------------------------------- metrics
+
+var (
+	accepted    atomic.Uint64
+	active      atomic.Int64
+	rateLimited atomic.Uint64
+	oversize    atomic.Uint64
+	queueFull   atomic.Uint64
+)
+
+// Metrics is a snapshot of connection-level counters. Every field is an atomic
+// read, so it is safe to gather from the metrics endpoint's goroutine.
+type Metrics struct {
+	Accepted    uint64 `json:"accepted"`
+	Active      int64  `json:"active"`
+	RateLimited uint64 `json:"rate_limited"`
+	Oversize    uint64 `json:"oversize_frames"`
+	QueueFull   uint64 `json:"outbound_queue_full"`
+}
+
+func Snapshot() Metrics {
+	return Metrics{
+		Accepted:    accepted.Load(),
+		Active:      active.Load(),
+		RateLimited: rateLimited.Load(),
+		Oversize:    oversize.Load(),
+		QueueFull:   queueFull.Load(),
+	}
+}

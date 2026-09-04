@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -68,6 +69,13 @@ type Writer struct {
 	pool     *pgxpool.Pool
 	critical chan job
 	lossy    chan job
+
+	// Enqueue failures, for the metrics endpoint. A non-zero criticalDropped is
+	// the signal that durability work is being shed and someone should be
+	// looking; lossyDropped is expected under load and is only interesting as a
+	// trend.
+	criticalDropped atomic.Uint64
+	lossyDropped    atomic.Uint64
 }
 
 func New(pool *pgxpool.Pool) *Writer {
@@ -123,6 +131,7 @@ func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name strin
 	select {
 	case w.critical <- j:
 	default:
+		w.criticalDropped.Add(1)
 		slog.Error("persist: critical queue full, drop lost", "vnum", vnum, "map", mapID)
 		go deliver(context.Background(), reply, DropResult{Token: token, Name: name, Err: ErrOverloaded})
 	}
@@ -142,6 +151,7 @@ func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint
 	select {
 	case w.critical <- j:
 	default:
+		w.criticalDropped.Add(1)
 		slog.Error("persist: critical queue full, pickup refused", "ground_id", groundID)
 		go deliver(context.Background(), reply, PickupResult{
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
@@ -167,6 +177,7 @@ func (w *Writer) RemoveGroundItem(groundID int64) {
 	select {
 	case w.critical <- j:
 	default:
+		w.criticalDropped.Add(1)
 		slog.Error("persist: critical queue full, expired drop left for the next boot",
 			"ground_id", groundID)
 	}
@@ -183,7 +194,30 @@ func (w *Writer) SaveCharacter(charID int64, x, y float32, hp int) {
 	select {
 	case w.lossy <- j:
 	default:
+		w.lossyDropped.Add(1)
 		slog.Debug("persist: lossy queue full, skipping checkpoint", "char_id", charID)
+	}
+}
+
+// Metrics is a snapshot of the persistence queues. Channel lengths are safe to
+// read from any goroutine, so no republishing is needed here.
+type Metrics struct {
+	CriticalDepth   int    `json:"critical_depth"`
+	CriticalCap     int    `json:"critical_cap"`
+	CriticalDropped uint64 `json:"critical_dropped"`
+	LossyDepth      int    `json:"lossy_depth"`
+	LossyCap        int    `json:"lossy_cap"`
+	LossyDropped    uint64 `json:"lossy_dropped"`
+}
+
+func (w *Writer) Metrics() Metrics {
+	return Metrics{
+		CriticalDepth:   len(w.critical),
+		CriticalCap:     cap(w.critical),
+		CriticalDropped: w.criticalDropped.Load(),
+		LossyDepth:      len(w.lossy),
+		LossyCap:        cap(w.lossy),
+		LossyDropped:    w.lossyDropped.Load(),
 	}
 }
 

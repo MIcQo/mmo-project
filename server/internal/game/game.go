@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -25,8 +26,12 @@ import (
 )
 
 // maxLoginFailures closes a connection after repeated bad credentials, so an
-// attacker pays a new TCP handshake for every few guesses.
+// attacker pays a new TCP handshake for every few guesses. loginLimiter is what
+// makes those handshakes stop being free.
 const maxLoginFailures = 5
+
+// throttledLogins counts credential attempts refused by the per-IP limiter.
+var throttledLogins atomic.Uint64
 
 type phase uint8
 
@@ -54,14 +59,35 @@ type Server struct {
 	data  *gamedata.Store
 	zones map[int]*world.Zone
 
+	// logins throttles failed credential attempts per source IP. It is the only
+	// piece of shared, locked state in this layer -- see the type's comment.
+	logins *loginLimiter
+
 	// DefaultMapID is where new characters are created.
 	DefaultMapID int
 }
 
 func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
-	data *gamedata.Store, zones map[int]*world.Zone, defaultMap int) *Server {
+	data *gamedata.Store, zones map[int]*world.Zone, defaultMap int,
+	loginMaxFailures int, loginFailureWindow time.Duration) *Server {
 
-	return &Server{ctx: ctx, pool: pool, cache: c, data: data, zones: zones, DefaultMapID: defaultMap}
+	s := &Server{
+		ctx: ctx, pool: pool, cache: c, data: data, zones: zones,
+		logins:       newLoginLimiter(loginMaxFailures, loginFailureWindow),
+		DefaultMapID: defaultMap,
+	}
+	go s.logins.runSweeper(ctx.Done())
+	return s
+}
+
+// Metrics is a snapshot of session-layer counters.
+type Metrics struct {
+	ThrottledLogins uint64 `json:"throttled_logins"`
+	TrackedIPs      int    `json:"rate_limited_ips"`
+}
+
+func (s *Server) Metrics() Metrics {
+	return Metrics{ThrottledLogins: throttledLogins.Load(), TrackedIPs: s.logins.tracked()}
 }
 
 func (s *Server) OnConnect(c *inet.Conn) { c.Session = &session{} }
@@ -156,6 +182,15 @@ func (s *Server) handleCreateAccount(c *inet.Conn, sess *session, pkt *protocol.
 		return
 	}
 
+	// An indexed lookup before the hash. The unique index below is still the
+	// arbiter -- two clients can race past this check -- but it keeps the common
+	// duplicate from costing a bcrypt round, which is the expensive half of this
+	// handler and the one an unauthenticated caller could otherwise spin.
+	if _, err := db.FindAccountByUsername(s.ctx, s.pool, pkt.Username); err == nil {
+		c.Send(&protocol.CreateAccountResult{Reason: "that username is taken"})
+		return
+	}
+
 	hash, err := auth.HashPassword(pkt.Password)
 	if err != nil {
 		slog.Error("hash password", "err", err)
@@ -181,12 +216,26 @@ func (s *Server) handleLogin(c *inet.Conn, sess *session, pkt *protocol.Login) {
 		return
 	}
 
+	// Checked before the database lookup and the bcrypt compare, so a throttled
+	// attacker gets neither timing information nor CPU time.
+	ip := clientIP(c.Remote)
+	if !s.logins.allow(ip) {
+		throttledLogins.Add(1)
+		slog.Warn("login throttled", "conn", c.ID, "remote", c.Remote)
+		// The connection is refused, not closed. Closing would race the reply out
+		// of the outbound queue, and a refusal this cheap does not need the socket
+		// to go with it -- the packet rate ceiling already bounds the retries.
+		c.Send(&protocol.LoginResult{Reason: "too many failed attempts, try again later"})
+		return
+	}
+
 	acct, err := db.FindAccountByUsername(s.ctx, s.pool, pkt.Username)
 	if err == nil {
 		err = auth.VerifyPassword(acct.PasswordHash, pkt.Password)
 	}
 	if err != nil {
 		sess.failures++
+		s.logins.charge(ip)
 		// The same message for an unknown user and a wrong password, so the
 		// response cannot be used to enumerate accounts.
 		c.Send(&protocol.LoginResult{Reason: "invalid username or password"})
@@ -208,6 +257,10 @@ func (s *Server) handleLogin(c *inet.Conn, sess *session, pkt *protocol.Login) {
 		c.Send(&protocol.LoginResult{Reason: "server error"})
 		return
 	}
+
+	// A correct password clears the IP: whoever is on the other end is a player
+	// who mistyped, not someone guessing.
+	s.logins.clear(ip)
 
 	sess.phase = phaseAuthenticated
 	sess.accountID = acct.ID

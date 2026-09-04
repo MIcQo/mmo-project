@@ -23,6 +23,18 @@ const (
 
 	readTimeout  = 60 * time.Second
 	writeTimeout = 10 * time.Second
+
+	// maxPacketsPerWindow bounds how fast one connection may talk. The frame
+	// header already bounds a single packet; nothing bounded their rate, so a
+	// client could spin the decoder and the zone mailbox for the cost of one
+	// socket.
+	//
+	// The ceiling is set well above anything legitimate: the client sends
+	// movement at 10 Hz and the zone itself only honours MaxMovesPerTick (8) per
+	// 20 Hz tick, i.e. 160/s. A slower limit would disconnect real players
+	// whenever a lag spike delivered a backlog in one read.
+	maxPacketsPerWindow = 200
+	rateWindow          = time.Second
 )
 
 // writerPool keeps encode buffers off the heap in the broadcast path.
@@ -98,6 +110,7 @@ func (c *Conn) SendRaw(frame []byte) {
 	select {
 	case c.out <- frame:
 	default:
+		queueFull.Add(1)
 		slog.Warn("client outbound queue full, dropping connection", "conn", c.ID, "remote", c.Remote)
 		c.Close()
 	}
@@ -138,10 +151,16 @@ func (c *Conn) readLoop(h Handler) {
 	defer func() {
 		h.OnDisconnect(c)
 		c.Close()
+		active.Add(-1)
 	}()
 
 	header := make([]byte, protocol.HeaderSize)
 	payload := make([]byte, protocol.MaxFrameSize)
+
+	// Rate-limit state. This goroutine is the only reader of the socket, so
+	// these are plain locals rather than anything synchronised.
+	windowStart := time.Now()
+	windowCount := 0
 
 	for {
 		if err := c.sock.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
@@ -158,7 +177,23 @@ func (c *Conn) readLoop(h Handler) {
 		op := binary.LittleEndian.Uint16(header[2:4])
 
 		if length > protocol.MaxFrameSize {
+			oversize.Add(1)
 			slog.Warn("oversize frame, dropping connection", "conn", c.ID, "len", length)
+			return
+		}
+
+		// The window is reset rather than slid, so a client can spend its budget
+		// twice across a window boundary. That is the point: a burst is
+		// forgiven, a sustained flood is not.
+		now := time.Now()
+		if now.Sub(windowStart) >= rateWindow {
+			windowStart, windowCount = now, 0
+		}
+		windowCount++
+		if windowCount > maxPacketsPerWindow {
+			rateLimited.Add(1)
+			slog.Warn("packet rate ceiling exceeded, dropping connection",
+				"conn", c.ID, "remote", c.Remote, "packets", windowCount, "window", rateWindow)
 			return
 		}
 		body := payload[:length]

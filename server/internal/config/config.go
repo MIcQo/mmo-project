@@ -22,6 +22,24 @@ type Config struct {
 	// expire, while the restart-durability tests need one long enough that a
 	// drop survives two SIGKILLs and a walk back to it.
 	GroundItemTTL time.Duration
+
+	// TLSCert and TLSKey point at the listener's keypair. Both empty means a
+	// self-signed certificate is generated at boot, which is a development
+	// convenience and never a deployment. There is no plaintext option.
+	TLSCert string
+	TLSKey  string
+
+	// MetricsAddr serves counters over HTTP. Empty disables the endpoint, which
+	// is what the e2e harness does so several servers can run without fighting
+	// over a port. Bind it to loopback: it is unauthenticated.
+	MetricsAddr string
+
+	// LoginMaxFailures and LoginFailureWindow bound how many failed credential
+	// attempts one source IP may make. Only failures count, so a shared NAT is
+	// not punished for its traffic, and the knobs exist because the e2e suite
+	// needs to drive the limiter to its edge on purpose.
+	LoginMaxFailures   int
+	LoginFailureWindow time.Duration
 }
 
 func (c Config) TickInterval() time.Duration {
@@ -38,12 +56,28 @@ func Load() (Config, error) {
 		LogLevel:   env("MMO_LOG_LEVEL", "info"),
 
 		GroundItemTTL: envDuration("MMO_GROUND_ITEM_TTL", 5*time.Minute),
+
+		TLSCert:     env("MMO_TLS_CERT", ""),
+		TLSKey:      env("MMO_TLS_KEY", ""),
+		MetricsAddr: envAllowEmpty("MMO_METRICS_ADDR", "127.0.0.1:9095"),
+
+		LoginMaxFailures:   envInt("MMO_LOGIN_MAX_FAILURES", 10),
+		LoginFailureWindow: envDuration("MMO_LOGIN_FAILURE_WINDOW", 5*time.Minute),
 	}
 	if c.GroundItemTTL <= 0 {
 		return Config{}, fmt.Errorf("MMO_GROUND_ITEM_TTL must be positive, got %s", c.GroundItemTTL)
 	}
 	if c.TickHz <= 0 || c.TickHz > 100 {
 		return Config{}, fmt.Errorf("MMO_TICK_HZ must be in 1..100, got %d", c.TickHz)
+	}
+	if (c.TLSCert == "") != (c.TLSKey == "") {
+		return Config{}, fmt.Errorf("MMO_TLS_CERT and MMO_TLS_KEY must be set together")
+	}
+	if c.LoginMaxFailures <= 0 {
+		return Config{}, fmt.Errorf("MMO_LOGIN_MAX_FAILURES must be positive, got %d", c.LoginMaxFailures)
+	}
+	if c.LoginFailureWindow <= 0 {
+		return Config{}, fmt.Errorf("MMO_LOGIN_FAILURE_WINDOW must be positive, got %s", c.LoginFailureWindow)
 	}
 	if c.DataDir == "" {
 		c.DataDir = findDataDir()
@@ -76,6 +110,16 @@ func findDataDir() string {
 
 func env(key, def string) string {
 	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// envAllowEmpty differs from env in treating an explicitly empty variable as a
+// deliberate empty value rather than as "unset". MMO_METRICS_ADDR needs that:
+// empty is how the e2e harness turns the endpoint off.
+func envAllowEmpty(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
 		return v
 	}
 	return def
