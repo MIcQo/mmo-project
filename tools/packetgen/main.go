@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"go/format"
 	"os"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -19,6 +20,24 @@ type Field struct {
 	Name  string `yaml:"name"`
 	Type  string `yaml:"type"`
 	Array string `yaml:"array"`
+	// Enum names a declared enum whose values this u8 field carries. It changes
+	// nothing on the wire; it ties the field to the generated constants and lets
+	// the generator refuse an enum that nothing uses.
+	Enum string `yaml:"enum"`
+}
+
+// EnumValue is one named u8 value.
+type EnumValue struct {
+	Name  string `yaml:"name"`
+	Value uint8  `yaml:"value"`
+}
+
+// Enum is a set of named u8 values. Both codecs get constants for every value,
+// so a magic number like `type = 1` never has to be explained in a comment on
+// either side.
+type Enum struct {
+	Name   string      `yaml:"name"`
+	Values []EnumValue `yaml:"values"`
 }
 
 type Packet struct {
@@ -29,6 +48,9 @@ type Packet struct {
 }
 
 type Schema struct {
+	// Enums is a slice, not a map, so declaration order is preserved in both
+	// outputs.
+	Enums   []Enum             `yaml:"enums"`
 	Structs map[string][]Field `yaml:"structs"`
 	Packets []Packet           `yaml:"packets"`
 }
@@ -92,7 +114,41 @@ func main() {
 	}
 }
 
+var (
+	enumNameRe  = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*$`)
+	enumValueRe = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+)
+
 func validate(s *Schema) {
+	enums := map[string]bool{}
+	for _, e := range s.Enums {
+		if !enumNameRe.MatchString(e.Name) {
+			fatal("enum %q: name must be CamelCase", e.Name)
+		}
+		if enums[e.Name] {
+			fatal("enum %s declared twice", e.Name)
+		}
+		enums[e.Name] = true
+		if len(e.Values) == 0 {
+			fatal("enum %s has no values", e.Name)
+		}
+		names := map[string]bool{}
+		values := map[uint8]string{}
+		for _, v := range e.Values {
+			if !enumValueRe.MatchString(v.Name) {
+				fatal("enum %s: value %q must be snake_case", e.Name, v.Name)
+			}
+			if names[v.Name] {
+				fatal("enum %s: value %s declared twice", e.Name, v.Name)
+			}
+			names[v.Name] = true
+			if prev, dup := values[v.Value]; dup {
+				fatal("enum %s: %d used by both %s and %s", e.Name, v.Value, prev, v.Name)
+			}
+			values[v.Value] = v.Name
+		}
+	}
+
 	seen := map[uint16]string{}
 	for _, p := range s.Packets {
 		if prev, dup := seen[p.Opcode]; dup {
@@ -118,6 +174,9 @@ func validate(s *Schema) {
 
 func checkField(owner string, f Field, s *Schema) {
 	if f.Array != "" {
+		if f.Enum != "" {
+			fatal("%s.%s: an array field cannot carry an enum", owner, f.Name)
+		}
 		if _, ok := s.Structs[f.Array]; !ok {
 			fatal("%s.%s: array of unknown struct %q", owner, f.Name, f.Array)
 		}
@@ -126,6 +185,43 @@ func checkField(owner string, f Field, s *Schema) {
 	if _, ok := goScalar[f.Type]; !ok {
 		fatal("%s.%s: unknown type %q", owner, f.Name, f.Type)
 	}
+	if f.Enum != "" {
+		if f.Type != "u8" {
+			fatal("%s.%s: enum fields must be u8, got %q", owner, f.Name, f.Type)
+		}
+		if !hasEnum(s, f.Enum) {
+			fatal("%s.%s: unknown enum %q", owner, f.Name, f.Enum)
+		}
+	}
+}
+
+func hasEnum(s *Schema, name string) bool {
+	for _, e := range s.Enums {
+		if e.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// enumUsers lists the fields that carry an enum, for the generated doc comment.
+func enumUsers(s *Schema, name string) []string {
+	var out []string
+	for _, pk := range s.Packets {
+		for _, f := range pk.Fields {
+			if f.Enum == name {
+				out = append(out, pk.Name+"."+f.Name)
+			}
+		}
+	}
+	for _, st := range sortedStructNames(s) {
+		for _, f := range s.Structs[st] {
+			if f.Enum == name {
+				out = append(out, st+"."+f.Name)
+			}
+		}
+	}
+	return out
 }
 
 // exported converts snake_case to the Go exported CamelCase spelling.
@@ -140,8 +236,13 @@ func exported(s string) string {
 			parts[i] = "ID"
 		case "hp":
 			parts[i] = "HP"
+		case "sp":
+			parts[i] = "SP"
 		case "ok":
 			parts[i] = "OK"
+		case "st", "ht", "dx", "iq":
+			// The four Metin2 status points are initialisms, like HP.
+			parts[i] = strings.ToUpper(p)
 		default:
 			parts[i] = strings.ToUpper(p[:1]) + p[1:]
 		}
@@ -184,6 +285,29 @@ func genGo(s *Schema) []byte {
 	}
 	p("}")
 	p("")
+
+	for _, e := range s.Enums {
+		users := enumUsers(s, e.Name)
+		if len(users) == 0 {
+			p("// %s values. Used by: (nothing yet).", e.Name)
+		} else {
+			p("// %s values. Used by: %s.", e.Name, strings.Join(users, ", "))
+		}
+		p("const (")
+		for _, v := range e.Values {
+			p("\t%s%s uint8 = %d", e.Name, exported(v.Name), v.Value)
+		}
+		p(")")
+		p("")
+		p("// %sName maps a %s value to its schema name. Membership is the validity", e.Name, e.Name)
+		p("// check for a value that arrived off the wire.")
+		p("var %sName = map[uint8]string{", e.Name)
+		for _, v := range e.Values {
+			p("\t%s%s: %q,", e.Name, exported(v.Name), v.Name)
+		}
+		p("}")
+		p("")
+	}
 
 	for _, name := range sortedStructNames(s) {
 		fields := s.Structs[name]
@@ -296,6 +420,14 @@ func genGD(s *Schema) []byte {
 	}
 	p("}")
 	p("")
+
+	for _, e := range s.Enums {
+		p("# %s", e.Name)
+		for _, v := range e.Values {
+			p("const %s_%s := %d", screamingSnake(e.Name), strings.ToUpper(v.Name), v.Value)
+		}
+		p("")
+	}
 	p("static func _put_string(w: StreamPeerBuffer, s: String) -> void:")
 	p("\tvar bytes := s.to_utf8_buffer()")
 	p("\tw.put_u16(bytes.size())")

@@ -48,6 +48,10 @@ every character and mob GLB, and a hook runs it automatically whenever
 `EntityView.gd` is written (~2 s). `_configure_loops` derives its looping set
 from the table, so a new weapon row needs no change there.
 
+An effect that is not a clip — the level-up ring is a mesh and a tween — must
+not be given an `ANIM_*` constant: the audit requires every one of those in
+every model, and no model ships a level-up clip.
+
 The weapon mesh parents to the rig's `handslot.r` bone. The client also hides
 every mesh that is not a body part, so a model's built-in staff or shield cannot
 render alongside the server-chosen weapon — `check_assets.py` enforces that rule
@@ -69,6 +73,13 @@ sending doomed packets. They are not authority — the server checks range itsel
 and its answer wins. `ATTACK_RANGE_TOLERANCE` covers the gap between predicted
 and server position; widening it to make attacks "feel better" just moves
 rejections server-side.
+
+Every HUD `Button` sets `focus_mode = Control.FOCUS_NONE`. A focused Button
+treats Space as a press, and Space is attack; the status window's `+` buttons
+would otherwise spend a status point on every swing.
+
+The status window shows dashes until the first `StatusUpdate` arrives. It never
+guesses a number the server has not sent.
 
 ## .gd.uid files are tracked, not caches
 

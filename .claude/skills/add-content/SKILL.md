@@ -1,13 +1,13 @@
 ---
 name: add-content
-description: Add or change game content — items, mobs, drop tables and spawns — in server/data/protos/*.yaml, with the cross-reference rules that are validated at boot. Use when adding a weapon, a monster, a loot table or a spawn region.
+description: Add or change game content — items, mobs, drop tables, spawns, the level table and the class table — in server/data/protos/*.yaml, with the cross-reference rules that are validated at boot. Use when adding a weapon, a monster, a loot table, a spawn region, or retuning experience or class stats.
 ---
 
 # Adding content
 
 Content lives in `server/data/protos/`: `items.yaml`, `mobs.yaml`,
-`drops.yaml`, `spawns.yaml`. They load into an immutable `gamedata.Set`
-published behind an `atomic.Pointer`.
+`drops.yaml`, `spawns.yaml`, `levels.yaml`, `classes.yaml`. They load into an
+immutable `gamedata.Set` published behind an `atomic.Pointer`.
 
 Everything here is validated at **load time** by `gamedata.Set.validate()`. A
 dangling reference fails at boot, not at the moment something dies. That is the
@@ -80,6 +80,13 @@ rather than checking at the point of use.
   `weapon_type` from the same list as items.
 - `drop_table` may be empty, but if set it must exist in `drops.yaml`.
 - `rank` is `normal` (the default when omitted), `cursed` or `boss`.
+- `exp` is what the killing blow credits to the player; it must not be
+  negative. The Training Dummy's `exp` is tuned so three kills leave level 1
+  (`world.TestDummyExpReachesLevelTwoInThreeKills`), because the acceptance
+  test levels up on it.
+- Scale: a level-1 player has ~800 HP, ~9 HP/s regeneration, unarmed attack 7
+  and defence 3-4; a starter weapon adds 3-15. Tune `attack_min/max` and
+  `max_hp` against that, not against the old 100-HP MVP numbers.
 
 **Rank decides proximity aggro only.** Every rank retaliates when hit; only
 `cursed` and `boss` pick their own fights. A mob declared aggressive must be
@@ -113,6 +120,30 @@ not depending on where in its cell the mob happened to stand.
   a spawn region over one without checking `make e2e` still passes.
 - Mob instances are never persisted. They are recreated from this file on every
   boot, which is why a restart repopulates the world.
+
+## Levels and classes
+
+`levels.yaml` is the experience table: one row per level, the `exp` a character
+at that level needs to reach the next. Rows must be contiguous from 1; the last
+row is the cap and its `exp` is ignored (keep it 0); every row below the cap
+needs `exp > 0`. A character's exp is progress *within* its level and is
+reduced by the row's value on level-up, so raising a row makes that level
+longer and nothing else.
+
+`classes.yaml` holds `status_points_per_level`, `max_stat` (the per-stat cap)
+and exactly four classes with ids 0..3 — class is `appearance / 2`, the
+class-major model order the character-select screen and the server share. Each
+class has starting `st ht dx iq` (each ≥ 1 and ≤ `max_stat`), `base_hp` (> 0),
+`base_sp`, `hp_per_ht`, `sp_per_iq`, `hp_per_level`, `sp_per_level` (≥ 0), and
+integer stat weights for `attack` and `defense` with a positive `div`. The
+formulas are in the file header and in `server/internal/world/stats.go`; the
+level-1 baselines are pinned by `world.TestComputeStatsMatchesTheClassBaselines`,
+so a retune fails that test first and the migration's backfill snapshot second.
+Numbers marked `[verify]` were transcribed from memory and are meant to be
+checked against the target version before they are relied on.
+
+A live character is not recomputed on SIGHUP; its next kill, allocation, pickup
+or relog picks the new numbers up.
 
 ## Applying the change
 
@@ -153,5 +184,7 @@ depends on for its kill → drop → loot → restart sequence.
 - [ ] `cursed`/`boss` have positive `aggro_range`, `move_speed`, `chase_range`
 - [ ] `aggro_range` ≤ 8
 - [ ] Spawn region non-inverted and on walkable ground
+- [ ] Levels contiguous from 1, cap row last, `exp > 0` below the cap
+- [ ] Exactly four classes, ids 0..3, positive bases, positive `div`
 - [ ] New field? Its rule added to `gamedata.Set.validate()`
 - [ ] Loaded cleanly (test, boot, or accepted SIGHUP)

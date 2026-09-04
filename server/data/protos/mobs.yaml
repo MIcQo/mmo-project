@@ -1,6 +1,11 @@
 # Mob definitions. `weapon_type` selects the attack animation, exactly as it
 # does for players.
 #
+# Scale: a level-1 player has ~800 HP and ~9 HP/s of regeneration (see
+# classes.yaml and tickRegen), unarmed attack 7 and defence 3-4, and a starter
+# weapon adds 3-15. Mob attack values are tuned against that; mob HP is tuned
+# so an unarmed player needs a handful of swings and an armed one about half.
+#
 # `rank` decides who starts fights. Omitted means `normal`: passive until hit,
 # then it chases and fights back. `cursed` and `boss` aggro on sight, out to
 # `aggro_range`. Every rank retaliates, so aggro_range on a normal mob is unused
@@ -9,8 +14,8 @@
 - vnum: 1001
   name: Skeleton Minion
   max_hp: 40
-  attack_min: 3
-  attack_max: 6
+  attack_min: 24
+  attack_max: 48
   defense: 1
   move_speed: 3.0
   attack_range: 1.5
@@ -25,8 +30,8 @@
 - vnum: 1002
   name: Skeleton Warrior
   max_hp: 90
-  attack_min: 6
-  attack_max: 11
+  attack_min: 48
+  attack_max: 88
   defense: 3
   move_speed: 2.6
   attack_range: 1.8
@@ -41,8 +46,8 @@
 - vnum: 1003
   name: Skeleton Rogue
   max_hp: 60
-  attack_min: 7
-  attack_max: 12
+  attack_min: 56
+  attack_max: 96
   defense: 1
   move_speed: 3.6
   attack_range: 1.5
@@ -60,8 +65,8 @@
 - vnum: 1004
   name: Skeleton Acolyte
   max_hp: 45
-  attack_min: 2
-  attack_max: 5
+  attack_min: 16
+  attack_max: 40
   defense: 1
   move_speed: 3.0
   attack_range: 1.5
@@ -80,8 +85,8 @@
   name: Cursed Skeleton
   rank: cursed
   max_hp: 70
-  attack_min: 5
-  attack_max: 9
+  attack_min: 40
+  attack_max: 72
   defense: 2
   move_speed: 3.4
   attack_range: 1.6
@@ -94,15 +99,16 @@
   drop_table: cursed_skeleton
 
 # The one boss on map 1. Tuned so it cannot be stood in front of: it out-damages
-# the 5.5 HP/s a player regenerates, and player attacks land 1..8 after its
-# defense, so a straight trade loses. A player moves at 5.0 against its 3.2, so
-# disengaging and coming back is the way through it.
+# the ~9 HP/s a level-1 player regenerates, and player attacks land 3 unarmed
+# (up to 18 with a Battle Axe) after its defense, so a straight trade loses. A
+# player moves at 5.0 against its 3.2, so disengaging and coming back is the
+# way through it.
 - vnum: 1006
   name: Malakar the Bonelord
   rank: boss
   max_hp: 260
-  attack_min: 11
-  attack_max: 17
+  attack_min: 88
+  attack_max: 136
   defense: 4
   move_speed: 3.2
   attack_range: 2.2
@@ -118,6 +124,10 @@
 
 # Passive, weak, and always drops. The e2e test kills this one, and matches on
 # its name -- renaming it means updating server/test/e2e_test.go too.
+#
+# exp is tuned to the level table: levels.yaml needs 300 to leave level 1, so
+# three kills reach level 2. server/test/progression_test.go levels up on these
+# and world.TestDummyExpReachesLevelTwoInThreeKills pins the ratio.
 - vnum: 1099
   name: Training Dummy
   max_hp: 20
@@ -130,6 +140,6 @@
   aggro_range: 0.0
   chase_range: 0.0
   respawn_sec: 10
-  exp: 1
+  exp: 100
   weapon_type: unarmed
   drop_table: always_drops

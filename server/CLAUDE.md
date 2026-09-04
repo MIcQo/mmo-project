@@ -72,8 +72,21 @@ An item is announced to clients **only after its transaction has committed**.
 application-level locking or a `SELECT` before the `DELETE` — the row lock
 already settles the double-loot race correctly, including across processes.
 
-Character position and HP checkpoint every 30 s and are allowed to be lossy.
-Item ownership never is.
+Character position and vitals checkpoint every 30 s and are allowed to be lossy.
+Item ownership never is, and neither is progression: a level-up, a spent status
+point, a logout and a shutdown write the full snapshot (`db.CharacterProgress`)
+on the **critical** queue, guarded by a per-character `progress_version` so two
+in-flight snapshots cannot land out of order. The lossy checkpoint never writes
+`level`, and guards hp/sp/exp on the level the zone believed the character had
+(`db.SaveCharacterState`); `exp` can only grow within a level. A snapshot the
+queue refuses, or that fails in Postgres, sets `progressDirty` and the next
+checkpoint retries it; one the version guard refuses comes back as a
+`persist.ProgressResult` and is climbed past and re-issued at once. A reconnect
+carries the evicted entity's live progression over (`Entity.progress`) instead
+of trusting a row that may lag an in-flight write. The persistence workers run
+on their own context in `cmd/gameserver` so the zone's shutdown snapshots
+execute after the signal that stopped everything else. Do not route a new
+progression field through the lossy path.
 
 ## Entity identity
 
@@ -87,7 +100,8 @@ sentinel and index 0 is never handed out.
 Cross-references and range rules are checked in `gamedata.Set.validate()`, at
 load time — not at the point of use. A mob with a dangling drop table must fail
 at boot, not when something dies. When you add a field to `Item`, `Mob`,
-`DropTable` or `Spawn`, add its rule to `validate()` in the same change.
+`DropTable`, `Spawn`, `Level` or `Class`, add its rule to `validate()` in the
+same change.
 
 The loaded `Set` is immutable behind an `atomic.Pointer`. Never mutate a loaded
 proto. `Reload()` swaps only if every file parsed, so a typo leaves the running
@@ -98,8 +112,11 @@ set untouched.
 `gamedata.MaxAggroRange` (8) mirrors `world.GuaranteedVisionRadius`, which is
 `CellTiles`. Proximity aggro scans the 3×3 AoI neighbourhood, which only
 guarantees entities within that radius; a larger `aggro_range` would fire
-depending on where in its cell the mob stood. `world.TestMirroredConstantsAgree`
-pins the two together — if you change one, that test tells you about the other.
+depending on where in its cell the mob stood. `gamedata.ClassCount` (4) mirrors
+`world.PlayerAppearanceCount / 2`: class is `appearance / 2` (`world.ClassOf`),
+so the model count must be exactly twice the class count.
+`world.TestMirroredConstantsAgree` pins both pairs — if you change one, that
+test tells you about the other.
 
 ## Config
 

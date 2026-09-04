@@ -61,6 +61,25 @@ var _log_lines: Array[String] = []
 
 var _respawn_panel: Panel
 
+# Progression HUD: a code-built status window, an EXP bar and a procedural
+# level-up chime. Temporary, ahead of Phase 3's .tscn UI, and built the same
+# way as the rest of _build_hud so it goes when that goes.
+var _status_panel: Panel
+var _status_labels := {}        # key -> Label
+var _stat_buttons := {}         # stat type -> Button
+var _exp_bar: ProgressBar
+var _level_label: Label
+var _status = null              # the last StatusUpdate, or null before the first
+var _sp := 0
+var _max_sp := 0
+var _chime: AudioStreamPlayer
+
+# The chime is synthesised: the client ships no audio assets, and an
+# AudioStreamGenerator needs none. Three rising notes, a short decay each.
+const CHIME_MIX_RATE := 22050.0
+const CHIME_NOTES := [523.25, 659.25, 783.99]
+const CHIME_NOTE_SECONDS := 0.15
+
 
 func _ready() -> void:
 	_local_id = enter_packet.self_id
@@ -95,6 +114,10 @@ func _ready() -> void:
 	Net.inventory_received.connect(_on_inventory)
 	Net.item_added.connect(_on_item_added)
 	Net.server_error.connect(_on_server_error)
+	Net.exp_gained.connect(_on_exp_gained)
+	Net.level_up.connect(_on_level_up)
+	Net.entity_vitals.connect(_on_entity_vitals)
+	Net.status_updated.connect(_on_status_updated)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -180,8 +203,12 @@ func _build_hud() -> void:
 	help.position = Vector2(16, 520)
 	help.modulate = Color(0.62, 0.62, 0.62)
 	help.text = "WASD move (camera-relative)   Q/E rotate camera   right-drag look   wheel zoom\n" \
-		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   F1 debug"
+		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   C status   F1 debug"
 	layer.add_child(help)
+
+	_build_status_window(layer)
+	_build_exp_bar(layer)
+	_build_chime()
 
 	_respawn_panel = Panel.new()
 	_respawn_panel.visible = false
@@ -200,17 +227,100 @@ func _build_hud() -> void:
 	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	vbox.add_child(lbl)
 	
+	# A focused Button treats Space as a press, and Space is attack: every HUD
+	# button stays out of the focus chain.
 	var btn_here := Button.new()
 	btn_here.text = "Restart Here"
+	btn_here.focus_mode = Control.FOCUS_NONE
 	btn_here.pressed.connect(_on_respawn_here)
 	vbox.add_child(btn_here)
-	
+
 	var btn_town := Button.new()
 	btn_town.text = "Restart in Town"
+	btn_town.focus_mode = Control.FOCUS_NONE
 	btn_town.pressed.connect(_on_respawn_town)
 	vbox.add_child(btn_town)
-	
+
 	layer.add_child(_respawn_panel)
+
+
+func _build_status_window(layer: CanvasLayer) -> void:
+	_status_panel = Panel.new()
+	_status_panel.visible = false
+	_status_panel.position = Vector2(960, 16)
+	_status_panel.custom_minimum_size = Vector2(300, 330)
+	layer.add_child(_status_panel)
+
+	var vbox := VBoxContainer.new()
+	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
+	vbox.offset_left = 12
+	vbox.offset_top = 8
+	vbox.offset_right = -12
+	vbox.offset_bottom = -8
+	_status_panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Character"
+	vbox.add_child(title)
+
+	for key in ["level", "exp", "hp", "sp"]:
+		var l := Label.new()
+		vbox.add_child(l)
+		_status_labels[key] = l
+
+	var grid := GridContainer.new()
+	grid.columns = 3
+	vbox.add_child(grid)
+	var rows := [["ST", Packets.STAT_TYPE_ST], ["HT", Packets.STAT_TYPE_HT],
+		["DX", Packets.STAT_TYPE_DX], ["IQ", Packets.STAT_TYPE_IQ]]
+	for row in rows:
+		var stat_name := Label.new()
+		stat_name.text = row[0]
+		stat_name.custom_minimum_size = Vector2(60, 0)
+		grid.add_child(stat_name)
+		var value := Label.new()
+		value.text = "-"
+		value.custom_minimum_size = Vector2(60, 0)
+		grid.add_child(value)
+		_status_labels["stat_%d" % row[1]] = value
+		var plus := Button.new()
+		plus.text = "+"
+		plus.disabled = true
+		plus.focus_mode = Control.FOCUS_NONE
+		plus.pressed.connect(_send_alloc.bind(row[1]))
+		grid.add_child(plus)
+		_stat_buttons[row[1]] = plus
+
+	for key in ["points", "attack", "defense"]:
+		var l := Label.new()
+		vbox.add_child(l)
+		_status_labels[key] = l
+	_refresh_status()
+
+
+func _build_exp_bar(layer: CanvasLayer) -> void:
+	_level_label = Label.new()
+	_level_label.position = Vector2(290, 688)
+	_level_label.text = "Lv -"
+	layer.add_child(_level_label)
+
+	_exp_bar = ProgressBar.new()
+	_exp_bar.position = Vector2(340, 692)
+	_exp_bar.size = Vector2(600, 14)
+	_exp_bar.min_value = 0
+	_exp_bar.max_value = 1
+	_exp_bar.value = 0
+	_exp_bar.show_percentage = false
+	layer.add_child(_exp_bar)
+
+
+func _build_chime() -> void:
+	_chime = AudioStreamPlayer.new()
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = CHIME_MIX_RATE
+	gen.buffer_length = 0.6
+	_chime.stream = gen
+	add_child(_chime)
 
 
 # ---------------------------------------------------------------- input
@@ -226,6 +336,8 @@ func _process(delta: float) -> void:
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug_visible = not _debug_visible
 		_debug_label.visible = _debug_visible
+	if Input.is_action_just_pressed("toggle_status"):
+		_status_panel.visible = not _status_panel.visible
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -474,16 +586,47 @@ func _on_entity_weapon_changed(id: int, weapon: int) -> void:
 
 
 func _on_entity_damaged(pkt) -> void:
-	if pkt.damage > 0:
-		var attacker = _entities.get(pkt.attacker_id)
-		if attacker != null and pkt.attacker_id != _local_id:
-			attacker.play_attack()
+	# Damage is always a hit; regeneration and the revive arrive as
+	# VitalsUpdate. The attacker's swing is shown for everyone but the local
+	# player, whose own swing played when the key went down.
+	var attacker = _entities.get(pkt.attacker_id)
+	if attacker != null and pkt.attacker_id != _local_id:
+		attacker.play_attack()
 	var view = _entities.get(pkt.target_id)
 	if view == null:
 		return
 	view.set_health(pkt.target_hp, view.max_hp)
-	if pkt.damage > 0:
-		view.play_hit()
+	view.play_hit()
+	if pkt.target_id == _local_id:
+		_refresh_status()
+
+
+func _on_entity_vitals(pkt) -> void:
+	var view = _entities.get(pkt.id)
+	if view != null:
+		view.set_health(pkt.hp, pkt.max_hp)
+	if pkt.id == _local_id:
+		_sp = pkt.sp
+		_max_sp = pkt.max_sp
+		_refresh_status()
+
+
+func _on_status_updated(pkt) -> void:
+	_status = pkt
+	_refresh_status()
+
+
+func _on_exp_gained(amount: int, _total: int) -> void:
+	_log("+%d EXP" % amount)
+
+
+func _on_level_up(id: int, level: int) -> void:
+	var view = _entities.get(id)
+	if view != null:
+		view.play_level_up()
+	if id == _local_id:
+		_log("Level %d!" % level)
+		_play_level_chime()
 
 
 func _on_entity_died(id: int) -> void:
@@ -498,6 +641,7 @@ func _on_entity_died(id: int) -> void:
 		view.set_health(0, view.max_hp)
 		view.play_death()
 		if id == _local_id:
+			_refresh_status()
 			_show_respawn_ui()
 		return
 
@@ -632,12 +776,80 @@ func _on_respawn_here() -> void:
 	if _respawn_panel != null:
 		_respawn_panel.visible = false
 	var pkt := Packets.RespawnReq.new()
-	pkt.type = 0
+	pkt.type = Packets.RESPAWN_TYPE_HERE
 	Net.send(pkt)
 
 func _on_respawn_town() -> void:
 	if _respawn_panel != null:
 		_respawn_panel.visible = false
 	var pkt := Packets.RespawnReq.new()
-	pkt.type = 1
+	pkt.type = Packets.RESPAWN_TYPE_TOWN
 	Net.send(pkt)
+
+
+# ---------------------------------------------------------------- progression HUD
+
+func _send_alloc(stat: int) -> void:
+	# One point per click. The server checks the point count and the cap; a
+	# refusal comes back as a ServerError and lands in the log.
+	var pkt := Packets.AllocStatPoint.new()
+	pkt.stat = stat
+	Net.send(pkt)
+
+
+func _refresh_status() -> void:
+	if _status_panel == null:
+		return
+	var hp := 0
+	var max_hp := 0
+	if _local != null:
+		hp = _local.hp
+		max_hp = _local.max_hp
+	_status_labels["hp"].text = "HP  %d / %d" % [hp, max_hp]
+	_status_labels["sp"].text = "SP  %d / %d" % [_sp, _max_sp]
+	if _status == null:
+		# Nothing received yet: dashes, never a guess.
+		_status_labels["level"].text = "Level  -"
+		_status_labels["exp"].text = "EXP  -"
+		_status_labels["points"].text = "Points  -"
+		_status_labels["attack"].text = "Attack  -"
+		_status_labels["defense"].text = "Defense  -"
+		return
+	var s = _status
+	_status_labels["level"].text = "Level  %d" % s.level
+	if s.exp_next > 0:
+		_status_labels["exp"].text = "EXP  %d / %d" % [s.exp, s.exp_next]
+	else:
+		_status_labels["exp"].text = "EXP  max level"
+	_status_labels["stat_%d" % Packets.STAT_TYPE_ST].text = str(s.st)
+	_status_labels["stat_%d" % Packets.STAT_TYPE_HT].text = str(s.ht)
+	_status_labels["stat_%d" % Packets.STAT_TYPE_DX].text = str(s.dx)
+	_status_labels["stat_%d" % Packets.STAT_TYPE_IQ].text = str(s.iq)
+	_status_labels["points"].text = "Points  %d" % s.points
+	_status_labels["attack"].text = "Attack  %d - %d" % [s.attack_min, s.attack_max]
+	_status_labels["defense"].text = "Defense  %d" % s.defense
+	for button in _stat_buttons.values():
+		button.disabled = s.points <= 0
+	_level_label.text = "Lv %d" % s.level
+	_exp_bar.max_value = max(s.exp_next, 1)
+	_exp_bar.value = s.exp if s.exp_next > 0 else _exp_bar.max_value
+
+
+func _play_level_chime() -> void:
+	if _chime == null:
+		return
+	_chime.play()
+	var playback := _chime.get_stream_playback() as AudioStreamGeneratorPlayback
+	if playback == null:
+		return # headless, or no output device: the ring still plays
+	var frames_per_note := int(CHIME_MIX_RATE * CHIME_NOTE_SECONDS)
+	if not playback.can_push_buffer(frames_per_note * CHIME_NOTES.size()):
+		return
+	var phase := 0.0
+	for note in CHIME_NOTES:
+		var step: float = TAU * note / CHIME_MIX_RATE
+		for i in range(frames_per_note):
+			var envelope := 1.0 - float(i) / float(frames_per_note)
+			var sample := sin(phase) * 0.25 * envelope
+			playback.push_frame(Vector2(sample, sample))
+			phase += step

@@ -89,3 +89,43 @@ func TestHostileArrayLengthRejected(t *testing.T) {
 		t.Fatal("oversized array length accepted")
 	}
 }
+
+// The schema's enums come out as constants on both sides. These pin the Go
+// side to the values the client's generated constants carry.
+func TestEnumConstantsMatchSchema(t *testing.T) {
+	if RespawnTypeHere != 0 || RespawnTypeTown != 1 {
+		t.Fatalf("RespawnType = here %d, town %d; want 0, 1", RespawnTypeHere, RespawnTypeTown)
+	}
+	if StatTypeST != 0 || StatTypeHT != 1 || StatTypeDX != 2 || StatTypeIQ != 3 {
+		t.Fatalf("StatType = %d %d %d %d; want 0 1 2 3", StatTypeST, StatTypeHT, StatTypeDX, StatTypeIQ)
+	}
+	if len(RespawnTypeName) != 2 || len(StatTypeName) != 4 {
+		t.Fatalf("name maps have %d and %d entries; want 2 and 4", len(RespawnTypeName), len(StatTypeName))
+	}
+	if _, ok := StatTypeName[4]; ok {
+		t.Fatal("a value outside the enum is reported as valid")
+	}
+}
+
+// StatusUpdate is the first packet with u64 fields that are not ids; the
+// values must survive the round trip unclamped.
+func TestStatusUpdateRoundTrip(t *testing.T) {
+	in := &StatusUpdate{
+		Level: 42, Exp: 3_000_000_000, ExpNext: 4_000_000_001,
+		ST: 90, HT: 12, DX: 7, IQ: 3, Points: 5,
+		AttackMin: 120, AttackMax: 140, Defense: 55,
+	}
+	w := NewWriter(256)
+	frame, err := EncodeFrame(w, in)
+	if err != nil {
+		t.Fatalf("encode: %v", err)
+	}
+	decoded, err := DecodePayload(OpStatusUpdate, frame[HeaderSize:])
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	out := decoded.(*StatusUpdate)
+	if *out != *in {
+		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", *out, *in)
+	}
+}

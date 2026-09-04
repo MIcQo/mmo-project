@@ -12,6 +12,7 @@ const OP_MOVE := 0x0106
 const OP_ATTACK := 0x0107
 const OP_PICKUP := 0x0108
 const OP_RESPAWN_REQ := 0x010A
+const OP_ALLOC_STAT_POINT := 0x010B
 const OP_PING := 0x0109
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
@@ -31,6 +32,10 @@ const OP_ITEM_ADD := 0x020F
 const OP_PONG := 0x0210
 const OP_ENTITY_WEAPON := 0x0212
 const OP_SET_INVISIBLE := 0x0213
+const OP_EXP_GAIN := 0x0214
+const OP_LEVEL_UP := 0x0215
+const OP_VITALS_UPDATE := 0x0216
+const OP_STATUS_UPDATE := 0x0217
 const OP_SERVER_ERROR := 0x0211
 
 const OPCODE_NAME := {
@@ -43,6 +48,7 @@ const OPCODE_NAME := {
 	0x0107: "Attack",
 	0x0108: "Pickup",
 	0x010A: "RespawnReq",
+	0x010B: "AllocStatPoint",
 	0x0109: "Ping",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
@@ -62,8 +68,22 @@ const OPCODE_NAME := {
 	0x0210: "Pong",
 	0x0212: "EntityWeapon",
 	0x0213: "SetInvisible",
+	0x0214: "ExpGain",
+	0x0215: "LevelUp",
+	0x0216: "VitalsUpdate",
+	0x0217: "StatusUpdate",
 	0x0211: "ServerError",
 }
+
+# RespawnType
+const RESPAWN_TYPE_HERE := 0
+const RESPAWN_TYPE_TOWN := 1
+
+# StatType
+const STAT_TYPE_ST := 0
+const STAT_TYPE_HT := 1
+const STAT_TYPE_DX := 2
+const STAT_TYPE_IQ := 3
 
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
@@ -267,6 +287,19 @@ class RespawnReq extends RefCounted:
 
 	func decode(r: StreamPeerBuffer) -> void:
 		type = r.get_u8()
+
+class AllocStatPoint extends RefCounted:
+	const OPCODE := 0x010B
+	var stat: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(stat)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		stat = r.get_u8()
 
 class Ping extends RefCounted:
 	const OPCODE := 0x0109
@@ -664,6 +697,106 @@ class SetInvisible extends RefCounted:
 		id = r.get_u32()
 		invisible = r.get_u8() != 0
 
+class ExpGain extends RefCounted:
+	const OPCODE := 0x0214
+	var amount: int = 0
+	var total: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(amount)
+		w.put_u64(total)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		amount = r.get_u32()
+		total = r.get_u64()
+
+class LevelUp extends RefCounted:
+	const OPCODE := 0x0215
+	var id: int = 0
+	var level: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(id)
+		w.put_u16(level)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		id = r.get_u32()
+		level = r.get_u16()
+
+class VitalsUpdate extends RefCounted:
+	const OPCODE := 0x0216
+	var id: int = 0
+	var hp: int = 0
+	var max_hp: int = 0
+	var sp: int = 0
+	var max_sp: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(id)
+		w.put_32(hp)
+		w.put_32(max_hp)
+		w.put_32(sp)
+		w.put_32(max_sp)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		id = r.get_u32()
+		hp = r.get_32()
+		max_hp = r.get_32()
+		sp = r.get_32()
+		max_sp = r.get_32()
+
+class StatusUpdate extends RefCounted:
+	const OPCODE := 0x0217
+	var level: int = 0
+	var exp: int = 0
+	var exp_next: int = 0
+	var st: int = 0
+	var ht: int = 0
+	var dx: int = 0
+	var iq: int = 0
+	var points: int = 0
+	var attack_min: int = 0
+	var attack_max: int = 0
+	var defense: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(level)
+		w.put_u64(exp)
+		w.put_u64(exp_next)
+		w.put_u16(st)
+		w.put_u16(ht)
+		w.put_u16(dx)
+		w.put_u16(iq)
+		w.put_u16(points)
+		w.put_32(attack_min)
+		w.put_32(attack_max)
+		w.put_32(defense)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		level = r.get_u16()
+		exp = r.get_u64()
+		exp_next = r.get_u64()
+		st = r.get_u16()
+		ht = r.get_u16()
+		dx = r.get_u16()
+		iq = r.get_u16()
+		points = r.get_u16()
+		attack_min = r.get_32()
+		attack_max = r.get_32()
+		defense = r.get_32()
+
 class ServerError extends RefCounted:
 	const OPCODE := 0x0211
 	var code: int = 0
@@ -699,6 +832,8 @@ static func new_by_opcode(op: int):
 		return Packets.Pickup.new()
 	elif op == 0x010A:
 		return Packets.RespawnReq.new()
+	elif op == 0x010B:
+		return Packets.AllocStatPoint.new()
 	elif op == 0x0109:
 		return Packets.Ping.new()
 	elif op == 0x0201:
@@ -737,6 +872,14 @@ static func new_by_opcode(op: int):
 		return Packets.EntityWeapon.new()
 	elif op == 0x0213:
 		return Packets.SetInvisible.new()
+	elif op == 0x0214:
+		return Packets.ExpGain.new()
+	elif op == 0x0215:
+		return Packets.LevelUp.new()
+	elif op == 0x0216:
+		return Packets.VitalsUpdate.new()
+	elif op == 0x0217:
+		return Packets.StatusUpdate.new()
 	elif op == 0x0211:
 		return Packets.ServerError.new()
 	return null

@@ -144,6 +144,8 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 		s.forward(c, sess, world.CmdPickup{ConnID: c.ID, GroundID: pkt.GroundID})
 	case *protocol.RespawnReq:
 		s.forward(c, sess, world.CmdRespawnReq{ConnID: c.ID, Type: pkt.Type})
+	case *protocol.AllocStatPoint:
+		s.forward(c, sess, world.CmdAllocStatPoint{ConnID: c.ID, Stat: pkt.Stat})
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
@@ -318,8 +320,16 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 	}
 	spawnX, spawnY := z.SpawnPoint()
 
-	_, err := db.CreateCharacter(s.ctx, s.pool, sess.accountID, pkt.Name,
-		s.DefaultMapID, spawnX, spawnY, world.PlayerMaxHP, int(pkt.Appearance))
+	// A fresh character is its class base at level 1: the starting status
+	// points from classes.yaml and the maxima derived from them. The row is the
+	// authority from here on; a later tuning change does not rewrite it.
+	cls, stats := world.StarterStats(s.data.Current(), int(pkt.Appearance))
+	_, err := db.CreateCharacter(s.ctx, s.pool, db.NewCharacter{
+		AccountID: sess.accountID, Name: pkt.Name, MapID: s.DefaultMapID,
+		X: spawnX, Y: spawnY, Appearance: int(pkt.Appearance),
+		ST: cls.ST, HT: cls.HT, DX: cls.DX, IQ: cls.IQ,
+		MaxHP: stats.MaxHP, MaxSP: stats.MaxSP,
+	})
 	if err != nil {
 		if errors.Is(err, db.ErrDuplicateCharName) {
 			c.Send(&protocol.CreateCharacterResult{Reason: "that name is taken"})

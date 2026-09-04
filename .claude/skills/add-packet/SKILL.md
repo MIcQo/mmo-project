@@ -28,6 +28,26 @@ are rejected by the generator.
 Do not hand-check for opcode collisions or a bad `dir` — `packetgen.validate()`
 already fails the build on both.
 
+### Enums
+
+A `u8` field whose values have names gets an enum, declared once at the top of
+the schema and referenced from the field:
+
+```yaml
+enums:
+  - {name: RespawnType, values: [{name: here, value: 0}, {name: town, value: 1}]}
+
+  - {name: RespawnReq, opcode: 0x010A, dir: c2s, fields: [
+      {name: type, type: u8, enum: RespawnType}]}
+```
+
+Nothing changes on the wire. Go gets `protocol.RespawnTypeHere` /
+`protocol.RespawnTypeTown` and a `protocol.RespawnTypeName` map whose
+membership is the validity check for a value that arrived off the wire;
+GDScript gets `Packets.RESPAWN_TYPE_HERE` / `Packets.RESPAWN_TYPE_TOWN`. Enum
+names are CamelCase, value names snake_case; the generator refuses duplicates,
+an `enum:` on a non-`u8` field, and a reference to an undeclared enum.
+
 ## 2. Regenerate
 
 A PostToolUse hook runs `make gen` automatically when the schema is written.
@@ -84,6 +104,9 @@ and share the frame — do not encode per observer.
 Treat every c2s field as attacker-controlled. Bound it, or recompute it from
 server state. An id that names player-owned data must be looked up with the
 owning account or character id in the query, the way `db.LoadCharacter` does.
+A field that carries an enum is validated with `_, ok := protocol.XName[v]`
+(or a `switch` with a refusing `default`) before it selects anything — see
+`onAllocStatPoint` and `onRespawnReq` in `server/internal/world/zone_combat.go`.
 
 ## 4. Client side
 
@@ -135,6 +158,7 @@ calling it done.
 - [ ] c2s: case in `OnPacket`; in-world ones go through `forward()` with a `Cmd`
 - [ ] c2s: `Cmd` type plus a case in `Zone.handleCmd`
 - [ ] c2s: every field bounded or recomputed; ownership checked in the query
+- [ ] c2s: an enum field is checked against `protocol.<Enum>Name` before use
 - [ ] s2c: signal declared, `_dispatch` arm added, `connect` wired
 - [ ] `make test` passes
 - [ ] protocol-authority-reviewer run

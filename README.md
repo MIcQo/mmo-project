@@ -46,6 +46,7 @@ make client2
 | `X` | Loot the nearest drop in range |
 | `Tab` | Cycle targets |
 | Left click | Select a target, or loot a drop directly |
+| `C` | Toggle the status window: level, EXP, status points and the `+` buttons that spend them |
 | `F1` | Toggle the debug overlay |
 | `F2` | Save a screenshot to the Godot user data directory |
 
@@ -114,8 +115,8 @@ Durable writes are only half of it. Two hydration paths read state back:
   grid, so a restored drop reaches clients through the ordinary spawn path.
 - **Character select** loads `item_instances` before `ENTER_WORLD` is sent.
 
-Character position and HP are checkpointed every 30 seconds and are *allowed* to
-be lossy. Item ownership never is.
+Character position and vitals are checkpointed every 30 seconds and are *allowed*
+to be lossy. Item ownership never is, and neither is progression -- see below.
 
 ### Server authority on movement
 
@@ -190,6 +191,33 @@ Iron Sword and your animation set changes for you and for everyone watching.
 `make check-assets` guards the clip-name table against typos, which would
 otherwise fail silently as a character that just stands there.
 
+### Progression
+
+Killing a mob credits its `exp:` from `mobs.yaml` to whoever landed the killing
+blow. Exp is progress *within* the current level, Metin2 style: `levels.yaml`
+says what each level needs, the requirement is subtracted on level-up, and one
+large award can cross several levels at once. A level-up restores HP and SP,
+grants status points, and is announced to everyone in range.
+
+Combat numbers are derived, not stored. `classes.yaml` holds each class's
+starting ST/HT/DX/IQ and the coefficients; `world/stats.go` turns level, status
+points and the auto-equipped weapon into max HP, max SP, attack and defence.
+Class is `appearance / 2` -- the eight player models are ordered class-major, a
+contract the character-select screen shares. The equipped weapon's
+`attack_min`/`attack_max` from `items.yaml` sit on top of the derived attack,
+so looting a Battle Axe changes your numbers as well as your animation.
+
+Progression has its own durability rule. A level-up or a spent point is applied
+on the zone goroutine and written at once through the **critical** queue, as a
+full snapshot guarded by a per-character `progress_version`: eight workers can
+apply two snapshots in either order, and the version makes the older one a
+no-op instead of a regression. The 30-second checkpoint stays lossy, never
+writes `level`, and guards everything else on the level the zone believed the
+character had, so a stale checkpoint can move a position and nothing more.
+
+Regeneration and revival travel as `VitalsUpdate` (HP, SP and both maxima);
+`Damage` is always a hit.
+
 ### Protocol
 
 Length-prefixed binary over TCP: `uint16 payloadLen | uint16 opcode | payload`.
@@ -204,7 +232,7 @@ Broadcasts encode once and share the frame across every observer's queue.
 
 ### Content pipeline
 
-`server/data/protos/*.yaml` (items, mobs, drops, spawns) load into an immutable
+`server/data/protos/*.yaml` (items, mobs, drops, spawns, levels, classes) load into an immutable
 set published behind an `atomic.Pointer`. `kill -HUP <pid>` swaps in a new set
 with no locking; a parse error leaves the running set untouched. Cross-references
 are validated at load time, so a mob with a dangling drop table fails at boot
@@ -263,6 +291,9 @@ process so it can **SIGKILL** it:
 11. **`kill -9`, restart** → the item is still in the inventory. ← *the headline*
 12. Two clients loot the same drop simultaneously: exactly one `ItemAdd`, exactly
     one owned row.
+13. Kill training dummies until level 2, spend a status point, assert the row
+    matches what the client was told, **`kill -9`, restart** → the level, the
+    exp and the spent point are all still there (`TestLevelUpSurvivesKill9`).
 
 `kill -9` is used deliberately. A graceful stop would pass even against a broken
 write-behind design.
@@ -296,13 +327,13 @@ server/
   cmd/loadtest/              bot client swarm
   internal/protocol/         codec (packets_gen.go is generated)
   internal/net/              listener, framing, per-conn goroutines
-  internal/world/            zone actor, entity slab, AoI grid, collision
+  internal/world/            zone actor, entity slab, AoI grid, collision, derived stats
   internal/persist/          database workers, mailbox replies
   internal/game/             session layer: packets -> zone commands
   internal/db/               queries and the two item transactions
   internal/gamedata/         YAML content + SIGHUP reload
   migrations/                embedded SQL
-  data/                      map grid and content protos
+  data/                      map grid and content protos (items, mobs, drops, spawns, levels, classes)
   test/                      the acceptance test
 client/
   scripts/net/               NetClient autoload + generated codec
@@ -346,8 +377,9 @@ curl -s localhost:9095/debug/vars | jq '{net, zones, persist}'
 
 ## Deliberately out of scope
 
-Skills, quests, guilds, trade, party, chat, NPC shops, equipment stats and an
-equip UI, Lua scripting, a GM web UI, and multi-process sharding. The zone
+Skills, quests, guilds, trade, party, chat, NPC shops, equipment slots and an
+equip UI (the auto-equipped weapon's attack already counts), Lua scripting, a
+GM web UI, and multi-process sharding. The zone
 actor, content pipeline, and packet codegen are shaped so these land as
 additions rather than rewrites.
 

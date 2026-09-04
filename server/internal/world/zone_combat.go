@@ -44,7 +44,7 @@ func (z *Zone) tick() {
 
 			if now.Sub(e.lastSaveAt) >= CheckpointInterval {
 				e.lastSaveAt = now
-				z.wr.SaveCharacter(e.charID, e.X, e.Y, e.HP)
+				z.checkpoint(e)
 			}
 
 		case KindMob:
@@ -87,12 +87,7 @@ func (z *Zone) tickRegen(e *Entity, dt float32) {
 			e.HP = e.MaxHP
 		}
 
-		z.broadcastAround(e, &protocol.Damage{
-			AttackerID: 0,
-			TargetID:   uint32(e.ID),
-			Damage:     -int32(amount),
-			TargetHP:   int32(e.HP),
-		}, 0)
+		z.broadcastAround(e, vitalsPacketFor(e), 0)
 	}
 }
 
@@ -382,7 +377,8 @@ func (z *Zone) onAttack(c CmdAttack) {
 		}
 		// Rolled per victim. Defenses differ, and one roll shared across a pack
 		// would turn a swing into a single lucky or unlucky event.
-		damage := z.rng.IntN(PlayerAttackMax-PlayerAttackMin+1) + PlayerAttackMin - def
+		spread := attacker.stats.AttackMax - attacker.stats.AttackMin
+		damage := z.rng.IntN(spread+1) + attacker.stats.AttackMin - def
 		if damage < 1 {
 			damage = 1
 		}
@@ -428,7 +424,7 @@ func (z *Zone) mobAttack(mob, target *Entity, proto *gamedata.Mob, now time.Time
 	if proto.AttackMax > proto.AttackMin {
 		damage += z.rng.IntN(proto.AttackMax - proto.AttackMin + 1)
 	}
-	damage -= PlayerDefense
+	damage -= target.stats.Defense
 	if damage < 1 {
 		damage = 1
 	}
@@ -514,7 +510,8 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 	z.broadcastAround(mob, &protocol.Die{ID: uint32(mob.ID)}, 0)
 
 	set := z.data.Current()
-	if proto, ok := set.Mobs[mob.Vnum]; ok && proto.DropTable != "" {
+	proto, known := set.Mobs[mob.Vnum]
+	if known && proto.DropTable != "" {
 		// The drop is written to Postgres first and announced only when the
 		// transaction commits (see handleReply). Announcing here would let a
 		// crash between broadcast and commit show players an item that does
@@ -525,6 +522,14 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 			z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
 				itemName(set, d.Vnum), z.groundTTL, uint64(mob.Vnum), z.replies)
 		}
+	}
+
+	// EXP goes to whoever landed the killing blow. It has to happen before the
+	// slab slot is freed underneath the mob, and before the respawn slot is
+	// touched, because a level-up broadcasts around the killer and reuses the
+	// same scratch cells.
+	if known {
+		z.awardExp(killer, int64(proto.Exp))
 	}
 
 	slot := mob.spawnSlot
@@ -544,7 +549,7 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 
 func (z *Zone) onPlayerDeath(p *Entity) {
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
-	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+	z.checkpoint(p)
 }
 
 func (z *Zone) onRespawnReq(c CmdRespawnReq) {
@@ -557,12 +562,19 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 		return
 	}
 
+	// The type is attacker-controlled; a value the schema does not name is
+	// refused outright rather than treated as "here".
+	if _, ok := protocol.RespawnTypeName[c.Type]; !ok {
+		return
+	}
+
 	p.HP = p.MaxHP / 2
 	if p.HP < 1 {
 		p.HP = 1
 	}
+	p.sp = p.maxSP / 2
 
-	if c.Type == 1 { // 1 = Town, 0 = Here
+	if c.Type == protocol.RespawnTypeTown {
 		p.X, p.Y = z.coll.SpawnX, z.coll.SpawnY
 	} else {
 		// Restart Here: 5 seconds of invisibility
@@ -570,7 +582,7 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 	}
 
 	p.moveBudget = PlayerMoveSpeed * MoveBudgetSeconds
-	z.wr.SaveCharacter(p.charID, p.X, p.Y, p.HP)
+	z.checkpoint(p)
 
 	// Send MoveCorrect before broadcast to snap the client to the right place immediately
 	if p.conn != nil {
@@ -579,13 +591,9 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 	// Broadcast movement so everyone sees them at the new location
 	z.moveEntity(p, &protocol.EntityMove{ID: uint32(p.ID), X: p.X, Y: p.Y, Yaw: p.Yaw})
 
-	// Broadcast negative damage (healing) to signal resurrection to the client and observers
-	z.broadcastAround(p, &protocol.Damage{
-		AttackerID: 0,
-		TargetID:   uint32(p.ID),
-		Damage:     -int32(p.HP),
-		TargetHP:   int32(p.HP),
-	}, 0)
+	// The revive itself: HP back above zero, to the player and to observers,
+	// whose copy of this entity is still lying on the ground.
+	z.broadcastAround(p, vitalsPacketFor(p), 0)
 
 	if !p.invisibleUntil.IsZero() {
 		// Exclude the player themselves. The grace period is meant to hide them
@@ -593,6 +601,99 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 		// and only comes back when they walk reads as a broken revive, not as
 		// protection. Clearing invisibility still reaches them, harmlessly.
 		z.broadcastAround(p, &protocol.SetInvisible{ID: uint32(p.ID), Invisible: true}, p.ID)
+	}
+}
+
+// ---------------------------------------------------------------- progression
+
+// awardExp credits a kill to whoever landed the killing blow and applies any
+// level-up on the spot. Exp is progress within the current level, Metin2
+// style, so one large award can cross several rows. A level-up restores HP and
+// SP to full, grants status points and is written through the critical queue
+// at once -- position may be lossy, a level may not.
+func (z *Zone) awardExp(p *Entity, amount int64) {
+	if p == nil || p.Kind != KindPlayer || amount <= 0 {
+		return
+	}
+	set := z.data.Current()
+	if p.level >= set.MaxLevel() {
+		return // exp at the cap is discarded, and stays 0
+	}
+	p.exp += amount
+	if p.conn != nil {
+		p.conn.Send(&protocol.ExpGain{Amount: uint32(amount), Total: uint64(p.exp)})
+	}
+
+	levelled := false
+	for p.level < set.MaxLevel() && p.exp >= set.ExpToNext(p.level) {
+		p.exp -= set.ExpToNext(p.level)
+		p.level++
+		p.statusPoints += set.StatusPointsPerLevel
+		levelled = true
+	}
+	if levelled {
+		if p.level >= set.MaxLevel() {
+			p.exp = 0
+		}
+		z.recomputeStats(p)
+		p.HP, p.sp = p.MaxHP, p.maxSP
+		// One packet with the final level: observers play one effect however
+		// many rows a single kill crossed.
+		z.broadcastAround(p, &protocol.LevelUp{ID: uint32(p.ID), Level: uint16(p.level)}, 0)
+		z.broadcastAround(p, vitalsPacketFor(p), 0)
+		z.saveProgress(p)
+		slog.Info("level up", "map", z.MapID, "char", p.Name, "level", p.level)
+	}
+	z.sendStatus(p)
+}
+
+// onAllocStatPoint spends one status point. This is the first packet that
+// mutates a persistent character attribute from a client request while in the
+// world, and the whole guard is that statusPoints > 0 is checked here, on the
+// zone goroutine, before it is decremented: a client that sends twice spends
+// twice, which is what it asked for. Allocating while dead is allowed -- it
+// raises a ceiling, not the HP under it.
+func (z *Zone) onAllocStatPoint(c CmdAllocStatPoint) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer {
+		return
+	}
+	var stat *int
+	switch c.Stat {
+	case protocol.StatTypeST:
+		stat = &p.st
+	case protocol.StatTypeHT:
+		stat = &p.ht
+	case protocol.StatTypeDX:
+		stat = &p.dx
+	case protocol.StatTypeIQ:
+		stat = &p.iq
+	default:
+		// The value is attacker-controlled; anything the schema does not name
+		// is refused rather than mapped onto something.
+		z.refuse(p, 20, "no such stat")
+		return
+	}
+	if p.statusPoints <= 0 {
+		z.refuse(p, 21, "no status points to spend")
+		return
+	}
+	if *stat >= z.data.Current().MaxStatValue {
+		z.refuse(p, 22, "that stat is at its cap")
+		return
+	}
+	p.statusPoints--
+	*stat++
+	z.recomputeStats(p)
+	z.saveProgress(p)
+	z.sendStatus(p)
+	// HT and IQ move a maximum everyone can see on the health bar.
+	if c.Stat == protocol.StatTypeHT || c.Stat == protocol.StatTypeIQ {
+		z.broadcastAround(p, vitalsPacketFor(p), 0)
 	}
 }
 
@@ -641,6 +742,8 @@ func (z *Zone) handleReply(res persist.Result) {
 		z.onDropCommitted(r)
 	case persist.PickupResult:
 		z.onPickupCommitted(r)
+	case persist.ProgressResult:
+		z.onProgressRefused(r)
 	}
 }
 
@@ -711,14 +814,27 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 	z.refreshWeapon(player)
 }
 
-// refreshWeapon re-runs auto-equip and, if the result changed, tells everyone
-// who can see this player so their attack animation switches without a respawn.
+// refreshWeapon re-runs auto-equip and, if the item changed, re-derives the
+// attack numbers and tells everyone who can see this player so their attack
+// animation switches without a respawn. The comparison is on the item, not on
+// the weapon type: two swords of different damage share an animation set but
+// not an attack value.
 func (z *Zone) refreshWeapon(player *Entity) {
-	next := bestWeapon(z.data.Current(), player.inventory)
-	if next == player.Weapon {
+	set := z.data.Current()
+	vnum, next := 0, WeaponUnarmed
+	if item := bestWeaponItem(set, player.inventory); item != nil {
+		vnum, next = item.Vnum, ParseWeaponType(item.WeaponType)
+	}
+	if vnum == player.weaponVnum {
 		return
 	}
-	player.Weapon = next
+	typeChanged := next != player.Weapon
+	player.weaponVnum, player.Weapon = vnum, next
+	z.recomputeStats(player)
+	z.sendStatus(player)
+	if !typeChanged {
+		return
+	}
 	// exclude 0 means "exclude nobody", so this reaches the wielder too and
 	// their own animation set switches along with everyone else's view of it.
 	z.broadcastAround(player, &protocol.EntityWeapon{

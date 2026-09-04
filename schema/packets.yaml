@@ -9,6 +9,24 @@
 #
 # Scalar types: u8 u16 u32 u64 i16 i32 i64 f32 bool string
 # `array: <StructName>` is a u16-length-prefixed list of a struct declared below.
+# `enum: <EnumName>` on a u8 field ties it to one of the enums declared below.
+# It changes nothing on the wire; both codecs get named constants for the values
+# (Go `protocol.RespawnTypeTown`, GDScript `Packets.RESPAWN_TYPE_TOWN`), and the
+# Go side gets `protocol.RespawnTypeName`, whose membership is the validity check
+# for a value that arrived off the wire.
+
+enums:
+  # RespawnReq.type: where a dead character comes back.
+  - {name: RespawnType, values: [
+      {name: here, value: 0},
+      {name: town, value: 1}]}
+
+  # AllocStatPoint.stat: the four status points a level grants.
+  - {name: StatType, values: [
+      {name: st, value: 0},
+      {name: ht, value: 1},
+      {name: dx, value: 2},
+      {name: iq, value: 3}]}
 
 structs:
   CharSummary:
@@ -68,7 +86,13 @@ packets:
       {name: ground_id, type: u32}]}
 
   - {name: RespawnReq, opcode: 0x010A, dir: c2s, fields: [
-      {name: type, type: u8}]}
+      {name: type, type: u8, enum: RespawnType}]}
+
+  # Spends one status point on one stat. The server checks `points > 0` and the
+  # per-stat cap on the zone goroutine before it decrements; a client that sends
+  # this twice is spending twice, which is what it asked for.
+  - {name: AllocStatPoint, opcode: 0x010B, dir: c2s, fields: [
+      {name: stat, type: u8, enum: StatType}]}
 
   - {name: Ping, opcode: 0x0109, dir: c2s, fields: [
       {name: client_time, type: u64}]}
@@ -143,6 +167,8 @@ packets:
       {name: x, type: f32},
       {name: y, type: f32}]}
 
+  # damage is always positive. Regeneration and revival used to travel here as
+  # a negative value; they are VitalsUpdate now.
   - {name: Damage, opcode: 0x020A, dir: s2c, fields: [
       {name: attacker_id, type: u32},
       {name: target_id, type: u32},
@@ -187,6 +213,46 @@ packets:
   - {name: SetInvisible, opcode: 0x0213, dir: s2c, fields: [
       {name: id, type: u32},
       {name: invisible, type: bool}]}
+
+  # Sent to the killer only. total is progress within the current level, which
+  # is what the character's exp means everywhere: it is reduced by the level's
+  # requirement on level-up rather than accumulating for life.
+  - {name: ExpGain, opcode: 0x0214, dir: s2c, fields: [
+      {name: amount, type: u32},
+      {name: total, type: u64}]}
+
+  # Broadcast around the player so observers see the effect. One packet per
+  # award carrying the final level, even when one kill crosses several.
+  - {name: LevelUp, opcode: 0x0215, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: level, type: u16}]}
+
+  # Current and maximum HP/SP for any entity: regeneration, revival, level-up,
+  # a stat allocation that raised a maximum, and once on entering the world so
+  # the client learns its SP (EnterWorld carries HP only). sp and max_sp are 0
+  # for mobs.
+  - {name: VitalsUpdate, opcode: 0x0216, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: hp, type: i32},
+      {name: max_hp, type: i32},
+      {name: sp, type: i32},
+      {name: max_sp, type: i32}]}
+
+  # The status window, sent to its owner only: on entering the world, after
+  # every exp change, after a stat allocation and after the equipped weapon
+  # changes. exp_next is the requirement for the current level, 0 at the cap.
+  - {name: StatusUpdate, opcode: 0x0217, dir: s2c, fields: [
+      {name: level, type: u16},
+      {name: exp, type: u64},
+      {name: exp_next, type: u64},
+      {name: st, type: u16},
+      {name: ht, type: u16},
+      {name: dx, type: u16},
+      {name: iq, type: u16},
+      {name: points, type: u16},
+      {name: attack_min, type: i32},
+      {name: attack_max, type: i32},
+      {name: defense, type: i32}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per
   # packet, and `Error` is a built-in global enum in GDScript.

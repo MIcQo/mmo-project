@@ -86,8 +86,25 @@ type Entity struct {
 	accountID   int64
 	level       int
 	lastMoveSeq uint32
-	moveBudget  float32 // world units of movement banked, refilled per tick
-	movesInTick int
+
+	// --- player progression (see stats.go) ---
+	st, ht, dx, iq int
+	statusPoints   int
+	exp            int64
+	sp, maxSP      int
+	// stats is the derived set; recomputeStats is its only writer.
+	stats Stats
+	// weaponVnum is the item behind Weapon, 0 when unarmed. Two weapons of one
+	// type differ in damage, so auto-equip compares on this, not on Weapon.
+	weaponVnum int
+	// progressVersion guards the critical progress write; see
+	// db.SaveCharacterProgress. It only ever goes up.
+	progressVersion int64
+	// progressDirty marks a progress write the queue refused. The next
+	// checkpoint retries the full snapshot instead of the lossy write.
+	progressDirty bool
+	moveBudget    float32 // world units of movement banked, refilled per tick
+	movesInTick   int
 	// pendingPickups guards against a client spamming PICKUP on one drop while
 	// the transaction for it is still in flight.
 	pendingPickups map[int64]bool
@@ -119,6 +136,25 @@ type Entity struct {
 	// expiresAt is when this drop despawns. The zero value means never, which is
 	// what a row written before drops had a lifetime looks like.
 	expiresAt time.Time
+}
+
+// progressState is the live progression an evicted entity hands to the entity
+// that replaces it on a reconnect. See Zone.onEnter for why the row is not
+// re-read instead.
+type progressState struct {
+	x, y                                float32
+	level, st, ht, dx, iq, statusPoints int
+	exp                                 int64
+	hp, sp                              int
+	version                             int64
+}
+
+func (e *Entity) progress() progressState {
+	return progressState{
+		x: e.X, y: e.Y, level: e.level, st: e.st, ht: e.ht, dx: e.dx, iq: e.iq,
+		statusPoints: e.statusPoints, exp: e.exp, hp: e.HP, sp: e.sp,
+		version: e.progressVersion,
+	}
 }
 
 // invisible reports whether a restart-here grace period is still running. The

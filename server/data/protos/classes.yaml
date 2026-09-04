@@ -1,0 +1,85 @@
+# Per-class progression: starting status points and the coefficients the
+# server derives combat stats from. Loaded into gamedata and validated at boot.
+#
+# Class id = appearance / 2. The eight player models are ordered class-major
+# (Warrior M/F, Assassin M/F, Sura M/F, Shaman M/F), which is the wire contract
+# CreateCharacter.appearance, CharSelect.gd and EntityView.PLAYER_MODELS share.
+# world.ClassOf is the one place that division lives. Exactly four classes with
+# ids 0..3 are required.
+#
+# Derived stats (server/internal/world/stats.go), all integer arithmetic:
+#   max_hp     = base_hp + ht*hp_per_ht + level*hp_per_level
+#   max_sp     = base_sp + iq*sp_per_iq + level*sp_per_level
+#   attack     = level*2 + (attack.st*st + attack.ht*ht + attack.dx*dx + attack.iq*iq) / attack.div
+#   defense    = level   + (defense.st*st + ... ) / defense.div
+#   attack_min = attack + equipped weapon's attack_min (items.yaml); unarmed adds 0
+#   attack_max = attack + equipped weapon's attack_max
+# Level-up restores HP and SP to full and grants status_points_per_level points;
+# no stat may be raised past max_stat.
+#
+# Every number below is a best-recall transcription of the classic
+# JobInitialPoints table and is marked [verify]; tune here, not in Go.
+
+status_points_per_level: 3   # [verify]
+max_stat: 90                 # per-stat cap [verify]
+
+classes:
+  - id: 0
+    name: Warrior
+    st: 6            # [verify]
+    ht: 4
+    dx: 3
+    iq: 3
+    base_hp: 600
+    base_sp: 200
+    hp_per_ht: 40
+    sp_per_iq: 20
+    hp_per_level: 36
+    sp_per_level: 44
+    attack: {st: 2, ht: 0, dx: 1, iq: 0, div: 3}    # (2*ST + DX) / 3 [verify]
+    defense: {st: 0, ht: 4, dx: 0, iq: 0, div: 5}   # HT * 0.8 [verify]
+
+  - id: 1
+    name: Assassin
+    st: 4            # [verify]
+    ht: 3
+    dx: 6
+    iq: 3
+    base_hp: 650
+    base_sp: 200
+    hp_per_ht: 40
+    sp_per_iq: 20
+    hp_per_level: 36
+    sp_per_level: 44
+    attack: {st: 2, ht: 0, dx: 4, iq: 0, div: 6}    # (4*DX + 2*ST) / 6 [verify]
+    defense: {st: 0, ht: 4, dx: 0, iq: 0, div: 5}   # HT * 0.8 [verify]
+
+  - id: 2
+    name: Sura
+    st: 5            # [verify]
+    ht: 3
+    dx: 3
+    iq: 5
+    base_hp: 650
+    base_sp: 200
+    hp_per_ht: 40
+    sp_per_iq: 20
+    hp_per_level: 36
+    sp_per_level: 44
+    attack: {st: 2, ht: 0, dx: 1, iq: 0, div: 3}    # (2*ST + DX) / 3 [verify]
+    defense: {st: 0, ht: 4, dx: 0, iq: 0, div: 5}   # HT * 0.8 [verify]
+
+  - id: 3
+    name: Shaman
+    st: 3            # [verify]
+    ht: 4
+    dx: 3
+    iq: 6
+    base_hp: 700
+    base_sp: 200
+    hp_per_ht: 40
+    sp_per_iq: 20
+    hp_per_level: 36
+    sp_per_level: 44
+    attack: {st: 0, ht: 0, dx: 1, iq: 2, div: 3}    # (2*IQ + DX) / 3 [verify]
+    defense: {st: 0, ht: 4, dx: 0, iq: 0, div: 5}   # HT * 0.8 [verify]
