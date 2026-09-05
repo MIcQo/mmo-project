@@ -54,6 +54,22 @@ var _send_accum := 0.0
 var _target_id := 0
 var _next_attack_time := 0.0
 
+# Click-to-move. Metin2 is a click-to-move game; WASD stays because its debug
+# value is real, and because a path is the one thing that cannot be steered
+# around an obstacle the server knows about and the path did not.
+#
+# _astar is null when the server sent no usable grid -- an old server, or a
+# grid that disagreed with EnterWorld. Everything here checks for that and the
+# client falls back to keyboard movement rather than refusing to play.
+var _astar: AStarGrid2D = null
+var _path: PackedVector2Array = PackedVector2Array()
+var _path_index := 0
+# Held left mouse repeats the attack, which is the other half of the Metin2
+# idiom. It is set when the press lands on something attackable, not on any
+# press, so holding the button while walking does not swing at nothing.
+var _mouse_attacking := false
+var _tile_size := 1.0
+
 var _rig: Node3D
 var _camera: Camera3D
 var _inventory_label: Label
@@ -91,8 +107,10 @@ func _ready() -> void:
 	_predicted = Vector2(enter_packet.x, enter_packet.y)
 	_last_correction = _predicted
 
+	_tile_size = enter_packet.tile_size
 	_build_ground(enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size)
 	_build_lighting()
+	_build_navigation()
 
 	_rig = OrbitCamera.new() as Node3D
 	add_child(_rig)
@@ -161,6 +179,116 @@ void fragment() {
 	mat.set_shader_parameter("tile_size", tile_size)
 	ground.material_override = mat
 	add_child(ground)
+
+
+# _build_navigation turns the collision grid the server sent into a path graph.
+#
+# The grid arrived before EnterWorld and was reassembled onto the Net singleton,
+# so it is already here by the time this scene exists. It is checked against
+# EnterWorld rather than trusted: a grid for another map, or of another size,
+# would produce paths that look plausible and walk into walls, and a silent
+# wrong answer is worse than no click-to-move at all.
+func _build_navigation() -> void:
+	if not Net.has_map_grid():
+		_log("No collision grid received: click-to-move is off, use WASD.")
+		return
+	if Net.map_id != enter_packet.map_id \
+			or Net.map_width != enter_packet.map_w \
+			or Net.map_height != enter_packet.map_h:
+		push_warning("World: the collision grid is for map %d at %dx%d but EnterWorld says map %d at %dx%d"
+			% [Net.map_id, Net.map_width, Net.map_height,
+				enter_packet.map_id, enter_packet.map_w, enter_packet.map_h])
+		_log("The collision grid does not match this map: click-to-move is off.")
+		return
+
+	var grid := AStarGrid2D.new()
+	grid.region = Rect2i(0, 0, Net.map_width, Net.map_height)
+	grid.cell_size = Vector2(_tile_size, _tile_size)
+	# Waypoints should be tile centres, not corners: a path along the corners
+	# hugs the walls it is meant to clear.
+	grid.offset = Vector2(_tile_size * 0.5, _tile_size * 0.5)
+	# The default diagonal mode will cut the corner between two solid tiles.
+	# Both endpoints of that step are walkable, so the path looks legal -- but
+	# movement is sent ten times a second in sub-tile increments, and an
+	# intermediate position lands inside the wall. The server answers with a
+	# MoveCorrect, the correction cancels the path, and the player re-paths into
+	# the same corner. It reads as lag rather than as a bug.
+	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE
+	grid.update()
+
+	# Indexed straight into the byte array: this runs over every tile on the map
+	# once, and a helper call per tile is the difference between a hitch and a
+	# stall on a 512x512 grid.
+	var attrs := Net.map_attrs
+	var blocked := Packets.TILE_ATTR_BLOCKED
+	var i := 0
+	var solid := 0
+	for ty in Net.map_height:
+		for tx in Net.map_width:
+			if attrs[i] & blocked:
+				grid.set_point_solid(Vector2i(tx, ty))
+				solid += 1
+			i += 1
+
+	_astar = grid
+	print("World: navigation ready, %dx%d tiles, %d blocked" % [Net.map_width, Net.map_height, solid])
+
+
+# _tile_of converts a server position to its tile coordinate, the same floor the
+# server's CollisionMap.TileOf does.
+func _tile_of(p: Vector2) -> Vector2i:
+	return Vector2i(int(floor(p.x / _tile_size)), int(floor(p.y / _tile_size)))
+
+
+# _walk_to plots a path to a point and starts following it. A destination inside
+# a wall is refused rather than approximated -- walking "towards" an unreachable
+# click and stopping short looks like the click was ignored anyway, and this way
+# the log says why.
+func _walk_to(dest: Vector2) -> void:
+	_clear_path()
+	if _astar == null or _local == null or _local.hp <= 0:
+		return
+	var from := _tile_of(_predicted)
+	var to := _tile_of(dest)
+	if not _astar.is_in_boundsv(to) or _astar.is_point_solid(to):
+		return
+	if not _astar.is_in_boundsv(from):
+		return
+	# Standing inside a solid tile is possible for one frame after a map change
+	# or a correction; AStarGrid2D refuses to path from one.
+	if _astar.is_point_solid(from):
+		return
+
+	var points := _astar.get_point_path(from, to)
+	if points.size() < 2:
+		return
+	_path = PackedVector2Array()
+	# Skip the first waypoint: it is the centre of the tile already occupied, and
+	# stepping to it first makes every path start with a small backwards shuffle.
+	for idx in range(1, points.size()):
+		_path.append(Vector2(points[idx].x, points[idx].y))
+	# Finish on the point actually clicked rather than on the last tile centre.
+	_path[_path.size() - 1] = dest
+	_path_index = 0
+
+
+func _clear_path() -> void:
+	_path = PackedVector2Array()
+	_path_index = 0
+
+
+# _ground_point projects a screen position onto the ground and returns it in the
+# server's 2D coordinates, or null when the ray points at the sky.
+func _ground_point(screen_pos: Vector2):
+	var origin := _camera.project_ray_origin(screen_pos)
+	var dir := _camera.project_ray_normal(screen_pos)
+	if absf(dir.y) < 0.0001:
+		return null
+	var t := -origin.y / dir.y
+	if t <= 0.0:
+		return null
+	var hit := origin + dir * t
+	return Vector2(hit.x, hit.z)
 
 
 func _build_lighting() -> void:
@@ -356,6 +484,13 @@ func _predict_local_movement(delta: float) -> void:
 	var advance := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 
 	var direction: Vector2 = _rig.right2d() * strafe + _rig.forward2d() * advance
+	if direction.length_squared() > 0.0:
+		# The keyboard always wins. A player who reaches for WASD has stopped
+		# agreeing with wherever the path was going.
+		_clear_path()
+	else:
+		direction = _path_direction(delta)
+
 	var moving: bool = direction.length_squared() > 0.0
 	if moving:
 		direction = direction.normalized()
@@ -384,9 +519,35 @@ func _predict_local_movement(delta: float) -> void:
 	Net.send(pkt)
 
 
+# _path_direction returns the unit direction to steer in, or a zero vector when
+# the path is finished. It only ever *reports* a direction: the caller owns the
+# step, and moving the predicted position here as well would spend this frame's
+# travel twice and outrun the server's speed budget, which comes straight back
+# as a MoveCorrect.
+#
+# Waypoints already within one frame's reach are skipped rather than steered to,
+# so a run of short segments around a corner does not cost one frame each.
+func _path_direction(delta: float) -> Vector2:
+	if _path.is_empty():
+		return Vector2.ZERO
+	var reach := maxf(MOVE_SPEED * delta, 0.05)
+	while _path_index < _path.size():
+		var to_target: Vector2 = _path[_path_index] - _predicted
+		if to_target.length() > reach:
+			return to_target.normalized()
+		_path_index += 1
+	_clear_path()
+	return Vector2.ZERO
+
+
 func _handle_action_keys() -> void:
 	if Input.is_action_pressed("attack"):
 		_attack_current_target(Input.is_action_just_pressed("attack"))
+	elif _mouse_attacking:
+		# Holding the left button on something attackable keeps swinging at it,
+		# which is how Metin2 plays. The press itself already reported whether
+		# the target was in reach, so this half stays quiet.
+		_attack_current_target(false)
 	if Input.is_action_just_pressed("pickup"):
 		_loot_nearest()
 	if Input.is_action_just_pressed("target_next"):
@@ -515,21 +676,36 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
-	if not mb.pressed or mb.button_index != MOUSE_BUTTON_LEFT:
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if not mb.pressed:
+		_mouse_attacking = false
 		return
 
+	# Three outcomes, in the order Metin2 resolves them: a click on something
+	# attackable targets it and starts swinging, a click on a drop loots it, and
+	# a click on open ground walks there.
 	var picked := _pick_entity(mb.position)
-	if picked == null:
-		_set_target(0)
-		return
-	if picked.kind == KIND_GROUND:
+	if picked != null and picked.kind == KIND_GROUND:
 		var pickup := Packets.Pickup.new()
 		pickup.ground_id = picked.entity_id
 		Net.send(pickup)
 		if _local != null:
 			_local.play_pickup()
-	elif picked.entity_id != _local_id:
+		return
+	if picked != null and picked.entity_id != _local_id:
 		_set_target(picked.entity_id)
+		_mouse_attacking = _is_attackable_kind(picked.kind)
+		if _mouse_attacking:
+			_clear_path()
+			_attack_current_target(true)
+		return
+
+	# Nothing under the cursor: walk there.
+	_set_target(0)
+	var dest = _ground_point(mb.position)
+	if dest != null:
+		_walk_to(dest)
 
 
 func _set_target(id: int) -> void:
@@ -602,6 +778,9 @@ func _on_move_corrected(pkt) -> void:
 	_predicted = Vector2(pkt.x, pkt.y)
 	_last_correction = _predicted
 	_corrections += 1
+	# The path led somewhere the server would not allow. Following the rest of it
+	# would walk straight back into the same refusal.
+	_clear_path()
 	if _local != null:
 		_local.position = _world_pos(_predicted)
 
