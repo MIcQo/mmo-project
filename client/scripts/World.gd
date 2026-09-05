@@ -355,18 +355,24 @@ func _walk_to(dest: Vector2) -> void:
 		return
 
 	var points := _astar.get_point_path(from, to)
-	if points.size() < 2:
-		# No route exists -- the destination is open but walled off from here.
-		if _tile_of(_predicted) != to:
-			_log("You cannot get there from here.")
+	if points.is_empty():
+		# The destination is walkable but walled off from where we stand.
+		_log("You cannot get there from here.")
 		return
+
 	_path = PackedVector2Array()
 	# Skip the first waypoint: it is the centre of the tile already occupied, and
 	# stepping to it first makes every path start with a small backwards shuffle.
 	for idx in range(1, points.size()):
 		_path.append(Vector2(points[idx].x, points[idx].y))
-	# Finish on the point actually clicked rather than on the last tile centre.
-	_path[_path.size() - 1] = dest
+	if _path.is_empty():
+		# A click inside the tile already occupied has no second waypoint. Walk
+		# to it anyway: a short step is what was asked for, and refusing it makes
+		# nearby clicks look broken.
+		_path.append(dest)
+	else:
+		# Finish on the point actually clicked, not on the last tile centre.
+		_path[_path.size() - 1] = dest
 	_path_index = 0
 
 
