@@ -2,7 +2,7 @@ package e2e
 
 import (
 	"bytes"
-	"compress/flate"
+	"compress/zlib"
 	"context"
 	"fmt"
 	"io"
@@ -98,7 +98,7 @@ func TestTheCollisionGridArrivesBeforeEnterWorld(t *testing.T) {
 	for _, ch := range chunks {
 		stream = append(stream, ch.Data...)
 	}
-	got, err := io.ReadAll(flate.NewReader(bytes.NewReader(stream)))
+	got, err := io.ReadAll(mustZlibReader(t, stream))
 	if err != nil {
 		t.Fatalf("inflate the reassembled grid: %v", err)
 	}
@@ -129,6 +129,15 @@ func TestTheCollisionGridArrivesBeforeEnterWorld(t *testing.T) {
 	if at(204, 100)&protocol.TileAttrWater == 0 {
 		t.Error("the river is not marked water in the grid the client received")
 	}
+}
+
+func mustZlibReader(t *testing.T, stream []byte) io.Reader {
+	t.Helper()
+	r, err := zlib.NewReader(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatalf("open the compressed stream: %v", err)
+	}
+	return r
 }
 
 // loadServerGrid reads the same file the server booted from, so the comparison

@@ -353,9 +353,15 @@ func _absorb_map_chunk(pkt) -> void:
 	if _map_next < _map_expected:
 		return
 
-	# The server deflates a raw stream (Go compress/flate), which is what
-	# COMPRESSION_DEFLATE decodes. The uncompressed size has to be supplied, and
-	# it is total_len -- that is the only reason the field is on the wire.
+	# COMPRESSION_DEFLATE is zlib at windowBits 15: it wants the zlib header and
+	# the adler32 trailer, which is why the server uses Go's compress/zlib and
+	# not compress/flate. Handed a raw deflate stream this returns an empty
+	# array and no error, which is indistinguishable from an empty map -- hence
+	# the size check below, and hence this being the assertion the headless
+	# client test exists for.
+	#
+	# The uncompressed size has to be supplied, and it is total_len. That is the
+	# only reason the field is on the wire.
 	var inflated := _map_stream.decompress(_map_total_len, FileAccess.COMPRESSION_DEFLATE)
 	_map_stream = PackedByteArray()
 	if inflated.size() != map_width * map_height:

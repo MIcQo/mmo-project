@@ -2,7 +2,7 @@ package world
 
 import (
 	"bytes"
-	"compress/flate"
+	"compress/zlib"
 	"io"
 	"testing"
 
@@ -45,6 +45,15 @@ func incompressibleGrid(w, h int, seed uint32) *CollisionMap {
 	return m
 }
 
+func mustZlibReader(t *testing.T, stream []byte) io.Reader {
+	t.Helper()
+	r, err := zlib.NewReader(bytes.NewReader(stream))
+	if err != nil {
+		t.Fatalf("open the compressed stream: %v", err)
+	}
+	return r
+}
+
 // inflateChunks is the client's half of the contract, in Go: concatenate every
 // chunk in order and inflate once.
 func inflateChunks(t *testing.T, chunks []*protocol.MapData) []byte {
@@ -59,7 +68,7 @@ func inflateChunks(t *testing.T, chunks []*protocol.MapData) []byte {
 		}
 		stream = append(stream, c.Data...)
 	}
-	out, err := io.ReadAll(flate.NewReader(bytes.NewReader(stream)))
+	out, err := io.ReadAll(mustZlibReader(t, stream))
 	if err != nil {
 		t.Fatalf("inflate: %v", err)
 	}
@@ -144,5 +153,34 @@ func TestPackedChunksDoNotAliasTheLiveMap(t *testing.T) {
 	}
 	if m.AttrAt(5, 5)&AttrBlocked == 0 {
 		t.Fatal("SetAttr did not take effect, so this test proved nothing")
+	}
+}
+
+// Godot inflates this stream with COMPRESSION_DEFLATE, which is zlib at
+// windowBits 15 -- it wants the zlib header and the adler32 trailer. Handed a
+// raw compress/flate stream it returns an empty array, and it does so without
+// an error the client can distinguish from an empty map.
+//
+// Go cannot tell the two apart: compress/flate round-trips its own output
+// perfectly, so every test above would still pass. This asserts the wrapper
+// itself, and is the cheap half of the guard -- the Godot smoke test is the
+// other half, and the only thing that proves the two inflaters actually agree.
+func TestTheStreamIsZlibWrapped(t *testing.T) {
+	chunks, err := BuildMapChunks(gridForTest(t, 32, 32))
+	if err != nil {
+		t.Fatalf("BuildMapChunks: %v", err)
+	}
+	head := chunks[0].Data
+	if len(head) < 2 {
+		t.Fatal("the stream is too short to carry a zlib header")
+	}
+	// CMF: deflate compression method in the low nibble, and CMF*256+FLG must
+	// be a multiple of 31.
+	if head[0]&0x0f != 8 {
+		t.Fatalf("stream starts %#x %#x, which is not zlib -- Godot's "+
+			"COMPRESSION_DEFLATE will inflate it to nothing", head[0], head[1])
+	}
+	if (uint16(head[0])<<8|uint16(head[1]))%31 != 0 {
+		t.Fatalf("zlib header check failed for %#x %#x", head[0], head[1])
 	}
 }

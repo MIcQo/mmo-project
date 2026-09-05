@@ -2,7 +2,7 @@ package world
 
 import (
 	"bytes"
-	"compress/flate"
+	"compress/zlib"
 	"fmt"
 
 	"mmo/server/internal/protocol"
@@ -37,16 +37,22 @@ func BuildMapChunks(m *CollisionMap) ([]*protocol.MapData, error) {
 			m.MapID, len(attrs), m.Width, m.Height)
 	}
 
+	// zlib, not raw deflate. Godot's PackedByteArray.decompress with
+	// COMPRESSION_DEFLATE runs zlib at windowBits 15, which means it wants the
+	// two-byte zlib header and the trailing adler32 -- handed a raw stream from
+	// compress/flate it returns an empty array and no error the client can act
+	// on. Nothing in Go notices the difference, so TestTheStreamIsZlibWrapped
+	// and the Godot smoke test are what hold this decision in place.
 	var buf bytes.Buffer
-	zw, err := flate.NewWriter(&buf, flate.BestCompression)
+	zw, err := zlib.NewWriterLevel(&buf, zlib.BestCompression)
 	if err != nil {
-		return nil, fmt.Errorf("map %d: deflate: %w", m.MapID, err)
+		return nil, fmt.Errorf("map %d: compress: %w", m.MapID, err)
 	}
 	if _, err := zw.Write(attrs); err != nil {
-		return nil, fmt.Errorf("map %d: deflate: %w", m.MapID, err)
+		return nil, fmt.Errorf("map %d: compress: %w", m.MapID, err)
 	}
 	if err := zw.Close(); err != nil {
-		return nil, fmt.Errorf("map %d: deflate: %w", m.MapID, err)
+		return nil, fmt.Errorf("map %d: compress: %w", m.MapID, err)
 	}
 	compressed := buf.Bytes()
 
