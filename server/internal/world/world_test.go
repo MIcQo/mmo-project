@@ -480,6 +480,28 @@ func TestMirroredConstantsAgree(t *testing.T) {
 		t.Fatalf("schema/packets.yaml declares %d entity kinds and this test knows %d",
 			len(protocol.EntityKindName), len(kinds))
 	}
+	// The tile attribute bits are declared twice for the same reason: the client
+	// now receives the grid itself and reads these bits out of it, so a value
+	// that disagreed would make it path through a wall or refuse open ground.
+	attrs := []struct {
+		name  string
+		world byte
+		wire  uint8
+	}{
+		{"blocked", AttrBlocked, protocol.TileAttrBlocked},
+		{"water", AttrWater, protocol.TileAttrWater},
+		{"safezone", AttrSafezone, protocol.TileAttrSafezone},
+	}
+	for _, a := range attrs {
+		if a.world != a.wire {
+			t.Errorf("tile attribute %q is %d in world and %d on the wire",
+				a.name, a.world, a.wire)
+		}
+	}
+	if len(protocol.TileAttrName) != len(attrs) {
+		t.Fatalf("schema/packets.yaml declares %d tile attributes and this test knows %d",
+			len(protocol.TileAttrName), len(attrs))
+	}
 }
 
 // ---------------------------------------------------------------- stop packets

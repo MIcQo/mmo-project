@@ -129,11 +129,21 @@ type Zone struct {
 
 	coll *CollisionMap
 	grid *Grid
-	slab *Slab
-	data *gamedata.Store
-	wr   *persist.Writer
-	pool *pgxpool.Pool
-	rng  *rand.Rand
+
+	// The collision grid, deflated and encoded into finished frames once at
+	// construction. Frames rather than packets: Conn.Send re-encodes and copies
+	// on the *calling* goroutine, which for an arriving player is this one, so
+	// handing it packets would put a fresh encode of the whole grid on the zone
+	// goroutine at every login. This is the encode-once idiom broadcastToCells
+	// already uses. Nil when the grid could not be packed, which is logged at
+	// boot and leaves the client on its flat fallback rather than refusing the
+	// login.
+	mapFrames [][]byte
+	slab      *Slab
+	data      *gamedata.Store
+	wr        *persist.Writer
+	pool      *pgxpool.Pool
+	rng       *rand.Rand
 
 	// groundTTL is how long a drop lies where it fell. Configurable so the e2e
 	// suite can watch one expire without the durability tests, which restart the
@@ -197,10 +207,33 @@ type waveReq struct {
 func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Writer,
 	pool *pgxpool.Pool, tick time.Duration, capacity int, groundTTL time.Duration) *Zone {
 
+	// Pack the grid once, here, rather than per login: it is 262 KB for map01
+	// and 150 arriving loadtest clients must not each pay for deflating it, nor
+	// for re-encoding the frames. A failure is not fatal -- the client falls
+	// back to a flat plane and loses click-to-move, which is worth strictly more
+	// than a zone that will not boot.
+	var frames [][]byte
+	chunks, err := BuildMapChunks(coll)
+	if err != nil {
+		slog.Error("zone: could not pack the collision grid for the client",
+			"map", mapID, "err", err)
+	}
+	for _, chunk := range chunks {
+		frame, err := inet.EncodeShared(chunk)
+		if err != nil {
+			slog.Error("zone: could not encode a collision grid chunk",
+				"map", mapID, "chunk", chunk.Chunk, "err", err)
+			frames = nil
+			break
+		}
+		frames = append(frames, frame)
+	}
+
 	return &Zone{
 		MapID:     mapID,
 		groundTTL: groundTTL,
 		coll:      coll,
+		mapFrames: frames,
 		grid:      NewGrid(coll.Width, coll.Height, coll.TileSize),
 		slab:      NewSlab(capacity),
 		data:      data,
@@ -497,6 +530,14 @@ func (z *Zone) onEnter(c CmdEnter) {
 	z.grid.Add(e.cellIdx, e.ID)
 	z.byConn[c.Conn.ID] = e.ID
 	z.byChar[c.Char.ID] = e.ID
+
+	// The collision grid goes out BEFORE EnterWorld. The client needs a walkable
+	// path before it can honour a click-to-move, and it reassembles the chunks
+	// while still on the character-select screen -- the world scene that would
+	// otherwise be the listener does not exist yet.
+	for _, frame := range z.mapFrames {
+		c.Conn.SendRaw(frame)
+	}
 
 	c.Conn.Send(&protocol.EnterWorld{
 		MapID:    uint16(z.MapID),

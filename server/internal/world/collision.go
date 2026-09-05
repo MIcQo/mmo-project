@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"slices"
 )
 
 // Attribute bits, one byte per tile. The server keeps its own copy of terrain
@@ -79,6 +80,20 @@ func (m *CollisionMap) IsSafezone(x, y float32) bool {
 	tx, ty := m.TileOf(x, y)
 	return m.AttrAt(tx, ty)&AttrSafezone != 0
 }
+
+// Attrs returns a copy of the attribute bytes, row-major, one per tile.
+//
+// A copy rather than the live slice. The only caller packs these bytes for the
+// client once at zone construction, and handing out the map's own storage would
+// make every such caller a way to edit the live collision map by accident.
+//
+// It does not make the grid immutable: SetAttr still exists, and a call to it
+// after a zone has packed its chunks leaves connected clients pathing against a
+// grid the server has stopped using, with no error anywhere and a symptom --
+// walking into an invisible wall -- that reads as a server bug. Nothing outside
+// cmd/mapgen writes to a map today. If something ever needs to, it has to
+// rebuild Zone.mapFrames and re-send them in the same change.
+func (m *CollisionMap) Attrs() []byte { return slices.Clone(m.attrs) }
 
 // WorldWidth and WorldHeight give the extent in world units.
 func (m *CollisionMap) WorldWidth() float32  { return float32(m.Width) * m.TileSize }

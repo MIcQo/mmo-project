@@ -42,6 +42,17 @@ enums:
       {name: ground, value: 3},
       {name: metin, value: 4}]}
 
+  # The attribute bits in one tile of the collision grid MapData ships, mirroring
+  # world.AttrBlocked / AttrWater / AttrSafezone. Unlike the enums above this is
+  # a *bit mask*: a river tile is blocked|water = 3, so `TileAttrName` is a name
+  # table and emphatically not a validity check. Nothing puts it on the wire as a
+  # field -- it is declared here so the client stops hand-copying the constants,
+  # and world.TestMirroredConstantsAgree pins the pair.
+  - {name: TileAttr, values: [
+      {name: blocked, value: 1},
+      {name: water, value: 2},
+      {name: safezone, value: 4}]}
+
 structs:
   CharSummary:
     - {name: id, type: u64}
@@ -273,3 +284,25 @@ packets:
   - {name: ServerError, opcode: 0x0211, dir: s2c, fields: [
       {name: code, type: u16},
       {name: message, type: string}]}
+
+  # The zone's collision grid: one attribute byte per tile, deflated once at
+  # zone construction and split across as many frames as it takes. Sent
+  # immediately BEFORE EnterWorld, because the client needs a walkable path
+  # before it can accept a click-to-move, and reassembly has to be finished by
+  # the time the world scene exists.
+  #
+  # width/height ride on the packet rather than being read from EnterWorld,
+  # which has not arrived yet. total_len is the *uncompressed* byte count, which
+  # is what Godot's PackedByteArray.decompress requires; it always equals
+  # width*height and world.TestMapChunksRoundTrip pins that.
+  #
+  # data is the chunk of the deflate stream, not of the grid: the client
+  # concatenates every chunk in order and inflates once.
+  - {name: MapData, opcode: 0x0218, dir: s2c, fields: [
+      {name: map_id, type: u16},
+      {name: width, type: u16},
+      {name: height, type: u16},
+      {name: chunk, type: u16},
+      {name: chunk_count, type: u16},
+      {name: total_len, type: u32},
+      {name: data, type: bytes}]}
