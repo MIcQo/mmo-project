@@ -461,6 +461,7 @@ func play_attack() -> void:
 
 
 func play_hit() -> void:
+	_spark()
 	# A stone cannot flinch, so it flashes instead. Without this a player
 	# swinging at a metin gets no feedback at all that the hit landed.
 	if kind == KIND_METIN:
@@ -469,6 +470,69 @@ func play_hit() -> void:
 	# A hit reaction would fight with the attacker's own swing on a fast trade,
 	# so it is capped short and never interrupts a death.
 	_play_once(ANIM_HIT, 0.4)
+
+
+# _spark is the impact effect: a one-shot burst of particles at chest height.
+#
+# Deliberately NOT an animation clip and deliberately without an ANIM_ constant.
+# tools/check_assets.py collects every `const ANIM_*` out of this file and
+# requires the name to exist in every character and mob GLB; an impact effect is
+# not something a GLB carries, and giving it a constant would break
+# `make check-assets` for nothing. Same reasoning as the metin stone's flash and
+# the level-up ring.
+func _spark() -> void:
+	if _dying or not is_inside_tree():
+		return
+	var burst := GPUParticles3D.new()
+	burst.amount = 14
+	burst.lifetime = 0.35
+	burst.one_shot = true
+	burst.explosiveness = 1.0
+	burst.position.y = _label_height() * 0.45
+	burst.draw_pass_1 = _spark_mesh()
+	burst.process_material = _spark_material()
+	add_child(burst)
+	burst.emitting = true
+	# Freed by its own timer rather than left to accumulate: a mob under attack
+	# takes a hit every few hundred milliseconds for as long as the fight lasts.
+	var timer := get_tree().create_timer(burst.lifetime + 0.2)
+	timer.timeout.connect(func():
+		if is_instance_valid(burst):
+			burst.queue_free())
+
+
+func _spark_mesh() -> Mesh:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.09, 0.09)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(1.0, 0.82, 0.42)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.65, 0.25)
+	mat.emission_energy_multiplier = 2.5
+	quad.material = mat
+	return quad
+
+
+func _spark_material() -> ParticleProcessMaterial:
+	var mat := ParticleProcessMaterial.new()
+	mat.direction = Vector3(0, 1, 0)
+	mat.spread = 75.0
+	mat.initial_velocity_min = 1.4
+	mat.initial_velocity_max = 3.2
+	mat.gravity = Vector3(0, -6.5, 0)
+	mat.scale_min = 0.5
+	mat.scale_max = 1.2
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1.0, 0.88, 0.55, 1.0))
+	fade.set_color(1, Color(0.9, 0.35, 0.12, 0.0))
+	var ramp := GradientTexture1D.new()
+	ramp.gradient = fade
+	mat.color_ramp = ramp
+	return mat
 
 
 func _flash_metin() -> void:

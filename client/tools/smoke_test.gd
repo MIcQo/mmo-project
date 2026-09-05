@@ -14,6 +14,12 @@
 # are for MMO_SCREENSHOT and for a person. What is observable, and what this
 # asserts, is the scene tree and the state the network layer holds.
 #
+# Godot prints "1 ObjectDB instance was leaked at exit" on a headless run. It is
+# the audio generator the ambient pad opens against a dummy driver that never
+# produces a playback, it is one object at process teardown, and it does not
+# reproduce under --verbose. It is not a defect in the game and not something
+# this test is failing to clean up.
+#
 # The load-bearing assertion is the grid. The Go side already proves the server
 # sends map01 byte for byte -- what it structurally cannot prove is that Godot's
 # inflater agrees with Go's deflater, because that requires Godot. If the two
@@ -21,6 +27,7 @@
 extends Node
 
 const TIMEOUT := 60.0
+const SETTLE := 1.0
 
 # mapgen's landmark constants. The e2e suite walks into these by coordinate and
 # so does this: if they move in server/cmd/mapgen/main.go, they move here.
@@ -29,6 +36,12 @@ const ROCK_TILE := Vector2i(150, 128)
 const RIVER_TILE := Vector2i(204, 100)
 
 var _elapsed := 0.0
+# When the world scene first appeared. The settle window is measured from here
+# rather than from process start: EnterWorld, StatusUpdate and VitalsUpdate
+# arrive together, but how long the login before them takes is not fixed, and a
+# window measured from start turns a slow handshake into a failed assertion
+# about the HUD.
+var _world_seen_at := -1.0
 var _done := false
 # Anything the server refused on the way in. Without this a rejected name or a
 # duplicate account is indistinguishable from a hung connection: both are just
@@ -62,9 +75,12 @@ func _process(delta: float) -> void:
 		if _elapsed >= TIMEOUT:
 			_fail("never reached the world in %.0fs (login or character select stalled)" % TIMEOUT)
 		return
+	if _world_seen_at < 0.0:
+		_world_seen_at = _elapsed
 
-	# One extra beat after World._ready so deferred construction has settled.
-	if _elapsed < 0.5:
+	# A beat after World._ready, so deferred construction and the packets that
+	# follow EnterWorld have both landed.
+	if _elapsed - _world_seen_at < SETTLE:
 		return
 
 	_done = true
@@ -104,6 +120,8 @@ func _run(world: Node) -> void:
 	# ---- the client turned that grid into something it can path on --------
 	if world.get("_astar") == null:
 		failures.append("no AStarGrid2D was built from the grid")
+	else:
+		failures.append_array(_check_pathing(world))
 
 	# ---- the local player exists -------------------------------------------
 	if world.get("_local") == null:
@@ -188,6 +206,14 @@ func _run(world: Node) -> void:
 	if world.get_node_or_null("Town") == null:
 		failures.append("the town was not built around the safezone")
 
+	# The ambient pad generates into an AudioStreamGeneratorPlayback held across
+	# frames, and a tree torn down while it is alive makes Godot report a leaked
+	# ObjectDB instance at exit. Stopping it here rather than relying on
+	# _exit_tree, which runs after the check that prints the warning.
+	var sfx = world.get("_sfx")
+	if sfx != null:
+		sfx.stop_ambient()
+
 	if failures.is_empty():
 		print("\nclient smoke test OK -- grid %dx%d, terrain, HUD and local player all present"
 			% [Net.map_width, Net.map_height])
@@ -198,6 +224,53 @@ func _run(world: Node) -> void:
 		printerr("  FAIL  ", f)
 	printerr("\nclient smoke test: %d failure(s)" % failures.size())
 	get_tree().quit(1)
+
+
+# Click-to-move is the feature the whole wire change exists for, and asserting
+# that an AStarGrid2D was constructed says nothing about whether it works.
+#
+# These drive _walk_to directly rather than synthesising a click: the click path
+# is a camera raycast, which needs a rendered frame that --headless does not
+# produce. What is testable without a renderer is everything downstream of "the
+# player asked to go there".
+func _check_pathing(world: Node) -> Array[String]:
+	var found: Array[String] = []
+	var start: Vector2 = world.get("_predicted")
+
+	# 1. A reachable destination produces a path.
+	world._walk_to(start + Vector2(10.0, 0.0))
+	var path: PackedVector2Array = world.get("_path")
+	if path.is_empty():
+		found.append("walking to open ground 10 units east produced no path")
+	elif not path[path.size() - 1].is_equal_approx(start + Vector2(10.0, 0.0)):
+		found.append("the path does not end on the point that was clicked")
+
+	# 2. The follower terminates. _path_direction skips every waypoint already
+	#    within one frame's reach, so a destination underfoot must clear the
+	#    path rather than latch and steer at it forever.
+	world._walk_to(start + Vector2(0.02, 0.0))
+	if not world.get("_path").is_empty():
+		var direction: Vector2 = world._path_direction(1.0)
+		if direction != Vector2.ZERO or not world.get("_path").is_empty():
+			found.append("a destination already underfoot did not clear the path")
+
+	# 3. A destination inside a wall is refused. The rock cluster is blocked in
+	#    the grid, so this is the same landmark the e2e suite asserts about.
+	world._walk_to(Vector2(float(ROCK_TILE.x) + 0.5, float(ROCK_TILE.y) + 0.5))
+	if not world.get("_path").is_empty():
+		found.append("a click inside the rock cluster produced a path into it")
+
+	# 4. Every waypoint of a long path is on walkable ground. This is what the
+	#    diagonal mode is for: a corner cut between two solid tiles yields a
+	#    path whose endpoints are legal and whose middle is not.
+	world._walk_to(Vector2(float(ROCK_TILE.x) + 14.0, float(ROCK_TILE.y)))
+	for point in world.get("_path"):
+		if Net.tile_blocked(int(point.x), int(point.y)):
+			found.append("a path routed through the blocked tile %d, %d" % [int(point.x), int(point.y)])
+			break
+
+	world._clear_path()
+	return found
 
 
 func _fail(reason: String) -> void:

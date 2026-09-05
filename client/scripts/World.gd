@@ -329,17 +329,23 @@ func _tile_of(p: Vector2) -> Vector2i:
 	return Vector2i(int(floor(p.x / _tile_size)), int(floor(p.y / _tile_size)))
 
 
-# _walk_to plots a path to a point and starts following it. A destination inside
-# a wall is refused rather than approximated -- walking "towards" an unreachable
-# click and stopping short looks like the click was ignored anyway, and this way
-# the log says why.
+# _walk_to plots a path to a point and starts following it.
+#
+# A destination inside a wall is refused rather than approximated, and it says
+# so: walking "towards" an unreachable click and stopping short looks like the
+# click was ignored, and so does refusing it in silence. This is the same
+# asymmetry X already handles by reporting "Nothing to pick up nearby."
 func _walk_to(dest: Vector2) -> void:
 	_clear_path()
 	if _astar == null or _local == null or _local.hp <= 0:
 		return
 	var from := _tile_of(_predicted)
 	var to := _tile_of(dest)
-	if not _astar.is_in_boundsv(to) or _astar.is_point_solid(to):
+	if not _astar.is_in_boundsv(to):
+		_log("You cannot walk off the edge of the map.")
+		return
+	if _astar.is_point_solid(to):
+		_log("There is no way through there.")
 		return
 	if not _astar.is_in_boundsv(from):
 		return
@@ -350,6 +356,9 @@ func _walk_to(dest: Vector2) -> void:
 
 	var points := _astar.get_point_path(from, to)
 	if points.size() < 2:
+		# No route exists -- the destination is open but walled off from here.
+		if _tile_of(_predicted) != to:
+			_log("You cannot get there from here.")
 		return
 	_path = PackedVector2Array()
 	# Skip the first waypoint: it is the centre of the tile already occupied, and
@@ -1119,6 +1128,7 @@ func _nearest_mob_animation() -> String:
 func _build_hud() -> void:
 	_sfx = Sfx.new()
 	add_child(_sfx)
+	_sfx.start_ambient()
 
 	_hud = HudScene.instantiate()
 	add_child(_hud)

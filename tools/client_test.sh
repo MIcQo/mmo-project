@@ -27,6 +27,11 @@ cleanup() {
 		wait "$SERVER_PID" 2>/dev/null || true
 	fi
 	rm -f "$READY"
+	# Every run registers a fresh account, so without this the dev database
+	# accumulates one per invocation forever. Best-effort: the e2e suite does
+	# the same DELETE from Go, and a missing docker is not a test failure.
+	docker compose exec -T postgres psql -U mmo -d mmo \
+		-c "DELETE FROM accounts WHERE username LIKE 'smoke%'" >/dev/null 2>&1 || true
 }
 trap cleanup EXIT
 

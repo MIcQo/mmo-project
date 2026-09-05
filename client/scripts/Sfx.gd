@@ -73,6 +73,76 @@ func play_pickup() -> void:
 				phase += step)
 
 
+# The ambient bed. A low drone with a fifth above it and a slow beat between two
+# detuned partials, looped by refilling the buffer as it drains -- an
+# AudioStreamGenerator holds well under a second, so a pad has to be generated
+# continuously rather than played.
+#
+# It is quiet and it is boring on purpose. Its job is to stop the world sounding
+# switched off, not to be music; real music is an asset decision that belongs
+# with the art direction.
+const AMBIENT_ROOT := 55.0
+const AMBIENT_GAIN := 0.055
+
+var _ambient: AudioStreamPlayer = null
+var _ambient_playback: AudioStreamGeneratorPlayback = null
+var _ambient_phase := 0.0
+
+
+func start_ambient() -> void:
+	if _ambient != null:
+		return
+	_ambient = AudioStreamPlayer.new()
+	var gen := AudioStreamGenerator.new()
+	gen.mix_rate = MIX_RATE
+	gen.buffer_length = 0.5
+	_ambient.stream = gen
+	add_child(_ambient)
+	_ambient.play()
+
+
+func stop_ambient() -> void:
+	# The playback reference has to be dropped explicitly. It is a RefCounted
+	# held across frames, and a tree torn down while it is alive leaves Godot
+	# reporting a leaked ObjectDB instance at exit -- which `make client-test`
+	# prints on every run, so it is not something to leave as background noise.
+	_ambient_playback = null
+	if _ambient != null:
+		_ambient.stop()
+
+
+func _exit_tree() -> void:
+	stop_ambient()
+
+
+func _process(_delta: float) -> void:
+	if _ambient == null:
+		return
+	if _ambient_playback == null:
+		# Fetched lazily rather than straight after play(): the playback does not
+		# exist until the stream has actually started, and it stays null for good
+		# in a headless run with no output device.
+		_ambient_playback = _ambient.get_stream_playback() as AudioStreamGeneratorPlayback
+		if _ambient_playback == null:
+			return
+	var playback := _ambient_playback
+	var frames := playback.get_frames_available()
+	if frames <= 0:
+		return
+	for i in frames:
+		var t := _ambient_phase / MIX_RATE
+		# Root, a fifth, and a partial detuned by a fraction of a hertz. The
+		# detune is what makes it drift instead of sitting still.
+		var sample := sin(TAU * AMBIENT_ROOT * t) * 0.6
+		sample += sin(TAU * AMBIENT_ROOT * 1.5 * t) * 0.3
+		sample += sin(TAU * (AMBIENT_ROOT * 2.0 + 0.27) * t) * 0.2
+		# A slow swell, so the level is never quite constant.
+		var swell := 0.75 + 0.25 * sin(TAU * t / 11.0)
+		var value := sample * AMBIENT_GAIN * swell
+		playback.push_frame(Vector2(value, value))
+		_ambient_phase += 1.0
+
+
 # _play fills the next free voice. A headless run has no output device and
 # get_stream_playback returns null; everything above still runs, and the caller
 # never has to care.
