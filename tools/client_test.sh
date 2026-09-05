@@ -32,6 +32,7 @@ cleanup() {
 	# the same DELETE from Go, and a missing docker is not a test failure.
 	docker compose exec -T postgres psql -U mmo -d mmo \
 		-c "DELETE FROM accounts WHERE username LIKE 'smoke%'" >/dev/null 2>&1 || true
+	rm -f /tmp/mmo-client-test-*.log 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -63,11 +64,41 @@ echo "client-test: server on $ADDR"
 # full epoch plus a pid overflows it and the run dies as an unexplained timeout
 # at character select.
 SUFFIX="$(date +%s | tail -c 7)$((RANDOM % 100))"
+USERNAME="smoke$SUFFIX"
+CHARNAME="Smoke$SUFFIX"
 
-MMO_SMOKE_TEST=1 \
-MMO_AUTOLOGIN_HOST="$ADDR" \
-MMO_AUTOLOGIN_USER="smoke$SUFFIX" \
-MMO_AUTOLOGIN_PASS="smoketest1" \
-MMO_AUTOLOGIN_REGISTER=1 \
-MMO_AUTOLOGIN_CHAR="Smoke$SUFFIX" \
-	"$GODOT" --headless --path client
+run_client() {
+	MMO_SMOKE_TEST=1 \
+	MMO_AUTOLOGIN_HOST="$ADDR" \
+	MMO_AUTOLOGIN_USER="$USERNAME" \
+	MMO_AUTOLOGIN_PASS="smoketest1" \
+	MMO_AUTOLOGIN_CHAR="$CHARNAME" \
+	MMO_AUTOLOGIN_REGISTER="$1" \
+	MMO_SMOKE_EXPECT_ARMED="${2:-0}" \
+		"$GODOT" --headless --path client
+}
+
+psql_do() {
+	docker compose exec -T postgres psql -U mmo -d mmo "$@"
+}
+
+# Pass 1 registers the account and creates the character. It asserts everything
+# it can about an unarmed character and quits.
+echo "client-test: pass 1, unarmed"
+run_client 1
+
+# Then give that character a weapon and do it again. The animation table is
+# per-weapon -- an unarmed character plays Unarmed_Idle and exercises none of
+# the weapon clips -- so a pass that only ever ran unarmed would not notice a
+# whole column of the table going missing. This is the gap that let a weapon-clip
+# regression through once.
+WEAPON_VNUM="${WEAPON_VNUM:-105}"   # Battle Axe: 2H_Melee_*, the longest clips
+CHAR_ID="$(psql_do -tAc "SELECT id FROM characters WHERE name='$CHARNAME'" | tr -d '[:space:]')"
+if [ -z "$CHAR_ID" ]; then
+	echo "client-test: character $CHARNAME was never created -- pass 1 did not reach the world" >&2
+	exit 1
+fi
+psql_do -c "INSERT INTO item_instances (vnum, count, owner_char_id, slot) VALUES ($WEAPON_VNUM, 1, $CHAR_ID, 0)" >/dev/null
+
+echo "client-test: pass 2, armed (vnum $WEAPON_VNUM)"
+run_client 0 1

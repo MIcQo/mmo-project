@@ -42,6 +42,26 @@ const (
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
+// clientOpcodes is every opcode declared `dir: c2s`. The server refuses
+// anything else *before* decoding it: an s2c opcode arriving from a client
+// is not a packet, it is a probe, and decoding one would allocate for it.
+var clientOpcodes = map[uint16]bool{
+	OpCreateAccount:   true,
+	OpLogin:           true,
+	OpCharListReq:     true,
+	OpCreateCharacter: true,
+	OpCharSelect:      true,
+	OpMove:            true,
+	OpAttack:          true,
+	OpPickup:          true,
+	OpRespawnReq:      true,
+	OpAllocStatPoint:  true,
+	OpPing:            true,
+}
+
+// IsClientPacket reports whether op is one a client is allowed to send.
+func IsClientPacket(op uint16) bool { return clientOpcodes[op] }
+
 var OpcodeName = map[uint16]string{
 	OpCreateAccount:         "CreateAccount",
 	OpLogin:                 "Login",

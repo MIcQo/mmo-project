@@ -217,3 +217,23 @@ func TestEncodeFrameRefusesAPacketThatCouldNotBeWritten(t *testing.T) {
 		t.Fatalf("the writer stayed poisoned after Reset: %v", err)
 	}
 }
+
+// Direction is declared in the schema and generated, so the server can refuse a
+// packet only it is allowed to send before decoding one. A packet added to the
+// schema in the wrong direction shows up here rather than as a probe that
+// works.
+func TestOpcodeDirectionsAreGenerated(t *testing.T) {
+	for _, op := range []uint16{OpLogin, OpMove, OpAttack, OpPickup, OpRespawnReq, OpAllocStatPoint, OpPing} {
+		if !IsClientPacket(op) {
+			t.Errorf("%s is a c2s packet but IsClientPacket says otherwise", OpcodeName[op])
+		}
+	}
+	for _, op := range []uint16{OpEnterWorld, OpSpawn, OpMapData, OpDamage, OpStatusUpdate} {
+		if IsClientPacket(op) {
+			t.Errorf("%s is s2c but IsClientPacket accepts it from a client", OpcodeName[op])
+		}
+	}
+	if IsClientPacket(0xFFFF) {
+		t.Error("an unknown opcode is accepted as a client packet")
+	}
+}

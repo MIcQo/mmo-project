@@ -302,6 +302,23 @@ func genGo(s *Schema) []byte {
 	p("")
 
 	p("// OpcodeName maps an opcode to its schema name, for logging.")
+	// Direction is in the schema; without it on the Go side the server has no
+	// way to tell a packet a client may send from one only it may send.
+	p("// clientOpcodes is every opcode declared `dir: c2s`. The server refuses")
+	p("// anything else *before* decoding it: an s2c opcode arriving from a client")
+	p("// is not a packet, it is a probe, and decoding one would allocate for it.")
+	p("var clientOpcodes = map[uint16]bool{")
+	for _, pk := range s.Packets {
+		if pk.Dir == "c2s" {
+			p("\tOp%s: true,", pk.Name)
+		}
+	}
+	p("}")
+	p("")
+	p("// IsClientPacket reports whether op is one a client is allowed to send.")
+	p("func IsClientPacket(op uint16) bool { return clientOpcodes[op] }")
+	p("")
+
 	p("var OpcodeName = map[uint16]string{")
 	for _, pk := range s.Packets {
 		p("\tOp%s: %q,", pk.Name, pk.Name)

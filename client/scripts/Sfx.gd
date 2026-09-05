@@ -116,7 +116,9 @@ func _exit_tree() -> void:
 
 
 func _process(_delta: float) -> void:
-	if _ambient == null:
+	if _ambient == null or not _ambient.playing:
+		# Stopped, or never started. Asking a stopped player for its playback is
+		# an engine error, not a no-op.
 		return
 	if _ambient_playback == null:
 		# Fetched lazily rather than straight after play(): the playback does not

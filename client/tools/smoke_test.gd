@@ -117,6 +117,9 @@ func _run(world: Node) -> void:
 		if not Net.tile_blocked(-1, 0) or not Net.tile_blocked(Net.map_width, 0):
 			failures.append("out-of-bounds tiles are not reported blocked")
 
+	# ---- the rigs are actually animating ----------------------------------
+	failures.append_array(_check_animation(world))
+
 	# ---- the client turned that grid into something it can path on --------
 	if world.get("_astar") == null:
 		failures.append("no AStarGrid2D was built from the grid")
@@ -271,6 +274,89 @@ func _check_pathing(world: Node) -> Array[String]:
 
 	world._clear_path()
 	return found
+
+
+# A character standing in its bind pose -- arms straight out, the T-pose -- is
+# the failure mode of every animation bug this client can have: a clip name that
+# does not resolve, an AnimationPlayer that never started, a rig whose tracks
+# stopped matching after an engine upgrade. None of them raise, and none of them
+# are visible to a Go test.
+#
+# "Is it animating" is therefore asked as "is the skeleton off its rest pose",
+# because that is what a T-pose literally is. Asking whether a clip is *playing*
+# is not enough: a clip can play and drive nothing.
+func _check_animation(world: Node) -> Array[String]:
+	var found: Array[String] = []
+
+	var local = world.get("_local")
+	if local == null:
+		return found  # already reported as a missing local player
+	found.append_array(_assert_posed(local, "the local player (weapon %d)" % local.weapon))
+
+	# The armed pass exists to exercise the per-weapon clips, and it only does
+	# that if the character actually picked the weapon up. Without this check a
+	# failed equip turns the armed pass into a second unarmed one, silently.
+	if OS.get_environment("MMO_SMOKE_EXPECT_ARMED") == "1" and local.weapon == 0:
+		found.append("the armed pass ran unarmed: the server did not equip a weapon, "
+			+ "so none of the per-weapon animation clips were exercised")
+
+	# And one mob, because mobs use a different rig entirely -- KayKit, where the
+	# player bodies are the Metin2 exports -- and an import change can break one
+	# without touching the other.
+	for id in world.get("_entities"):
+		var view = world.get("_entities")[id]
+		if view.kind == Packets.ENTITY_KIND_MOB:
+			found.append_array(_assert_posed(view, "mob '%s'" % view.entity_name))
+			break
+
+	return found
+
+
+func _assert_posed(view: Node, who: String) -> Array[String]:
+	var found: Array[String] = []
+	var anim = view.get("_anim")
+	if anim == null:
+		found.append("%s has no AnimationPlayer" % who)
+		return found
+	if not anim.is_playing():
+		found.append("%s is not playing any animation" % who)
+	if view.current_animation() == "":
+		found.append("%s has no current animation clip" % who)
+
+	var skeleton = _skeleton_of(view)
+	if skeleton == null:
+		found.append("%s has no Skeleton3D" % who)
+		return found
+	var off_rest := _bones_off_rest(skeleton)
+	if off_rest == 0:
+		var clip: String = view.current_animation()
+		if clip == "":
+			found.append("%s is in its bind pose (T-pose) with no clip playing at all" % who)
+		else:
+			found.append("%s is in its bind pose (T-pose): '%s' is playing but drives no bone"
+				% [who, clip])
+	return found
+
+
+func _bones_off_rest(skeleton: Skeleton3D) -> int:
+	var off := 0
+	for b in skeleton.get_bone_count():
+		var rest := skeleton.get_bone_rest(b)
+		var pose := skeleton.get_bone_pose(b)
+		if rest.origin.distance_to(pose.origin) > 0.0005 \
+				or rest.basis.get_rotation_quaternion().angle_to(pose.basis.get_rotation_quaternion()) > 0.002:
+			off += 1
+	return off
+
+
+func _skeleton_of(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _skeleton_of(child)
+		if found != null:
+			return found
+	return null
 
 
 func _fail(reason: String) -> void:
