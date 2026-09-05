@@ -413,9 +413,20 @@ const TOWN_HUTS := 7
 const TOWN_TORCHES := 10
 
 func _build_town() -> void:
-	var centre := Vector2(enter_packet.x, enter_packet.y)
-	# The spawn point is the safezone centre, and mapgen flattens a radius of 8
-	# there. Huts sit just inside the flat, torches on the rim.
+	# The town belongs to the *map*, not to whoever is looking at it. It used to
+	# be centred on enter_packet.x/y -- the player's own position -- which built
+	# a fresh village wherever anyone happened to log in, and put a different
+	# town on every client's screen. A map is the same place for everybody.
+	#
+	# The centre comes from the safezone in the collision grid: static content
+	# the server generated, that every client receives identically, and that
+	# mapgen already flattens the terrain under. No town where there is no
+	# safezone.
+	var centre_or_null = _safezone_centre()
+	if centre_or_null == null:
+		return
+	var centre: Vector2 = centre_or_null
+
 	var town := Node3D.new()
 	town.name = "Town"
 	add_child(town)
@@ -445,6 +456,32 @@ func _build_town() -> void:
 	# A well at the middle, offset off the exact spawn tile so a character does
 	# not arrive standing inside it.
 	town.add_child(_make_well(centre + Vector2(3.4, 2.2), stone))
+
+
+# _safezone_centre averages the tiles the server marked safe, in world units, or
+# returns null when the grid has none (or has not arrived). That is the town's
+# anchor: content, identical on every client, and unrelated to where anyone
+# entered the world.
+func _safezone_centre():
+	if not Net.has_map_grid():
+		return null
+	var attrs := Net.map_attrs
+	var safe := Packets.TILE_ATTR_SAFEZONE
+	var sum_x := 0.0
+	var sum_y := 0.0
+	var count := 0
+	var i := 0
+	for ty in Net.map_height:
+		for tx in Net.map_width:
+			if attrs[i] & safe:
+				sum_x += float(tx)
+				sum_y += float(ty)
+				count += 1
+			i += 1
+	if count == 0:
+		return null
+	# Tile centres, matching how the pathfinder and the terrain read the grid.
+	return Vector2((sum_x / count + 0.5) * _tile_size, (sum_y / count + 0.5) * _tile_size)
 
 
 func _make_hut(at: Vector2, facing: float, wood: Material, thatch: Material) -> Node3D:

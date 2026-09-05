@@ -100,5 +100,15 @@ if [ -z "$CHAR_ID" ]; then
 fi
 psql_do -c "INSERT INTO item_instances (vnum, count, owner_char_id, slot) VALUES ($WEAPON_VNUM, 1, $CHAR_ID, 0)" >/dev/null
 
-echo "client-test: pass 2, armed (vnum $WEAPON_VNUM)"
+# And move the character well away from the spawn safezone before pass 2. The
+# town is map content and must be built in the same place for everybody; it was
+# anchored on the player's own entry position once, which put a different
+# village on every client's screen. That bug is invisible from a character that
+# enters standing on the safezone, because the two coincide there.
+#
+# (170, 160) is open ground: clear of the safezone at (128,128) r=8, clear of
+# the rock cluster at (150,128) r=8, and west of the river at x=200.
+psql_do -c "UPDATE characters SET x = 170, y = 160 WHERE id = $CHAR_ID" >/dev/null
+
+echo "client-test: pass 2, armed (vnum $WEAPON_VNUM), entering away from the safezone"
 run_client 0 1

@@ -118,7 +118,7 @@ func _run(world: Node) -> void:
 			failures.append("out-of-bounds tiles are not reported blocked")
 
 	# ---- the rigs are actually animating ----------------------------------
-	failures.append_array(_check_animation(world))
+	failures.append_array(await _check_animation(world))
 
 	# ---- the client turned that grid into something it can path on --------
 	if world.get("_astar") == null:
@@ -206,8 +206,32 @@ func _run(world: Node) -> void:
 					failures.append("a status button is in the focus chain: Space would spend a point per swing")
 		hud.toggle_status_window()
 
-	if world.get_node_or_null("Town") == null:
+	# The town is content: it belongs to the map, and every client must build it
+	# in the same place. It was anchored on the player's own entry position once,
+	# which put a different village on every screen.
+	var town = world.get_node_or_null("Town")
+	if town == null:
 		failures.append("the town was not built around the safezone")
+	else:
+		var centre = world._safezone_centre()
+		if centre == null:
+			failures.append("a town was built with no safezone to anchor it to")
+		else:
+			# Every prop must sit within the flattened safezone and its skirt,
+			# wherever the player happened to enter the world.
+			for prop in town.get_children():
+				var flat := Vector2(prop.position.x, prop.position.z)
+				if flat.distance_to(centre) > 20.0:
+					failures.append("a town prop sits %.1f units from the safezone centre %v"
+						% [flat.distance_to(centre), centre])
+					break
+			var here := Vector2(world.enter_packet.x, world.enter_packet.y)
+			if here.distance_to(centre) > 0.01 and town.get_child_count() > 0:
+				# Entered away from the centre: the town must still be at the
+				# centre, not around the player.
+				var first := Vector2(town.get_child(0).position.x, town.get_child(0).position.z)
+				if first.distance_to(here) < first.distance_to(centre):
+					failures.append("the town follows the player instead of the map")
 
 	# The ambient pad generates into an AudioStreamGeneratorPlayback held across
 	# frames, and a tree torn down while it is alive makes Godot report a leaked
@@ -285,13 +309,14 @@ func _check_pathing(world: Node) -> Array[String]:
 # "Is it animating" is therefore asked as "is the skeleton off its rest pose",
 # because that is what a T-pose literally is. Asking whether a clip is *playing*
 # is not enough: a clip can play and drive nothing.
-func _check_animation(world: Node) -> Array[String]:
+func _check_animation(world: Node) -> Array[String]:  # coroutine: awaits a frame gap
 	var found: Array[String] = []
 
 	var local = world.get("_local")
 	if local == null:
 		return found  # already reported as a missing local player
 	found.append_array(_assert_posed(local, "the local player (weapon %d)" % local.weapon))
+	found.append_array(await _assert_advancing(local, "the local player"))
 
 	# The armed pass exists to exercise the per-weapon clips, and it only does
 	# that if the character actually picked the weapon up. Without this check a
@@ -307,6 +332,7 @@ func _check_animation(world: Node) -> Array[String]:
 		var view = world.get("_entities")[id]
 		if view.kind == Packets.ENTITY_KIND_MOB:
 			found.append_array(_assert_posed(view, "mob '%s'" % view.entity_name))
+			found.append_array(await _assert_advancing(view, "mob '%s'" % view.entity_name))
 			break
 
 	return found
@@ -335,7 +361,61 @@ func _assert_posed(view: Node, who: String) -> Array[String]:
 		else:
 			found.append("%s is in its bind pose (T-pose): '%s' is playing but drives no bone"
 				% [who, clip])
+
+	# The bones can be perfectly animated while the *mesh* ignores them. A
+	# skinned MeshInstance3D deforms only if its `skeleton` NodePath resolves to
+	# a Skeleton3D; Godot 4.4 imported that as "..", 4.7 leaves it empty, and the
+	# result is a character frozen in its bind pose with every other signal --
+	# clip name, playing state, bone motion -- looking completely healthy.
+	#
+	# This is the assertion that would have caught it, and the reason the pose
+	# checks above are not enough on their own.
+	for mesh in _skinned_meshes(view):
+		if not (mesh.get_node_or_null(mesh.skeleton) is Skeleton3D):
+			found.append("%s: mesh '%s' has a skin but its skeleton path (%s) resolves to nothing, "
+				% [who, mesh.name, "'" + str(mesh.skeleton) + "'"]
+				+ "so the bones animate and the mesh does not follow")
 	return found
+
+
+func _skinned_meshes(node: Node) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if node is MeshInstance3D and (node as MeshInstance3D).skin != null:
+		out.append(node as MeshInstance3D)
+	for child in node.get_children():
+		out.append_array(_skinned_meshes(child))
+	return out
+
+
+# A pose applied once is not an animation. Sampling the same skeleton twice is
+# what tells a running clip from one frozen on a single frame -- a distinction
+# every other signal here is blind to.
+func _assert_advancing(view: Node, who: String) -> Array[String]:
+	var found: Array[String] = []
+	var skeleton = _skeleton_of(view)
+	var anim = view.get("_anim")
+	if skeleton == null or anim == null:
+		return found  # already reported
+	var before := _pose_of(skeleton)
+	var position_before: float = anim.current_animation_position
+	await get_tree().create_timer(0.5).timeout
+	var after := _pose_of(skeleton)
+
+	var moved := 0
+	for i in before.size():
+		if before[i].angle_to(after[i]) > 0.001:
+			moved += 1
+	if moved == 0 and is_equal_approx(position_before, anim.current_animation_position):
+		found.append("%s is frozen: '%s' did not advance over half a second"
+			% [who, view.current_animation()])
+	return found
+
+
+func _pose_of(skeleton: Skeleton3D) -> Array:
+	var out := []
+	for b in skeleton.get_bone_count():
+		out.append(skeleton.get_bone_pose(b).basis.get_rotation_quaternion())
+	return out
 
 
 func _bones_off_rest(skeleton: Skeleton3D) -> int:

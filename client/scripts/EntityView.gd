@@ -278,6 +278,7 @@ func _load_model() -> void:
 	add_child(_model)
 	# Must run before the weapon is attached, so the scan cannot see it.
 	_hide_builtin_props(_model)
+	_bind_skins(_model)
 
 	_anim = _find_animation_player(_model)
 	if _anim == null:
@@ -288,6 +289,50 @@ func _load_model() -> void:
 	_configure_loops()
 	_attach_weapon()
 	_play_locomotion()
+
+
+# _bind_skins points every skinned mesh at the Skeleton3D it lives under.
+#
+# Godot 4.4 imported a skinned glTF mesh with `skeleton = NodePath("..")`, its
+# default. Godot 4.7 leaves that path empty, so the mesh has a Skin with all its
+# bind poses, sits as a child of the Skeleton3D, and is deformed by nothing at
+# all: the bones animate and the mesh stays frozen in its bind pose. On the
+# Metin2 rigs that reads as a character standing oddly still; on the KayKit mobs,
+# whose bind pose is arms-out, it reads as a T-pose.
+#
+# It fails completely silently -- the clip plays, the AnimationPlayer reports the
+# right name, every bone moves -- which is why the smoke test now checks the
+# binding itself and not just whether something is animating.
+#
+# Setting it here rather than relying on the importer means the client does not
+# depend on which default a given engine version happens to write.
+func _bind_skins(node: Node) -> void:
+	var skeleton := _find_skeleton(node)
+	if skeleton == null:
+		return
+	for mesh in _skinned_meshes(node):
+		if mesh.get_node_or_null(mesh.skeleton) is Skeleton3D:
+			continue
+		mesh.skeleton = mesh.get_path_to(skeleton)
+
+
+func _find_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _find_skeleton(child)
+		if found != null:
+			return found
+	return null
+
+
+func _skinned_meshes(node: Node) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if node is MeshInstance3D and (node as MeshInstance3D).skin != null:
+		out.append(node as MeshInstance3D)
+	for child in node.get_children():
+		out.append_array(_skinned_meshes(child))
+	return out
 
 
 func _hide_builtin_props(node: Node) -> void:
