@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Boot a server on an ephemeral port and run the client's headless smoke test
+# against it. Invoked by `make client-test`.
+#
+# The launch shape is copied from server/test/harness.go: -ready-file plus
+# MMO_LISTEN_ADDR=127.0.0.1:0, so this can run beside a development server
+# without fighting it for a port. Preconditions are the same as `make e2e` --
+# `make up && make migrate && make seed`.
+set -euo pipefail
+
+GODOT="${GODOT:?GODOT must be set}"
+BIN="${BIN:-bin/gameserver}"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if [ ! -f client/assets/maps/map01.height ]; then
+	echo "client-test: client/assets/maps/map01.height is missing -- run \`make seed\` first" >&2
+	exit 1
+fi
+
+READY="$(mktemp -t mmo-client-test)"
+rm -f "$READY"
+
+cleanup() {
+	if [ -n "${SERVER_PID:-}" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+		kill "$SERVER_PID" 2>/dev/null || true
+		wait "$SERVER_PID" 2>/dev/null || true
+	fi
+	rm -f "$READY"
+}
+trap cleanup EXIT
+
+MMO_LISTEN_ADDR=127.0.0.1:0 \
+MMO_DB_URL="${MMO_DB_URL:-postgres://mmo:mmo@localhost:5433/mmo?sslmode=disable}" \
+MMO_REDIS_ADDR="${MMO_REDIS_ADDR:-localhost:6380}" \
+MMO_LOG_LEVEL=warn \
+MMO_METRICS_ADDR= \
+	"$BIN" -ready-file "$READY" &
+SERVER_PID=$!
+
+for _ in $(seq 1 400); do
+	[ -s "$READY" ] && break
+	kill -0 "$SERVER_PID" 2>/dev/null || { echo "client-test: the server exited during boot" >&2; exit 1; }
+	sleep 0.05
+done
+if [ ! -s "$READY" ]; then
+	echo "client-test: the server never became ready" >&2
+	exit 1
+fi
+
+ADDR="$(cat "$READY")"
+echo "client-test: server on $ADDR"
+
+# A fresh account per run: the smoke test must not depend on state a previous
+# run left behind, and it must not be the thing that leaves state behind either.
+#
+# Kept short on purpose. auth.ValidateCharacterName allows 2-16 characters, so a
+# full epoch plus a pid overflows it and the run dies as an unexplained timeout
+# at character select.
+SUFFIX="$(date +%s | tail -c 7)$((RANDOM % 100))"
+
+MMO_SMOKE_TEST=1 \
+MMO_AUTOLOGIN_HOST="$ADDR" \
+MMO_AUTOLOGIN_USER="smoke$SUFFIX" \
+MMO_AUTOLOGIN_PASS="smoketest1" \
+MMO_AUTOLOGIN_REGISTER=1 \
+MMO_AUTOLOGIN_CHAR="Smoke$SUFFIX" \
+	"$GODOT" --headless --path client

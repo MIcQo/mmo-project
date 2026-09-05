@@ -22,6 +22,10 @@ var _shot_taken := false
 
 func _ready() -> void:
 	Net.disconnected.connect(_on_disconnected)
+	# The headless smoke test rides along with the real screen flow rather than
+	# constructing World itself, so what it checks is the path a player takes.
+	if OS.get_environment("MMO_SMOKE_TEST") == "1":
+		add_child(load("res://tools/smoke_test.gd").new())
 	_shot_path = OS.get_environment("MMO_SCREENSHOT")
 	var delay := OS.get_environment("MMO_SCREENSHOT_DELAY")
 	if delay != "":
