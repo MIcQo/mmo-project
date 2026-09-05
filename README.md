@@ -8,7 +8,7 @@ A Metin2-style MMO built to a deliberately narrow MVP:
 Everything else — skills, quests, guilds, trade, party, chat, shops — is content
 layered on this spine later.
 
-**Stack:** Go server (authoritative), Godot 4 client (3D; CC0 KayKit mobs/weapons,
+**Stack:** Go server (authoritative), Godot 4.7 client (3D; CC0 KayKit mobs/weapons,
 8 Metin2 class-gender player bodies),
 Postgres (the only thing authoritative at rest), Redis (cache only).
 
@@ -36,18 +36,25 @@ make client2
 
 ## Controls
 
-| Key | Action |
+Metin2 is a click-to-move game, so it is: click the ground to walk there, click
+a mob to attack it, hold to keep attacking. WASD stays because its debug value
+is real.
+
+| Input | Action |
 |---|---|
-| `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint |
-| `Q` / `E` | Rotate the camera left / right around your character |
-| Right-drag | Free look (yaw and pitch) |
-| Mouse wheel | Zoom in / out |
-| `Space` | Attack your target, or acquire the nearest mob if you have none |
-| `X` | Loot the nearest drop in range |
+| **Left click** | Walk to that point; on a mob or a metin stone, target and attack it; on a drop, loot it |
+| **Hold left** | Keep attacking the target |
+| `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint. Cancels a path |
+| `Q` `E` | Rotate the camera |
+| Right-drag | Free look |
+| Wheel / pinch | Zoom |
+| `Space` | Attack the target, or acquire the nearest one |
+| `X` | Loot the nearest drop |
 | `Tab` | Cycle targets |
-| Left click | Select a target, or loot a drop directly |
-| `C` | Toggle the status window: level, EXP, status points and the `+` buttons that spend them |
-| `F1` | Toggle the debug overlay |
+| `C` | Character window: level, EXP, status points and the `+` buttons that spend them |
+| `I` | Inventory |
+| `H` | Keybind list |
+| `F1` | Debug overlay, and the tile grid lined up with the server's collision map |
 | `F2` | Save a screenshot to the Godot user data directory |
 
 The camera orbits the character rather than sitting at a fixed offset behind it,
@@ -68,6 +75,7 @@ character's face while still walking forward.
 | `make e2e` | The acceptance test (see below) |
 | `make loadtest` | 150 bot clients random-walking one zone |
 | `make check-assets` | Verify every animation the client asks for exists in every model |
+| `make client-test` | Boot the client headless against a live server and assert the world it reaches |
 | `make client` / `make client2` | Launch one or two Godot clients |
 
 ## Architecture
@@ -134,6 +142,27 @@ packets per tick so a client cannot spend the whole banked budget in one burst
 of tiny hops. A failure sends
 `MoveCorrect`, and the client hard-snaps — smoothing a correction would hide
 cheating and make walls feel spongy.
+
+### The client gets the collision map, and draws terrain from it
+
+The server sends its collision grid — one attribute byte per tile, zlib'd and
+chunked across `MapData` frames — immediately **before** `EnterWorld`. The
+client needs a walkable path before it can honour a click-to-move, and it has no
+business reading the server's data directory.
+
+That one buffer pays for three things: `AStarGrid2D` pathfinding, the minimap,
+and the terrain's splat control map. So the map a player reads, the map they can
+walk on, and the ground they see are literally the same bytes.
+
+Terrain is **client-only**. The server's world is 2D and stays 2D; `cmd/mapgen`
+emits a heightmap beside the `.grid` as a client asset, generated from the same
+landmark constants, so the rock cluster is a mound because it is blocked and the
+river is a channel because it is water. What stops a player is something they
+can see. The server would behave identically if none of it existed.
+
+Handing the client the collision map tells a cheater where the walls are. That
+changes nothing: the server has always been the only authority on movement and
+still validates every `Move` against the collision byte and the speed budget.
 
 ### World representation
 
