@@ -663,11 +663,13 @@ func _process(delta: float) -> void:
 		if _tile_overlay != null:
 			_tile_overlay.visible = _debug_visible
 	if Input.is_action_just_pressed("toggle_status") and _hud != null:
-		_hud.toggle_status_window()
+		_hud.toggle_character_window()
 	if Input.is_action_just_pressed("toggle_inventory") and _hud != null:
 		_hud.toggle_inventory()
 	if Input.is_action_just_pressed("toggle_help") and _hud != null:
 		_hud.toggle_help()
+	if Input.is_action_just_pressed("toggle_map") and _hud != null:
+		_hud.toggle_big_map()
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -1177,13 +1179,17 @@ func _build_hud() -> void:
 	add_child(_hud)
 	_hud.stat_allocated.connect(_send_alloc)
 	_hud.respawn_requested.connect(_send_respawn)
+	_hud.minimap_zoom.connect(_on_minimap_zoom)
 	_hud.set_debug_visible(_debug_visible)
+	_hud.set_server("map %d" % enter_packet.map_id)
+	_hud.set_identity("You")
 
 	# The minimap is the third thing the collision grid pays for, after
 	# pathfinding and the terrain splat map: the map a player reads and the map
 	# they can walk on are the same bytes.
 	if Net.has_map_grid():
 		_hud.minimap().build(Net.map_attrs, Net.map_width, Net.map_height)
+		_hud.big_map().build(Net.map_attrs, Net.map_width, Net.map_height)
 
 	# Anything logged while the world was being built has been waiting for this.
 	for line in _log_lines:
@@ -1204,14 +1210,11 @@ func _log(line: String) -> void:
 
 
 func _refresh_inventory() -> void:
-	var lines: Array[String] = []
-	var slots := _inventory.keys()
-	slots.sort()
-	for slot in slots:
-		var it = _inventory[slot]
-		lines.append("%2d  %s x%d" % [slot, it.name, it.count])
+	# Handed the bag keyed by the server's slot number: the window lays the
+	# slots out in a grid, so it needs to know which slot each item is in rather
+	# than a list of rendered lines.
 	if _hud != null:
-		_hud.set_inventory(lines)
+		_hud.set_inventory(_inventory)
 
 
 func _update_target_label() -> void:
@@ -1259,6 +1262,12 @@ func _send_respawn(type: int) -> void:
 # _tick_minimap keeps the blip set small: only what is on screen matters, and
 # rebuilding the dictionary is cheaper than keeping one in sync with spawns and
 # despawns.
+func _on_minimap_zoom(delta: int) -> void:
+	if _hud != null:
+		_hud.minimap().zoom_by(delta)
+		_minimap_accum = 1.0  # redraw on the next frame rather than at the next tick
+
+
 func _tick_minimap(delta: float) -> void:
 	if _hud == null or not _hud.minimap().has_map():
 		return
@@ -1275,3 +1284,6 @@ func _tick_minimap(delta: float) -> void:
 		blips[id] = {"pos": Vector2(view.position.x, view.position.z), "kind": view.kind}
 	_hud.minimap().update_view(_predicted, blips)
 	_hud.set_coords(_predicted.x, _predicted.y)
+	var big = _hud.big_map()
+	if big.visible and big.has_map():
+		big.mark(_predicted, "Map %d" % enter_packet.map_id)

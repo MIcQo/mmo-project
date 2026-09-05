@@ -31,6 +31,11 @@ func _ready() -> void:
 	# constructing World itself, so what it checks is the path a player takes.
 	if OS.get_environment("MMO_SMOKE_TEST") == "1":
 		add_child(load("res://tools/smoke_test.gd").new())
+	# An unattended screenshot is worth more with the windows open: they are the
+	# half of the HUD a player toggles, and a capture of the resting state says
+	# nothing about them.
+	if OS.get_environment("MMO_SCREENSHOT_WINDOWS") != "":
+		Net.entered_world.connect(func(_p): call_deferred("_open_windows_for_shot"))
 	_shot_path = OS.get_environment("MMO_SCREENSHOT")
 	var delay := OS.get_environment("MMO_SCREENSHOT_DELAY")
 	if delay != "":
@@ -94,3 +99,15 @@ func _on_disconnected() -> void:
 	# screen with entities frozen mid-step.
 	if _current is WorldScreen or _current is CharSelectScreen:
 		show_login()
+
+
+func _open_windows_for_shot() -> void:
+	if _current == null or not (_current is WorldScreen):
+		return
+	var hud = _current.get("_hud")
+	if hud == null:
+		return
+	hud.toggle_character_window()
+	hud.toggle_inventory()
+	if OS.get_environment("MMO_SCREENSHOT_WINDOWS") == "map":
+		hud.toggle_big_map()

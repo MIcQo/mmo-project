@@ -80,36 +80,75 @@ every mesh that is not a body part, so a model's built-in staff or shield cannot
 render alongside the server-chosen weapon — `check_assets.py` enforces that rule
 too, requiring at least 6 body meshes to survive.
 
-## The HUD is scenes now, and World does not own it
+## The HUD follows Metin2's layout, and scales
 
-`_build_hud()` is gone. `scenes/ui/HUD.tscn` (plus `StatusWindow.tscn` and
-`RespawnDialog.tscn`) is instantiated by `World._build_hud`, and everything that
-crosses between them is a method call or a signal — the status window emits
-`stat_allocated`, the death dialog emits `respawn_requested`, and neither builds
-a packet. World owns the game; the HUD owns the chrome.
+`_build_hud()` is gone. `scenes/ui/HUD.tscn` is instantiated by
+`World._build_hud`, and everything that crosses between them is a method call or
+a signal -- the character window emits `stat_allocated`, the death dialog emits
+`respawn_requested`, and neither builds a packet. World owns the game; the HUD
+owns the chrome.
 
-`Main.gd`'s header still says each screen builds its UI in code so there are no
-scene files to drift. That rule holds for Login and CharSelect and is
-deliberately broken here: an anchored, themed bar is layout, and layout written
-as a sequence of assignments is correct at exactly one resolution.
+The layout is the element map on the Gameforge wiki, and the numbering in the
+comments is that page's:
 
-All chrome comes from `ui/theme.tres`. Nothing in the scenes or the scripts
-names a colour, so replacing it with real art is a resource swap.
+| Region | Node | Wiki |
+|---|---|---|
+| HP / MP / stamina / EXP bars, bottom-left | `Root/Vitals` | 17, 19a-c, 20 |
+| Quickslots, two rows of four, bottom-centre | `Root/Quickslots` | 23a-b |
+| Window toggles, bottom-right | `Root/WindowButtons` | 26a-e |
+| Round radar, zoom, map toggle, top-right | `Root/Radar` | 10-15 |
+| Chat, above the vitals | `Root/Chat/Lines` | 21 |
+| Character window (`C`) | `CharacterWindow.tscn` | 3, 4-6 |
+| Inventory (`I`) | `InventoryWindow.tscn` | 2a-c |
+| World map (`M`) | `BigMap.tscn` | 7 |
 
-Three rules that fail silently if broken:
+Vitals are **horizontal bars, not orbs** -- Metin2 has bars stacked in the
+corner, and the orbs an earlier pass used were the wrong game.
 
-- **Every `Button` sets `focus_mode = Control.FOCUS_NONE`.** Space is attack,
-  and a focused Button treats Space as a press — the status window's `+` would
-  spend a point on every swing. The smoke test asserts this.
+`Minimap.gd` and `BigMap.gd` both render through `MapImage`, so the radar and
+the world map cannot disagree about where the river is. Both read
+`Net.map_attrs`, the same grid the pathfinder walks.
+
+### Scaling
+
+`project.godot` sets `stretch/mode="canvas_items"` and `stretch/aspect="expand"`.
+The HUD is laid out once against 1280x720 and scaled by the engine, so a bigger
+window means a bigger HUD rather than one stranded in the corner. Everything
+anchors to an edge, which is what keeps it in place when the aspect changes.
+
+**Do not change those two settings casually.** They are also what keeps
+`Camera3D.unproject_position` and `Control` positions in the same coordinate
+space, which the floating damage numbers and `_pick_entity` both depend on --
+`viewport` stretch or a different aspect would silently put the two on different
+scales, and the symptom is damage numbers drifting away from the mob they belong
+to.
+
+### Rules that fail silently if broken
+
+- **Every `Button` sets `focus_mode = Control.FOCUS_NONE`.** Space is attack, and
+  a focused Button treats Space as a press -- the character window's `+` would
+  spend a status point on every swing. The smoke test walks every button on the
+  HUD asserting this.
 - **The HUD shows dashes until the first `StatusUpdate`.** It never guesses a
   number the server has not sent.
 - **Damage numbers, hit effects and the level-up ring must not become `ANIM_*`
   constants** in `EntityView.gd`. `check_assets.py` requires every one of those
   to exist in every GLB.
 
+### Controls with nothing behind them yet
+
+The quickslots, the equipment doll, the Skills/Emotes/Quests tabs, the currency
+line and the Friends and Guild buttons are drawn and disabled rather than
+omitted. A HUD that grows a new region every time a phase lands never settles;
+one that starts the right shape only gains contents. Anything disabled carries a
+tooltip saying which phase it waits on.
+
+All chrome comes from `ui/theme.tres`. Nothing in the scenes or the scripts names
+a colour, so replacing it with real art is a resource swap.
+
 Sound is synthesised in `Sfx.gd` (`AudioStreamGenerator`), because the client
 ships no audio. In a headless run `get_stream_playback()` returns null and every
-call is a no-op — callers do not check.
+call is a no-op -- callers do not check.
 
 ## Terrain is render-only
 

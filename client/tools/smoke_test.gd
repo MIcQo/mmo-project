@@ -200,20 +200,56 @@ func _run(world: Node) -> void:
 	if hud == null:
 		failures.append("the HUD scene was never instantiated")
 	else:
-		for path in ["Root/BottomBar/Columns/HPOrb", "Root/BottomBar/Columns/SPOrb",
-				"Root/BottomBar/Columns/Middle/Quickslots",
-				"Root/BottomBar/Columns/Middle/ExpRow/Exp",
-				"Root/BottomBar/Columns/Middle/ExpRow/Level",
-				"Root/TargetFrame", "Root/Minimap/Box/View", "Root/MessageLog",
-				"Root/Debug", "Root/Inventory", "Root/Help", "Root/DamageNumbers"]:
+		# The regions of Metin2's HUD, by the numbering on the Gameforge wiki:
+		# vitals bottom-left (17/19/20), quickslots bottom-centre (23), window
+		# toggles bottom-right (26), radar top-right (10-15), chat (21).
+		for path in ["Root/Vitals", "Root/Quickslots", "Root/WindowButtons",
+				"Root/Radar/View", "Root/Radar/ZoomIn", "Root/Radar/ZoomOut",
+				"Root/Radar/MapToggle",
+				"Root/Radar/Coords", "Root/Server", "Root/Chat/Lines",
+				"Root/TargetFrame", "Root/Debug", "Root/Help", "Root/DamageNumbers"]:
 			if hud.get_node_or_null(path) == null:
 				failures.append("HUD node %s is missing" % path)
-		if hud.get_node_or_null("Root/BottomBar/Columns/Middle/Quickslots").get_child_count() != 8:
-			failures.append("the quickslot row is not 8 slots wide")
-		# The status window and the respawn dialog are instantiated at runtime,
-		# so they are checked by behaviour rather than by path.
-		if not hud.has_method("toggle_status_window") or not hud.has_method("show_respawn"):
-			failures.append("the HUD is missing its status window or respawn dialog API")
+
+		# Four bars: HP, MP, stamina, EXP.
+		var vitals = hud.get_node_or_null("Root/Vitals")
+		if vitals != null and vitals.get_child_count() != 4:
+			failures.append("the vitals stack has %d bars, want HP, MP, stamina and EXP"
+				% vitals.get_child_count())
+		# Two rows of four, which is what Metin2's 23a/23b are.
+		var quick = hud.get_node_or_null("Root/Quickslots")
+		if quick != null:
+			var slots := 0
+			for row in quick.get_children():
+				slots += row.get_child_count()
+			if slots != 8:
+				failures.append("the quickslot bar has %d slots, want two rows of four" % slots)
+		# Five window toggles (26a-e), two of them disabled until Phase 7.
+		var buttons = hud.get_node_or_null("Root/WindowButtons")
+		if buttons != null and buttons.get_child_count() != 5:
+			failures.append("there are %d window toggles, want five" % buttons.get_child_count())
+
+		# The character, inventory, map and respawn windows are instantiated at
+		# runtime, so they are checked by behaviour rather than by path.
+		for method in ["toggle_character_window", "toggle_inventory",
+				"toggle_big_map", "show_respawn"]:
+			if not hud.has_method(method):
+				failures.append("the HUD is missing %s" % method)
+
+		# The big map draws the whole grid where the radar crops a window, and
+		# both go through MapImage -- so a map that never rendered means the two
+		# would disagree about the world the moment one of them is opened.
+		var big = hud.big_map()
+		if big == null or not big.has_map():
+			failures.append("the world map has no image: it was built from no grid")
+		else:
+			hud.toggle_big_map()
+			big.mark(Vector2(world.enter_packet.x, world.enter_packet.y), "test")
+			if not big.visible:
+				failures.append("the world map did not open")
+			if big.get_node("Box/View").texture == null:
+				failures.append("the world map opened with no texture")
+			hud.toggle_big_map()
 
 	if world.get("_sfx") == null:
 		failures.append("the sound node was never created")
@@ -223,26 +259,37 @@ func _run(world: Node) -> void:
 	# These follow the two packets every character gets on entering the world,
 	# StatusUpdate and VitalsUpdate, all the way to the text on screen.
 	if hud != null:
-		var level_text: String = hud.get_node("Root/BottomBar/Columns/Middle/ExpRow/Level").text
-		if level_text.contains("-"):
-			failures.append("the level still reads %s: StatusUpdate never reached the HUD" % level_text)
-		var hp_value := hud.get_node_or_null("Root/BottomBar/Columns/HPOrb/Value") as Label
-		if hp_value == null:
-			failures.append("the HP orb has no value label")
-		elif hp_value.text == "-":
-			failures.append("the HP orb still reads a dash: VitalsUpdate never reached the HUD")
+		# The EXP bar's readout carries the level, and the HP bar its numbers.
+		# Both are dashes until the server has spoken, so a dash here means a
+		# packet never reached the HUD.
+		var bars = hud.get("_bars")
+		if bars == null:
+			failures.append("the vitals bars were never built")
+		else:
+			if String(bars["exp"].value.text).contains("-"):
+				failures.append("the level still reads %s: StatusUpdate never reached the HUD"
+					% bars["exp"].value.text)
+			if String(bars["hp"].value.text) == "-":
+				failures.append("the HP bar still reads a dash: VitalsUpdate never reached the HUD")
 
-		# The status window is where a stat point is spent, and a focused Button
-		# would take Space -- the attack key -- as a click on itself.
-		hud.toggle_status_window()
-		var status = hud.get("_status_window")
-		if status == null or not status.visible:
+		# The character window is where a stat point is spent, and a focused
+		# Button would take Space -- the attack key -- as a click on itself.
+		hud.toggle_character_window()
+		var character = hud.get("_character_window")
+		if character == null or not character.visible:
 			failures.append("the character window did not open")
 		else:
-			for button in status.get_node("Box/Stats").get_children():
-				if button is Button and button.focus_mode != Control.FOCUS_NONE:
+			for child in character.get_node("Box/Stats").get_children():
+				if child is Button and child.focus_mode != Control.FOCUS_NONE:
 					failures.append("a status button is in the focus chain: Space would spend a point per swing")
-		hud.toggle_status_window()
+		hud.toggle_character_window()
+
+		# Every button on the HUD, for the same reason.
+		for button in _all_buttons(hud):
+			if button.focus_mode != Control.FOCUS_NONE:
+				failures.append("HUD button '%s' is in the focus chain: Space is the attack key"
+					% button.text)
+				break
 
 	# The town is content: it belongs to the map, and every client must build it
 	# in the same place. It was anchored on the player's own entry position once,
@@ -485,6 +532,15 @@ func _skeleton_of(node: Node) -> Skeleton3D:
 
 
 # _landmarks returns the table for the map the client is actually on, or null.
+func _all_buttons(node: Node) -> Array[Button]:
+	var out: Array[Button] = []
+	if node is Button:
+		out.append(node)
+	for child in node.get_children():
+		out.append_array(_all_buttons(child))
+	return out
+
+
 func _landmarks(world: Node):
 	return LANDMARKS.get(world.enter_packet.map_id)
 

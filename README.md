@@ -53,9 +53,20 @@ is real.
 | `Tab` | Cycle targets |
 | `C` | Character window: level, EXP, status points and the `+` buttons that spend them |
 | `I` | Inventory |
+| `M` | World map |
 | `H` | Keybind list |
 | `F1` | Debug overlay, and the tile grid lined up with the server's collision map |
 | `F2` | Save a screenshot to the Godot user data directory |
+
+The HUD follows Metin2's layout — HP/MP/stamina and EXP bars stacked bottom-left,
+quickslots bottom-centre, window toggles bottom-right, a round radar top-right,
+and the character, inventory and world-map windows down the edges. It is laid
+out once against 1280×720 and scaled by the engine, so a bigger window means a
+bigger HUD rather than one stranded in a corner.
+
+Controls that have nothing behind them yet — the quickslots, the equipment doll,
+the Skills/Emotes/Quests tabs, Friends and Guild — are drawn and disabled rather
+than omitted, each with a tooltip naming the phase it waits on.
 
 The camera orbits the character rather than sitting at a fixed offset behind it,
 and camera yaw is independent of facing — you can circle round to look at your
