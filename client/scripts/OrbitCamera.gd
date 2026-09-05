@@ -39,6 +39,14 @@ var distance := 11.0
 # rather than teleporting the camera.
 var _target_distance := 11.0
 
+# The terrain, when there is any. Set by World after it builds. Without it the
+# camera has no idea a hill is there and simply orbits into it.
+var terrain: Node3D = null
+
+# How far above the ground the camera refuses to go. Sitting exactly on the
+# terrain puts the near plane inside it and the view fills with grass.
+const GROUND_CLEARANCE := 0.8
+
 var _camera: Camera3D
 var _dragging := false
 
@@ -108,8 +116,37 @@ func update(delta: float, focus_position: Vector3) -> void:
 	var horizontal := cos(pitch)
 	var offset := Vector3(sin(yaw) * horizontal, -sin(pitch), cos(yaw) * horizontal)
 
-	_camera.position = focus + offset * distance
+	var wanted := focus + offset * distance
+	_camera.position = _unblocked(focus, wanted)
 	_camera.look_at(focus, Vector3.UP)
+
+
+# _unblocked pulls the camera in until it is clear of the terrain, and then
+# lifts it clear of the ground beneath wherever it ended up.
+#
+# Sampling along the ray rather than raycasting: the heights are already on the
+# CPU, and a physics shape for a 512x512 field would exist only to answer this
+# one question. Sixteen samples is well inside a tile at these distances.
+func _unblocked(focus: Vector3, wanted: Vector3) -> Vector3:
+	if terrain == null:
+		return wanted
+
+	var out := wanted
+	const SAMPLES := 16
+	for i in range(SAMPLES, 0, -1):
+		var t := float(i) / float(SAMPLES)
+		var p: Vector3 = focus.lerp(wanted, t)
+		if p.y >= terrain.height_at(p.x, p.z) + GROUND_CLEARANCE:
+			out = p
+			break
+		# Every sample was underground, including the one nearest the focus:
+		# stand the camera just above the character instead of inside the hill.
+		if i == 1:
+			out = focus
+
+	var floor_y: float = terrain.height_at(out.x, out.z) + GROUND_CLEARANCE
+	out.y = maxf(out.y, floor_y)
+	return out
 
 
 # forward2d and right2d express the camera's horizontal basis in the server's

@@ -8,6 +8,7 @@ extends Node3D
 
 const EntityView := preload("res://scripts/EntityView.gd")
 const OrbitCamera := preload("res://scripts/OrbitCamera.gd")
+const Terrain := preload("res://scripts/Terrain.gd")
 
 # Must match world.PlayerMoveSpeed on the server. Predicting faster than the
 # server allows produces constant rubber-banding.
@@ -61,6 +62,20 @@ var _next_attack_time := 0.0
 # _astar is null when the server sent no usable grid -- an old server, or a
 # grid that disagreed with EnterWorld. Everything here checks for that and the
 # client falls back to keyboard movement rather than refusing to play.
+# The heightmap terrain, or null when the asset is missing or disagrees with
+# the map. Null is a supported state: the world falls back to a flat plane and
+# everything still plays.
+var _terrain: Node3D = null
+var _sun: DirectionalLight3D = null
+var _environment: Environment = null
+var _sky_material: ProceduralSkyMaterial = null
+# Starts mid-morning: the first thing a new player sees should be daylight.
+var _time_of_day := 0.16
+# The tile grid the ground used to be drawn with. It explained a MoveCorrect --
+# you could see the tile you were refused -- and terrain takes that away, so it
+# survives as a debug overlay on F1 rather than being deleted.
+var _tile_overlay: MeshInstance3D = null
+
 var _astar: AStarGrid2D = null
 var _path: PackedVector2Array = PackedVector2Array()
 var _path_index := 0
@@ -77,7 +92,10 @@ var _debug_label: Label
 var _log_label: Label
 var _target_label: Label
 var _inventory := {}          # slot -> {name, count}
-var _debug_visible := true
+# The debug overlay starts hidden. It was on by default when the world was a
+# grey plane and a few labels; over terrain and a real HUD it is chrome in front
+# of the game. F1 still brings it back, tile grid and all.
+var _debug_visible := false
 var _log_lines: Array[String] = []
 
 var _respawn_panel: Panel
@@ -108,13 +126,17 @@ func _ready() -> void:
 	_last_correction = _predicted
 
 	_tile_size = enter_packet.tile_size
+	_build_terrain()
 	_build_ground(enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size)
+	_build_town()
 	_build_lighting()
 	_build_navigation()
 
 	_rig = OrbitCamera.new() as Node3D
 	add_child(_rig)
 	_camera = _rig.camera()
+	# The camera orbits into hills without this, and the view fills with grass.
+	_rig.terrain = _terrain
 
 	_build_hud()
 
@@ -145,40 +167,113 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- scene setup
 
+# _build_ground draws the flat plane when there is no terrain, and in either
+# case a tile grid lined up with the server's collision map.
+#
+# The grid used to be the ground. It is kept because it is what makes a
+# MoveCorrect explainable -- you can see the tile you were refused -- which
+# terrain otherwise takes away. It is off by default now and rides on F1 with
+# the rest of the debug overlay.
 func _build_ground(map_w: int, map_h: int, tile_size: float) -> void:
 	var width := map_w * tile_size
 	var depth := map_h * tile_size
 
+	if _terrain == null:
+		var flat := PlaneMesh.new()
+		flat.size = Vector2(width, depth)
+		var ground := MeshInstance3D.new()
+		ground.name = "FlatGround"
+		ground.mesh = flat
+		# PlaneMesh is centred on the origin; the server's grid starts at (0, 0).
+		ground.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+		var flat_mat := StandardMaterial3D.new()
+		flat_mat.albedo_color = Color(0.17, 0.21, 0.16)
+		flat_mat.roughness = 1.0
+		ground.material_override = flat_mat
+		add_child(ground)
+
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(width, depth)
 
-	var ground := MeshInstance3D.new()
-	ground.mesh = plane
-	# PlaneMesh is centred on the origin; the server's grid starts at (0, 0).
-	ground.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+	var overlay := MeshInstance3D.new()
+	overlay.name = "TileOverlay"
+	overlay.mesh = plane
+	overlay.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+	overlay.visible = _debug_visible
+	overlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# A grid lined up with the server's tiles, so a collision correction is
-	# visibly explainable rather than mysterious.
+	# The lines are drawn just above whatever ground is beneath them, sampled
+	# from the same heightmap the terrain shader displaces with, so the overlay
+	# lies on the hills instead of slicing through them.
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
-render_mode unshaded;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 uniform float tile_size = 1.0;
-uniform vec3 base_color : source_color = vec3(0.17, 0.21, 0.16);
-uniform vec3 line_color : source_color = vec3(0.27, 0.33, 0.26);
+uniform sampler2D height_tex : filter_linear, repeat_disable;
+uniform bool has_height = false;
+uniform vec2 map_extent = vec2(512.0, 512.0);
+uniform vec3 line_color : source_color = vec3(0.45, 0.85, 0.55);
+
+varying vec3 v_world;
+
+void vertex() {
+	if (has_height) {
+		vec2 uv = VERTEX.xz / map_extent + 0.5;
+		VERTEX.y = texture(height_tex, uv).r;
+	}
+	VERTEX.y += 0.02;
+	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
 
 void fragment() {
-	vec2 world_xz = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
-	vec2 cell = fract(world_xz / tile_size);
+	vec2 cell = fract(v_world.xz / tile_size);
 	float line = step(cell.x, 0.03) + step(cell.y, 0.03);
-	ALBEDO = mix(base_color, line_color, clamp(line, 0.0, 1.0));
+	ALPHA = clamp(line, 0.0, 1.0) * 0.65;
+	ALBEDO = line_color;
 }
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
 	mat.set_shader_parameter("tile_size", tile_size)
-	ground.material_override = mat
-	add_child(ground)
+	mat.set_shader_parameter("map_extent", Vector2(width, depth))
+	if _terrain != null:
+		# One quad per tile, so the overlay can follow the ground at all.
+		plane.subdivide_width = mini(map_w - 1, 511)
+		plane.subdivide_depth = mini(map_h - 1, 511)
+		mat.set_shader_parameter("has_height", true)
+		mat.set_shader_parameter("height_tex", _terrain.height_texture())
+	overlay.material_override = mat
+	add_child(overlay)
+	_tile_overlay = overlay
+
+
+# _build_terrain loads the heightmap and, if it matches this map, builds the
+# terrain and water. The server never sends height: the world is 2D there, and
+# this is a render decision the client makes alone, from an asset mapgen
+# generated out of the same landmarks that carve the collision grid.
+#
+# A missing or mismatched asset is not an error the player should suffer for.
+# The world falls back to a flat plane, says so in the log, and still plays.
+func _build_terrain() -> void:
+	var t := Terrain.new() as Node3D
+	if not t.load_for(enter_packet.map_id, enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size):
+		t.queue_free()
+		_log("No terrain for this map: the ground is flat.")
+		return
+	# Named, because the headless client test finds the mesh and the water plane
+	# by path. An auto-named node makes that test assert about nothing.
+	t.name = "Terrain"
+	add_child(t)
+	t.build(Net.map_attrs)
+	_terrain = t
+
+
+# _ground_height is the single place the third dimension enters this client. The
+# server's world is two-dimensional; this turns a server position into a place
+# to stand.
+func _ground_height(x: float, y: float) -> float:
+	return 0.0 if _terrain == null else _terrain.height_at(x, y)
 
 
 # _build_navigation turns the collision grid the server sent into a path graph.
@@ -282,6 +377,8 @@ func _clear_path() -> void:
 func _ground_point(screen_pos: Vector2):
 	var origin := _camera.project_ray_origin(screen_pos)
 	var dir := _camera.project_ray_normal(screen_pos)
+	if _terrain != null:
+		return _terrain.raycast_ground(origin, dir)
 	if absf(dir.y) < 0.0001:
 		return null
 	var t := -origin.y / dir.y
@@ -291,22 +388,211 @@ func _ground_point(screen_pos: Vector2):
 	return Vector2(hit.x, hit.z)
 
 
+# _build_town puts a settlement around the spawn safezone.
+#
+# It is primitives and the same procedural materials the terrain uses, for the
+# reason the metin stone is primitives: the client ships no environment assets,
+# and an empty clearing where the game says "you are safe here" reads as an
+# unfinished map rather than as a town. Props are placed on a fixed ring by
+# index, not at random -- two clients standing in the same town must see the
+# same town.
+#
+# Nothing here is collidable. The safezone is a grid attribute the server
+# enforces; these are scenery standing inside it, and a hut that blocked
+# movement the server allowed would be a lie.
+const TOWN_HUTS := 7
+const TOWN_TORCHES := 10
+
+func _build_town() -> void:
+	var centre := Vector2(enter_packet.x, enter_packet.y)
+	# The spawn point is the safezone centre, and mapgen flattens a radius of 8
+	# there. Huts sit just inside the flat, torches on the rim.
+	var town := Node3D.new()
+	town.name = "Town"
+	add_child(town)
+
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.32, 0.22, 0.14)
+	wood.roughness = 0.95
+	var thatch := StandardMaterial3D.new()
+	thatch.albedo_color = Color(0.45, 0.36, 0.18)
+	thatch.roughness = 1.0
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.38, 0.37, 0.35)
+	stone.roughness = 0.9
+
+	for i in TOWN_HUTS:
+		var angle := TAU * float(i) / float(TOWN_HUTS)
+		# Alternating radii, so the ring is a village rather than a fairy circle.
+		var radius := 11.0 if i % 2 == 0 else 12.6
+		var at := centre + Vector2(cos(angle), sin(angle)) * radius
+		town.add_child(_make_hut(at, angle, wood, thatch))
+
+	for i in TOWN_TORCHES:
+		var angle := TAU * float(i) / float(TOWN_TORCHES) + 0.31
+		var at := centre + Vector2(cos(angle), sin(angle)) * 15.5
+		town.add_child(_make_torch(at, stone))
+
+	# A well at the middle, offset off the exact spawn tile so a character does
+	# not arrive standing inside it.
+	town.add_child(_make_well(centre + Vector2(3.4, 2.2), stone))
+
+
+func _make_hut(at: Vector2, facing: float, wood: Material, thatch: Material) -> Node3D:
+	var hut := Node3D.new()
+	hut.position = _world_pos(at)
+	hut.rotation.y = -facing
+
+	var walls := MeshInstance3D.new()
+	var body := BoxMesh.new()
+	body.size = Vector3(2.4, 1.9, 2.8)
+	walls.mesh = body
+	walls.material_override = wood
+	walls.position.y = 0.95
+	hut.add_child(walls)
+
+	var roof := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 2.15
+	cone.height = 1.25
+	cone.radial_segments = 4
+	roof.mesh = cone
+	roof.material_override = thatch
+	roof.position.y = 2.5
+	roof.rotation.y = PI * 0.25
+	hut.add_child(roof)
+	return hut
+
+
+func _make_torch(at: Vector2, stone: Material) -> Node3D:
+	var torch := Node3D.new()
+	torch.position = _world_pos(at)
+
+	var post := MeshInstance3D.new()
+	var shaft := CylinderMesh.new()
+	shaft.top_radius = 0.09
+	shaft.bottom_radius = 0.14
+	shaft.height = 1.9
+	post.mesh = shaft
+	post.material_override = stone
+	post.position.y = 0.95
+	torch.add_child(post)
+
+	var flame_mat := StandardMaterial3D.new()
+	flame_mat.albedo_color = Color(1.0, 0.62, 0.22)
+	flame_mat.emission_enabled = true
+	flame_mat.emission = Color(1.0, 0.55, 0.15)
+	flame_mat.emission_energy_multiplier = 3.0
+
+	var flame := MeshInstance3D.new()
+	var bulb := SphereMesh.new()
+	bulb.radius = 0.22
+	bulb.height = 0.5
+	flame.mesh = bulb
+	flame.material_override = flame_mat
+	flame.position.y = 2.0
+	torch.add_child(flame)
+
+	# One small light each. They are the only thing that makes the town worth
+	# standing in once the day/night cycle reaches midnight.
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.68, 0.35)
+	light.light_energy = 2.2
+	light.omni_range = 7.0
+	light.position.y = 2.0
+	light.shadow_enabled = false
+	torch.add_child(light)
+	return torch
+
+
+func _make_well(at: Vector2, stone: Material) -> Node3D:
+	var well := Node3D.new()
+	well.position = _world_pos(at)
+
+	var rim := MeshInstance3D.new()
+	var ring := CylinderMesh.new()
+	ring.top_radius = 1.05
+	ring.bottom_radius = 1.15
+	ring.height = 0.9
+	ring.radial_segments = 10
+	rim.mesh = ring
+	rim.material_override = stone
+	rim.position.y = 0.45
+	well.add_child(rim)
+	return well
+
+
 func _build_lighting() -> void:
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-55, -35, 0)
-	sun.light_energy = 1.1
-	sun.shadow_enabled = true
-	add_child(sun)
+	_sun = DirectionalLight3D.new()
+	_sun.rotation_degrees = Vector3(-55, -35, 0)
+	_sun.light_energy = 1.1
+	_sun.shadow_enabled = true
+	# Terrain is one enormous mesh, so the default shadow split puts almost no
+	# resolution near the player. Pulling the far distance in is what stops the
+	# character's own shadow from turning into a smear.
+	_sun.directional_shadow_max_distance = 90.0
+	add_child(_sun)
 
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
-	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color(0.06, 0.08, 0.11)
-	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	e.ambient_light_color = Color(0.55, 0.6, 0.65)
-	e.ambient_light_energy = 0.7
+	# A sky rather than a flat colour: the camera tilts to eight degrees above
+	# the horizon, so the horizon is on screen most of the time.
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_horizon_color = Color(0.62, 0.68, 0.74)
+	sky_mat.ground_horizon_color = Color(0.42, 0.44, 0.42)
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	e.background_mode = Environment.BG_SKY
+	e.sky = sky
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	e.ambient_light_energy = 0.9
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	# Distance fog hides the far edge of a 512-unit map, which is the cheapest
+	# way to stop the world ending in mid-air.
+	e.fog_enabled = true
+	e.fog_light_color = Color(0.62, 0.66, 0.70)
+	e.fog_density = 0.0028
+	e.fog_sky_affect = 0.35
+	_sky_material = sky_mat
+	_environment = e
 	env.environment = e
 	add_child(env)
+	_apply_time_of_day()
+
+
+# The day/night cycle is one slow rotation of the sun with the sky and fog
+# following it. DAY_SECONDS is long enough that a session sees a change without
+# the light strobing, and F3 skips ahead for anyone who wants to look at dusk
+# without waiting eight minutes for it.
+const DAY_SECONDS := 480.0
+
+func _tick_time_of_day(delta: float) -> void:
+	_time_of_day = fposmod(_time_of_day + delta / DAY_SECONDS, 1.0)
+	_apply_time_of_day()
+
+
+func _apply_time_of_day() -> void:
+	if _sun == null:
+		return
+	# 0.0 is dawn, 0.25 noon, 0.5 dusk, 0.75 midnight.
+	var elevation := sin(_time_of_day * TAU) * 70.0 - 8.0
+	_sun.rotation_degrees = Vector3(-clampf(elevation, -12.0, 78.0), -35.0 + _time_of_day * 60.0, 0.0)
+
+	var daylight := clampf(sin(_time_of_day * TAU) * 1.4 + 0.25, 0.0, 1.0)
+	var warm := Color(1.0, 0.72, 0.48)
+	var white := Color(1.0, 0.97, 0.92)
+	_sun.light_color = warm.lerp(white, daylight)
+	_sun.light_energy = lerpf(0.12, 1.15, daylight)
+
+	if _environment != null:
+		var night := Color(0.05, 0.07, 0.13)
+		var day := Color(0.62, 0.66, 0.70)
+		_environment.fog_light_color = night.lerp(day, daylight)
+		_environment.ambient_light_energy = lerpf(0.18, 0.9, daylight)
+	if _sky_material != null:
+		_sky_material.sky_top_color = Color(0.02, 0.03, 0.08).lerp(Color(0.30, 0.47, 0.72), daylight)
+		_sky_material.sky_horizon_color = Color(0.08, 0.09, 0.16).lerp(Color(0.62, 0.68, 0.74), daylight)
 
 
 func _build_hud() -> void:
@@ -325,11 +611,14 @@ func _build_hud() -> void:
 	_debug_label = Label.new()
 	_debug_label.position = Vector2(16, 230)
 	_debug_label.modulate = Color(0.7, 0.9, 1.0)
+	_debug_label.visible = _debug_visible
 	layer.add_child(_debug_label)
 
 	_log_label = Label.new()
 	_log_label.position = Vector2(16, 390)
 	_log_label.modulate = Color(1.0, 0.95, 0.7)
+	# Anything logged during scene construction has been waiting for this.
+	_log_label.text = "\n".join(_log_lines)
 	layer.add_child(_log_label)
 
 	var help := Label.new()
@@ -466,9 +755,13 @@ func _process(delta: float) -> void:
 	_update_target_label()
 	_update_debug()
 
+	_tick_time_of_day(delta)
+
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug_visible = not _debug_visible
 		_debug_label.visible = _debug_visible
+		if _tile_overlay != null:
+			_tile_overlay.visible = _debug_visible
 	if Input.is_action_just_pressed("toggle_status"):
 		_status_panel.visible = not _status_panel.visible
 
@@ -897,6 +1190,7 @@ func _make_entity(id: int, kind: int, entity_name: String, hp: int, max_hp: int,
 	_remove_entity(id)
 
 	var view := EntityView.new()
+	view.terrain = _terrain
 	view.entity_id = id
 	view.kind = kind
 	view.entity_name = entity_name
@@ -922,7 +1216,7 @@ func _remove_entity(id: int) -> void:
 
 
 func _world_pos(p: Vector2) -> Vector3:
-	return Vector3(p.x, 0.0, p.y)
+	return Vector3(p.x, _ground_height(p.x, p.y), p.y)
 
 
 func _refresh_inventory() -> void:
@@ -969,11 +1263,16 @@ func _nearest_mob_animation() -> String:
 	return "%s %s" % [view.entity_name, view.current_animation()]
 
 
+# _log tolerates being called before the HUD exists. The terrain and navigation
+# builders run first and both report their fallbacks through here, so the one
+# path that most needs to say what happened was also the one that would have
+# crashed on a null label.
 func _log(line: String) -> void:
 	_log_lines.append(line)
 	if _log_lines.size() > 6:
 		_log_lines.pop_front()
-	_log_label.text = "\n".join(_log_lines)
+	if _log_label != null:
+		_log_label.text = "\n".join(_log_lines)
 
 func _show_respawn_ui() -> void:
 	if _respawn_panel != null:

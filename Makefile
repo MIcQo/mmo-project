@@ -22,7 +22,9 @@ migrate:
 	cd server && go run ./cmd/gameserver -migrate-only
 
 seed:
-	cd server && go run ./cmd/mapgen -out data/maps/map01.grid
+	cd server && go run ./cmd/mapgen \
+		-out data/maps/map01.grid \
+		-height-out ../client/assets/maps/map01.height
 
 gen:
 	cd tools/packetgen && go run . \

@@ -43,6 +43,7 @@ const (
 
 func main() {
 	out := flag.String("out", "server/data/maps/map01.grid", "output .grid path")
+	heightOut := flag.String("height-out", "", "output .height path (a client render asset; skipped when empty)")
 	flag.Parse()
 
 	if SafezoneRadius > world.GuaranteedVisionRadius {
@@ -94,6 +95,19 @@ func main() {
 	}
 	fmt.Printf("mapgen: wrote %s -- %dx%d tiles, %d blocked (%.1f%%), spawn (%.0f, %.0f)\n",
 		*out, Width, Height, blocked, 100*float64(blocked)/float64(Width*Height), SpawnX, SpawnY)
+
+	// The heightmap is render data for the client and never reaches the server's
+	// world: collision stays 2D. It is generated here because it has to agree
+	// with the landmarks above -- a river the client draws somewhere other than
+	// where the grid blocks it is worse than no river.
+	if *heightOut != "" {
+		minH, maxH, err := writeHeightmap(*heightOut)
+		if err != nil {
+			fatal("write heightmap: %v", err)
+		}
+		fmt.Printf("mapgen: wrote %s -- %dx%d samples, height %.2f..%.2f, water at %.2f\n",
+			*heightOut, Width, Height, minH, maxH, WaterLevel)
+	}
 }
 
 func withinCircle(tx, ty int, cx, cy, r float64) bool {

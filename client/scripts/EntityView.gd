@@ -143,6 +143,13 @@ var appearance := 0
 var target_position := Vector3.ZERO
 var target_yaw := 0.0
 
+# The terrain, set by World at construction, or null when the map is flat. It is
+# passed in rather than looked up globally so this scene stays constructible on
+# its own. Remote entities resample their ground height every frame: the server
+# is 2D and sends no Y at all, and interpolating between two waypoints in a
+# straight line would sink a character through a hill on the way.
+var terrain: Node3D = null
+
 var _label: Label3D
 var _model: Node3D
 var _anim: AnimationPlayer
@@ -634,6 +641,8 @@ func _process(delta: float) -> void:
 	if kind != KIND_GROUND and kind != KIND_METIN:
 		position = position.lerp(target_position, minf(1.0, delta * INTERP_SPEED))
 		rotation.y = lerp_angle(rotation.y, target_yaw, minf(1.0, delta * INTERP_SPEED))
+		if terrain != null:
+			position.y = terrain.height_at(position.x, position.z)
 
 
 # current_animation is exposed for the debug overlay: "is it animating?" should
