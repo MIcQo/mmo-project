@@ -1,6 +1,6 @@
 # client/CLAUDE.md
 
-Godot 4.4, Forward+. Main scene `res://scenes/Main.tscn`.
+Godot 4.7, Forward+. Main scene `res://scenes/Main.tscn`.
 
 ## Net is an autoload singleton
 
