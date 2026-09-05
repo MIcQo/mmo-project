@@ -187,16 +187,20 @@
 # The e2e stone: one small wave, and always drops. server/test/metin_test.go
 # matches on this name -- renaming it means updating that file too.
 #
-# Tuned for determinism, not for speed. A level-1 unarmed swing lands 7-22
-# against defence 0, so the first swing always crosses an 88% threshold, and the
-# stone still takes a dozen or more swings to break. A stone that broke in three
-# would race its own summon: the wave has to spawn, walk in from the summon ring
-# and clear a 1200 ms attack cooldown before the acceptance test can watch it
-# land a hit.
+# Tuned for determinism against a level-1 Warrior, which is what the acceptance
+# test brings: unarmed, attack_min == attack_max == 7 (classes.yaml), one swing
+# every 800 ms against defence 0. So the second swing crosses the 88% threshold
+# and the stone takes about sixteen more to break.
+#
+# Both ends of that are load-bearing. Break it in three and the wave never
+# arrives -- a summon has to spawn, walk in from the summon ring and clear a
+# 1200 ms cooldown first. Give it 250 HP and the fight runs long enough that a
+# Skeleton Minion's 20-44 a hit outpaces the ~8.7 HP/s a level-1 character
+# regenerates, and the test dies instead of finishing.
 - vnum: 2099
   name: Cracked Metin
   rank: metin
-  max_hp: 250
+  max_hp: 120
   attack_min: 0
   attack_max: 0
   defense: 0
@@ -209,5 +213,12 @@
   exp: 50
   weapon_type: unarmed
   drop_table: always_drops
+  # Two rungs, and the second one is not decoration. A melee swing is an arc, so
+  # a player breaking the stone is also cutting down whatever is standing next to
+  # them: the first summon is dead long before the stone is. The 10% rung puts a
+  # live one on the field two swings from the end, which is what lets the
+  # acceptance test watch a summon despawn *with* the stone rather than watch it
+  # get killed first.
   waves:
     - {at_hp_pct: 88, mob_vnum: 1001, count: 1}
+    - {at_hp_pct: 10, mob_vnum: 1001, count: 1}

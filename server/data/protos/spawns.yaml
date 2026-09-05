@@ -76,13 +76,19 @@
   respawn_sec: 300
   region: {min_x: 158, min_y: 168, max_x: 158, max_y: 168}
 
-# The e2e stone, north of the Training Dummy field. 14.9 units from spawn, so
-# outside the radius-8 safezone, and 14.9 from the rock cluster centre, so
-# outside its radius-8 blocked circle -- with the summon ring clear of both.
-# Clear of the cursed field (x 118-138, y 104-116) on purpose: nothing that
-# aggros on sight should wander into the stone the acceptance test uses.
+# The e2e stone, beyond the far end of the Training Dummy field. 20.2 units from
+# spawn and 20.2 from the rock cluster centre, so outside both radius-8 circles,
+# with the summon ring clear of each.
+#
+# The distance from the cursed field (x 118-138, y 104-116) is the number that
+# matters: 29 units, which is well past the 8 a Cursed Skeleton aggros from.
+# An earlier placement at (139, 118) sat two units off that field's corner, and
+# the acceptance test arrived at the stone having already been chewed down to a
+# third of its health by mobs that had nothing to do with it. Nothing that
+# aggros on sight belongs anywhere near the stone this test uses -- and the walk
+# out from spawn must not cross that field either.
 - map_id: 1
   mob_vnum: 2099
   count: 1
   respawn_sec: 20
-  region: {min_x: 139, min_y: 118, max_x: 139, max_y: 118}
+  region: {min_x: 139, min_y: 145, max_x: 139, max_y: 145}
