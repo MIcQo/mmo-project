@@ -48,6 +48,19 @@ working directory.
 Prefer the make targets over hand-rolled equivalents: `make test`, `make e2e`,
 `make loadtest`, `make gen`, `make check-assets`.
 
+## Deferred work on the tick
+
+`applyDamage` must not allocate or free a slab slot, and must not touch a
+scratch buffer. It is reachable from inside `slab.Each` -- a mob's own swing
+runs on the tick -- and `Slab.Each` forbids alloc and free from inside the walk;
+`onAttack` iterates `z.idsBuf` while calling it, so re-running `targetsInReach`
+there would overwrite entries the loop had not reached yet.
+
+Work that needs either is queued on the zone and drained at the end of `tick()`,
+beside `expireGroundItems` and `tickRespawns`. `pendingWaves` and
+`pendingDespawns` (metin stones) are the pattern; both are reused with `[:0]`,
+so a settled zone allocates nothing. Phase 5's AoE skills add a caller here.
+
 ## Subagents
 
 `.claude/agents/` holds two project-specific reviewers. Invoke them explicitly

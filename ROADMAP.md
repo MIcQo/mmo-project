@@ -198,33 +198,55 @@ the exp and the spent point still there.
 
 ---
 
-### Phase 2 — Metin stones
+### Phase 2 — Metin stones — **done**
 
 The namesake mechanic, and the moment the game stops being a tech demo. Small
-diff, disproportionate payoff, so it comes before the UI work.
+diff, disproportionate payoff, so it came before the UI work.
 
 **Shape:** a stationary destructible entity standing in a field. Hitting it
 spawns waves of monsters that immediately aggro the attacker. Waves get larger
 as its HP falls. Breaking it rolls a drop table.
 
-| Area | Work |
-|---|---|
-| Content | `rank: metin` in `mobs.yaml` — it fits the existing rank field, `Aggressive()` stays false, and `move_speed: 0` already expresses "stationary". Plus a wave schedule: at each HP threshold, spawn N of mob vnum M. |
-| `world/entity.go` | `KindMetin = 4` on the wire, so the client draws a stone rather than a walker and plays a shatter effect rather than a death animation. |
-| `world/zone_combat.go` | `applyDamage` on a metin checks whether a wave threshold was crossed and summons. Summoned mobs enter `MobChasing` with the attacker as target — that is the whole point of them. |
-| `world/aoi.go` | Nothing. The kind-aware diff covers a new kind by adding one case. |
+| Item | Detail | Landed as |
+|---|---|---|
+| Content | `rank: metin` in `mobs.yaml` plus a wave schedule. | A `waves:` list on the `Mob` proto — `at_hp_pct`, `mob_vnum`, `count` — and `RankMetin`. Two stones ship: 2001 Metin of Sorrow (1200 HP, four rungs at 80/55/30/10, its own `metin_sorrow` drop table) and 2099 Cracked Metin, the e2e fixture. `validate()` gained nine rules, the load-bearing one being that a wave mob must have `move_speed > 0 && chase_range > 0` — without it `tickMobBrain`'s passive early-out leaves the wave standing where it spawned, and a field of statues reads as an AI bug rather than as bad content. Spawns are fixed points (`min == max` regions): a stone is a landmark. |
+| `world/entity.go` | `KindMetin = 4` on the wire. | A kind rather than a rank, because the client draws from `Spawn.kind` and because a stone has to stay out of `tickRegen` and the mob brain. `Entity` gained `nextWave` and `summons`. |
+| `world/zone_combat.go` | Threshold crossing and summoning. | `queueMetinWaves` walks the schedule and can cross several rungs in one hit, the structural twin of `awardExp` crossing several levels. `tick` has an explicit **empty** `case KindMetin:`: a stone that regenerated 1.5% of its maximum every three seconds would be unbreakable at low levels, and `TestAMetinDoesNotRegenerate` fails if anyone folds that arm into `KindMob`. `mobsInReach` became `targetsInReach` and collects stones too; `respawnMob` became `spawnFromSlot` and picks the kind from the rank. |
+| Deferred work | New. | Waves are **queued** in `applyDamage` and applied at the end of `tick()`, beside `expireGroundItems` and `tickRespawns`. `applyDamage` is reachable from inside `slab.Each` — a mob's own swing runs there — and `Slab.Each` forbids alloc and free from inside the walk. See [§5](#5-invariants-no-phase-may-break) 9. |
+| `world/aoi.go` | Nothing, as predicted. | The grid is kind-agnostic by construction; even the packet builders needed no arm, since a metin falls through to the generic `Spawn`. |
+| Schema | No new packet. | An `EntityKind` enum instead, so `Spawn.kind` stopped being a bare `u8` with a prose comment and the constants duplicated across `entity.go`, `EntityView.gd` and `World.gd` collapsed onto the generated ones. `TestMirroredConstantsAgree` pins the pair. No c2s packet and no new attacker-controlled field, so the phase needed **zone-actor-reviewer** but not **protocol-authority-reviewer**. |
+| Client | Procedural, not an asset. | A tapered obelisk from primitives that pulses, flashes when hit and shatters into debris. `tools/check_assets.py` requires the generic idle clips in every `.glb` under `assets/models/mobs`, and a rock has no animations at all — shipping one would break `make check-assets` for nothing. `World.gd` targets stones as well as mobs, or the stone would be unclickable. |
 
-**The gotcha this phase will hit:** `Slab.Alloc` zeroes the entity, so
-`spawnSlot` comes back as **0**, not −1. Every mob today has its slot assigned
-by `respawnMob`, so it has never mattered. A summoned mob that never gets one
-will, on death, claim `z.spawns[0]` and schedule a respawn for a mob it has
-nothing to do with. **Summoned mobs must set `spawnSlot = -1` explicitly**, and
-`onMobDeath` should assert rather than silently index.
+**The summon rule, which the roadmap left open:** summons **despawn when the
+stone breaks**. That is what bounds the live population — a stone never
+regenerates and its schedule only descends, so one stone can never put more than
+the sum of its counts on the field, and breaking it clears the board. No TTL and
+no config knob. Phase 5's AoE work inherits this.
 
-**Acceptance (e2e):** hit a metin; assert a wave of `Spawn` packets whose mobs
-immediately move toward the attacker; break it; assert `GroundItemSpawn` (the
-committed-transaction proof, not `Die`); assert the summoned mobs despawn or
-persist per the chosen rule.
+**The gotcha, and where it actually got fixed:** `Slab.Alloc` zeroed the entity,
+so `spawnSlot` came back as **0**, not −1 — a valid index. A summoned mob would,
+on death, claim `z.spawns[0]` and schedule a respawn for a mob it had never met.
+The fix went into the `Slab.Alloc` composite literal beside `cellIdx: -1` rather
+than into the summon path: the default belongs where no future caller can forget
+it. `claimRespawnSlot` distinguishes "no slot" from "corrupt slot" and logs the
+second. `TestSlabAllocHandsOutNoSpawnSlot` and
+`TestKillingASummonDoesNotClaimTheFirstSpawnSlot` pin both halves.
+
+**Two things the acceptance test found, both content:** the fixture stone first
+stood two units off the corner of the cursed field, so the test arrived already
+mauled by mobs that had nothing to do with it; and its HP was tuned against a
+swing range that does not exist, because a level-1 character is unarmed and
+unarmed means `attack_min == attack_max`. Its second wave rung exists because a
+melee swing is an arc: the early summon is cut down by the same swings that
+break the stone, so without a late rung there is nothing alive left to watch
+despawn.
+
+**Acceptance:** `TestBreakingAMetinSummonsAWaveAndDropsLoot` — the stone arrives
+as `EntityKindMetin`; hitting it summons a Skeleton Minion; that minion closes in
+and lands a `Damage` on the attacker; the break yields `GroundItemSpawn` (the
+committed-transaction proof, not `Die`); a summon leaves the field with the stone
+**without dying**; then `kill -9`, restart, and the drop is still there and still
+lootable.
 
 ---
 
@@ -438,7 +460,7 @@ right signal — nobody is watching it), backup and restore, and a real deploy.
 ```
 Phase 0  Hardening ──────────────┐
 Phase 1  Progression ────────────┼──> Phase 4  Economy ──> Phase 5  Skills ──┐
-Phase 2  Metin stones ───────────┤                                           │
+Phase 2  Metin stones (done) ────┤                                           │
 Phase 3  Client feel ────────────┘                                           │
                                                                              │
 Phase 6  Zone lifecycle ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
@@ -475,11 +497,24 @@ The things a future implementer is most likely to get silently wrong.
 6. **The server is 2D.** Terrain height is a render-time client concern. If a
    phase proposes 3D collision on the server, that is a much larger change than
    it looks and needs its own justification.
-7. **Slab entities come back zeroed.** `spawnSlot` is `0`, not `-1` — see
-   Phase 2.
+7. **Slab entities come back zeroed, and a zero is not a "none".** `cellIdx` and
+   `spawnSlot` both carry an explicit `-1` in the `Slab.Alloc` literal, because
+   both zero values are valid indices. Any future field with that shape belongs
+   in the same literal, not in each caller. `TestSlabAllocHandsOutNoSpawnSlot`
+   pins it — the Phase 2 version of this rule said summons must set it
+   themselves, which was the wrong place for it.
 8. **Every phase lands with an e2e assertion.** This repo's culture is
    verification-first, and the acceptance criteria above are the roadmap's actual
    definition of done.
+9. **`applyDamage` may not allocate or free a slab slot.** It is reachable from
+   inside `slab.Each` — a mob's own swing runs on the tick — and `Slab.Each`
+   forbids both from inside the walk. Work that needs either is queued on the
+   zone (`pendingWaves`, `pendingDespawns`) and drained at the end of `tick()`
+   beside `expireGroundItems` and `tickRespawns`. Phase 5's AoE skills add a
+   caller here and inherit the rule. Keeping `applyDamage` free of scratch
+   buffers is the other half: `onAttack` iterates `z.idsBuf` while calling it,
+   and anything that re-ran `targetsInReach` would overwrite entries the loop
+   had not reached yet.
 
 ---
 
@@ -491,7 +526,7 @@ Not blocking, but each becomes a constant somewhere and none should be guessed:
 |---|---|
 | Level cap and the EXP curve | Phase 1 |
 | Status points per level, and the HP/SP formula per stat | Phase 1 |
-| Metin stone wave schedule and its HP thresholds | Phase 2 |
+| Metin stone wave schedule and its HP thresholds | Phase 2 — shipped as a guess (80/55/30/10, counts 2/3/3/4) and still unverified |
 | Refine success rates per grade | Phase 4 |
 | Skill mastery rank thresholds and book mechanics | Phase 5 |
 | Party size cap and the leader-role bonus table | Phase 7 |

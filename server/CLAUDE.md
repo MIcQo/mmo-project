@@ -94,6 +94,21 @@ on their own context in `cmd/gameserver` so the zone's shutdown snapshots
 execute after the signal that stopped everything else. Do not route a new
 progression field through the lossy path.
 
+### Deferred work on the tick
+
+`applyDamage` may not allocate or free a slab slot, and may not touch a scratch
+buffer. It is reachable from inside `slab.Each` (a mob's swing runs on the tick)
+and `Slab.Each` forbids both from inside the walk; separately, `onAttack`
+iterates `z.idsBuf` while calling it, so anything that re-ran `targetsInReach`
+would overwrite entries the loop had not visited.
+
+Queue it on the zone and drain it at the end of `tick()`, beside
+`expireGroundItems` and `tickRespawns`. `Zone.pendingWaves` and
+`Zone.pendingDespawns` are the pattern to copy: both reused with `[:0]`, so a
+settled zone allocates nothing, and both re-resolve their `EntityID`s rather
+than holding pointers across the gap -- a slot freed in between comes back as
+`nil` instead of as a stranger.
+
 ## Entity identity
 
 `EntityID` packs a slab index with a generation counter, so an ID captured
@@ -121,8 +136,13 @@ guarantees entities within that radius; a larger `aggro_range` would fire
 depending on where in its cell the mob stood. `gamedata.ClassCount` (4) mirrors
 `world.PlayerAppearanceCount / 2`: class is `appearance / 2` (`world.ClassOf`),
 so the model count must be exactly twice the class count.
-`world.TestMirroredConstantsAgree` pins both pairs — if you change one, that
-test tells you about the other.
+`world.EntityKind` mirrors the `EntityKind` enum in `schema/packets.yaml`, which
+generates `protocol.EntityKind*`. The value rides in `Spawn.kind` and decides
+what the client draws, so a kind added to one and not the other renders a stone
+as a skeleton.
+
+`world.TestMirroredConstantsAgree` pins all three — if you change one, that test
+tells you about the others.
 
 ## Config
 
