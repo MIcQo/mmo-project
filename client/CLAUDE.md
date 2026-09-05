@@ -109,6 +109,19 @@ did not turn the suite red -- which is how it was found.
 | Window toggles, bottom-right | `Root/WindowButtons` | 16/29/38 |
 | Character, Inventory, Equipment, Chat-log, World Map | `Root/Windows` | 16, 29, 30, 4, 7 |
 
+The character window follows a client screenshot rather than the wiki's
+annotated one, because that is the layout that was asked for: portrait and name,
+then Level with EXP and Necessary EXP beside it, a "Character Status" block
+pairing each status point with what it bought, "Attributes", and four tabs along
+the bottom. Its labels are the original's wording, which is not always what this
+codebase calls things -- "Attack Rate" is attack speed, "Evading" is evasion,
+"Magic Damage" is magic attack. The window says what the game says.
+
+Only the Status tab has content. Abilities, Emotions and Missions open empty
+with a line naming what they wait on. The tab bar is what the bottom of that
+window looks like, and a window that grew a tab later would move everything
+above it.
+
 Experience is **pearls, not a bar**, and equipment is a **separate window** from
 the inventory. Both were wrong in an earlier pass.
 

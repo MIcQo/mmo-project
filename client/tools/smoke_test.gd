@@ -223,7 +223,7 @@ func _run(world: Node) -> void:
 		var character = hud.window("character")
 		if character == null or not character.visible:
 			failures.append("the character window did not open")
-		elif String(character.get_node("Body/Box/LevelRow/Level").text) == "-":
+		elif character.level_text() == "-":
 			failures.append("the character window level still reads a dash: "
 				+ "StatusUpdate never reached it")
 		hud.toggle_character_window()
@@ -545,10 +545,17 @@ func _check_counts(name: String, node: Node, spec: Dictionary) -> Array[String]:
 			found.append("spec: '%s' has %d buttons, the spec says %d"
 				% [name, _count_buttons(node), spec.buttons])
 	if spec.has("tabs"):
-		var labels := _tab_labels(node)
-		if labels != spec.tabs:
-			found.append("spec: '%s' tabs are %s, the reference has %s"
-				% [name, str(labels), str(spec.tabs)])
+		# Addressed by node rather than by "every button in the body": the
+		# character window also holds four + buttons, and a close button is
+		# chrome. Counting loosely would let a missing tab hide behind them.
+		var holder = node.get_node_or_null(spec.get("tabs_node", ""))
+		if holder == null:
+			found.append("spec: '%s' has no tab row at %s" % [name, spec.get("tabs_node", "?")])
+		else:
+			var labels := _tab_labels(holder)
+			if labels != spec.tabs:
+				found.append("spec: '%s' tabs are %s, the reference has %s"
+					% [name, str(labels), str(spec.tabs)])
 	return found
 
 
@@ -581,12 +588,9 @@ func _count_buttons(node: Node) -> int:
 	return n
 
 
-func _tab_labels(node: Node) -> Array:
+func _tab_labels(holder: Node) -> Array:
 	var out := []
-	# Counted from the body for the same reason the slots are: the close button
-	# is chrome, not a tab.
-	var from = node.get_node_or_null("Body")
-	for button in _all_buttons(from if from != null else node):
+	for button in _all_buttons(holder):
 		out.append(button.text)
 	return out
 
@@ -628,6 +632,44 @@ func _check_window_behaviour(hud) -> Array[String]:
 	if window.visible:
 		found.append("the close button did not hide the window")
 
+	found.append_array(_check_tab_switching(hud))
+	return found
+
+
+# A tab bar that does not swap the page is four buttons and a lie. Only Status
+# has content today; the point is that selecting Abilities shows the Abilities
+# page rather than leaving Status on screen.
+func _check_tab_switching(hud) -> Array[String]:
+	var found: Array[String] = []
+	var character = hud.window("character")
+	if character == null:
+		return found
+
+	var pages = character.get_node_or_null("Body/Box/Pages")
+	var tabs = character.get_node_or_null("Body/Box/Tabs")
+	if pages == null or tabs == null:
+		found.append("the character window has no tab bar or page area")
+		return found
+
+	for tab in tabs.get_children():
+		if not (tab is Button):
+			continue
+		tab.pressed.emit()
+		var page = pages.get_node_or_null(tab.text)
+		if page == null:
+			found.append("no page for the '%s' tab" % tab.text)
+			continue
+		if not page.visible:
+			found.append("selecting '%s' did not show its page" % tab.text)
+		for other in pages.get_children():
+			if other != page and other.visible:
+				found.append("selecting '%s' left '%s' on screen too" % [tab.text, other.name])
+				break
+
+	# Leave it where it opens.
+	for tab in tabs.get_children():
+		if tab is Button and tab.text == "Status":
+			tab.pressed.emit()
 	return found
 
 

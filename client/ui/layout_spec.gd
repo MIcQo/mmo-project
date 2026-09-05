@@ -81,12 +81,14 @@ static var ELEMENTS := {
 	# --- windows ------------------------------------------------------------
 	"character": {
 		"window": true, "title": "Character", "wiki": "16",
-		"size": Vector2(200, 246), "at": Vector2(14, 90),
+		"size": Vector2(204, 286), "at": Vector2(14, 90),
+		"tabs": ["Status", "Abilities", "Emotions", "Missions"],
+		"tabs_node": "Body/Box/Tabs",
 	},
 	"inventory": {
 		"window": true, "title": "Inventory", "wiki": "29",
 		"size": Vector2(176, 384), "at": Vector2(1092, 168),
-		"tabs": ["I", "II", "III", "IV"], "slots": 45,   # 5 wide, 9 deep
+		"tabs": ["I", "II", "III", "IV"], "tabs_node": "Body/Box/Pages", "slots": 45,   # 5 wide, 9 deep
 	},
 	# The reference stacks the equipment window directly above the inventory. At
 	# the 1280x720 the layout is authored against there is no room for both plus
@@ -95,12 +97,13 @@ static var ELEMENTS := {
 	"equipment": {
 		"window": true, "title": "Equipment Window", "wiki": "30",
 		"size": Vector2(176, 218), "at": Vector2(908, 168),
-		"tabs": ["I", "II"], "slots": 10,   # 15 doll cells, 5 of which are the silhouette
+		"tabs": ["I", "II"], "tabs_node": "Body/Box/Pages", "slots": 10,   # 15 doll cells, 5 of which are the silhouette
 	},
 	"chat": {
 		"window": true, "title": "Chat-log", "wiki": "4",
 		"size": Vector2(430, 180), "at": Vector2(14, 470),
 		"tabs": ["Normal", "Group", "Guild", "Call", "Info", "Server", "Throw"],
+		"tabs_node": "Body/Box/Channels",
 	},
 	"big_map": {
 		"window": true, "title": "World Map", "wiki": "7",

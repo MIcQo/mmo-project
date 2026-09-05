@@ -1,60 +1,92 @@
-# The character window: element 16 on the official reference, opened with C.
+# The character window, laid out from the client screenshot.
 #
-# The reference lays the stats out as two columns of icon-and-boxed-value, split
-# by a horizontal rule: four warm rows on top pairing each status point with
-# what it bought, then three cool rows for the derived speeds and magic values.
-# That grouping is the thing a returning player recognises, so the layout copies
-# it even though the numbers behind it are this game's own from Phase 1.
+# Reading down: portrait and name, then Level with EXP and Necessary EXP beside
+# it, then a "Character Status" block pairing each status point with what it
+# bought, then "Attributes", then the four tabs along the bottom.
 #
-# Icons are coloured squares rather than art: the client ships no UI textures,
-# and colour is enough to tell the four rows apart at a glance.
+# The labels are the original's own wording, which is not always what this
+# codebase calls things internally -- "Attack Rate" is the attack speed the
+# server sends, "Evading" is evasion, "Magic Damage" is magic attack. The window
+# says what the game says.
+#
+# Only Status has anything behind it. Abilities, Emotions and Missions are the
+# tabs' real names and open empty: skills are Phase 5, quests Phase 9, and
+# emotions are not scheduled. They exist because the tab bar is what the bottom
+# of this window looks like, and because a window that grows a tab later would
+# move everything above it.
 extends GameWindow
 
 signal stat_allocated(stat: int)
 
-# Left column, upper block: the four status points. Right column: what each one
-# bought, in the same order the reference shows them.
-const PRIMARY := [
-	{"stat": "STR", "type": Packets.STAT_TYPE_ST, "tint": Color(0.72, 0.26, 0.18), "derived": "HP"},
-	{"stat": "VIT", "type": Packets.STAT_TYPE_HT, "tint": Color(0.74, 0.44, 0.16), "derived": "SP"},
-	{"stat": "INT", "type": Packets.STAT_TYPE_IQ, "tint": Color(0.62, 0.30, 0.52), "derived": "Attack"},
-	{"stat": "DEX", "type": Packets.STAT_TYPE_DX, "tint": Color(0.66, 0.54, 0.20), "derived": "Defence"},
+# Left column of the status block: the four status points, in the original's
+# order. Right column: what each one bought.
+const STATS := [
+	{"name": "VIT", "type": Packets.STAT_TYPE_HT, "paired": "HP"},
+	{"name": "INT", "type": Packets.STAT_TYPE_IQ, "paired": "SP"},
+	{"name": "STR", "type": Packets.STAT_TYPE_ST, "paired": "Attack Damage"},
+	{"name": "DEX", "type": Packets.STAT_TYPE_DX, "paired": "Defence"},
 ]
 
-# Lower block, cool icons. Left column is the speeds, right is magic and evasion.
-const SECONDARY := [
-	{"left": "Move Speed", "right": "Magic Attack"},
-	{"left": "Attack Speed", "right": "Magic Defence"},
-	{"left": "Cast Speed", "right": "Evasion"},
+const ATTRIBUTES := [
+	["Moving Speed", "Magic Damage"],
+	["Attack Rate", "Magic Defence"],
+	["Casting Speed", "Evading"],
 ]
 
-const COOL_TINT := Color(0.24, 0.42, 0.68)
+const TABS := ["Status", "Abilities", "Emotions", "Missions"]
 
-@onready var _guild: Label = $Body/Box/Names/Guild
-@onready var _player: Label = $Body/Box/Names/Player
-@onready var _level: Label = $Body/Box/LevelRow/Level
-@onready var _exp: Label = $Body/Box/LevelRow/Exp
-@onready var _points: Label = $Body/Box/Points
-@onready var _primary: GridContainer = $Body/Box/Primary
-@onready var _secondary: GridContainer = $Body/Box/Secondary
+# What each empty tab is waiting for. Shown faintly rather than left blank, so
+# an empty tab reads as unbuilt rather than as broken.
+const TAB_NOTES := {
+	"Abilities": "Skills are Phase 5.",
+	"Emotions": "Emotions are not scheduled.",
+	"Missions": "Quests are Phase 9.",
+}
 
+const LABEL_LEVEL := Color(0.95, 0.72, 0.28)
+const LABEL_EXP := Color(0.86, 0.30, 0.24)
+
+@onready var _name: Label = $Body/Box/Head/Name
+@onready var _progress: GridContainer = $Body/Box/Progress
+@onready var _pages: Control = $Body/Box/Pages
+@onready var _stats: GridContainer = $Body/Box/Pages/Status/Stats
+@onready var _attributes: GridContainer = $Body/Box/Pages/Status/Attributes
+@onready var _tabs: HBoxContainer = $Body/Box/Tabs
+
+var _progress_values := {}
 var _stat_values := {}
 var _stat_buttons := {}
-var _derived := {}
-var _secondary_values := {}
+var _paired := {}
+var _attribute_values := {}
+var _tab_buttons := {}
 
 
 func _window_ready() -> void:
-	# Four columns per row: icon, value, the + that spends a point, and the
-	# derived figure that point feeds.
-	for row in PRIMARY:
-		_primary.add_child(_icon(row.tint, row.stat))
-
+	# Level, EXP and Necessary EXP: captions on one line, values under them.
+	for caption in ["Level", "EXP", "Necessary EXP"]:
+		var label := Label.new()
+		label.text = caption
+		label.add_theme_font_size_override("font_size", 9)
+		label.add_theme_color_override("font_color",
+			LABEL_LEVEL if caption == "Level" else LABEL_EXP)
+		label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_progress.add_child(label)
+	for caption in ["Level", "EXP", "Necessary EXP"]:
 		var value := Label.new()
 		value.text = "-"
-		value.custom_minimum_size = Vector2(28, 0)
-		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		_primary.add_child(value)
+		value.add_theme_font_size_override("font_size", 10)
+		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_progress.add_child(value)
+		_progress_values[caption] = value
+
+	# Five columns: the stat's name, its value, the + that spends a point, then
+	# the paired figure's name and value.
+	for row in STATS:
+		_stats.add_child(_caption(row.name, 26))
+		var value := _boxed("-", 24)
+		_stats.add_child(value)
 		_stat_values[row.type] = value
 
 		var plus := Button.new()
@@ -63,78 +95,126 @@ func _window_ready() -> void:
 		# Space is the attack key, and a focused Button treats Space as a press:
 		# every swing would spend a status point.
 		plus.focus_mode = Control.FOCUS_NONE
-		plus.custom_minimum_size = Vector2(18, 16)
+		plus.custom_minimum_size = Vector2(14, 13)
+		plus.add_theme_font_size_override("font_size", 8)
 		plus.pressed.connect(func(): stat_allocated.emit(row.type))
-		_primary.add_child(plus)
+		_stats.add_child(plus)
 		_stat_buttons[row.type] = plus
 
-		var derived := Label.new()
-		derived.text = "%s -" % row.derived
-		derived.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_primary.add_child(derived)
-		_derived[row.derived] = derived
+		_stats.add_child(_caption(row.paired, 62))
+		var paired := _boxed("-", 56)
+		paired.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		_stats.add_child(paired)
+		_paired[row.paired] = paired
 
-	for row in SECONDARY:
-		for side in ["left", "right"]:
-			_secondary.add_child(_icon(COOL_TINT, row[side]))
-			var value := Label.new()
-			value.text = "-"
-			value.custom_minimum_size = Vector2(46, 0)
-			value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-			value.tooltip_text = row[side]
-			_secondary.add_child(value)
-			_secondary_values[row[side]] = value
+	for pair in ATTRIBUTES:
+		for name in pair:
+			_attributes.add_child(_caption(name, 60))
+			var value := _boxed("-", 26)
+			_attributes.add_child(value)
+			_attribute_values[name] = value
+
+	for name in TABS:
+		var page := _pages.get_node(name) as Control
+		if TAB_NOTES.has(name):
+			var note := Label.new()
+			note.text = TAB_NOTES[name]
+			note.add_theme_font_size_override("font_size", 9)
+			note.modulate = Color(1, 1, 1, 0.45)
+			note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			note.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			note.size_flags_vertical = Control.SIZE_EXPAND_FILL
+			page.add_child(note)
+
+		var tab := Button.new()
+		tab.text = name
+		tab.focus_mode = Control.FOCUS_NONE
+		tab.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tab.add_theme_font_size_override("font_size", 9)
+		tab.pressed.connect(_show_tab.bind(name))
+		_tabs.add_child(tab)
+		_tab_buttons[name] = tab
+
+	_show_tab("Status")
 
 
-func _icon(tint: Color, tooltip: String) -> ColorRect:
-	var icon := ColorRect.new()
-	icon.color = tint
-	icon.custom_minimum_size = Vector2(14, 14)
-	icon.tooltip_text = tooltip
-	icon.mouse_filter = Control.MOUSE_FILTER_PASS
-	return icon
+func _caption(text: String, width: float) -> Label:
+	var label := Label.new()
+	label.text = text
+	label.custom_minimum_size = Vector2(width, 0)
+	label.add_theme_font_size_override("font_size", 9)
+	return label
+
+
+func _boxed(text: String, width: float) -> Label:
+	var value := Label.new()
+	value.text = text
+	value.custom_minimum_size = Vector2(width, 13)
+	value.add_theme_font_size_override("font_size", 9)
+	value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	# The original draws every value in a sunken box; without art, a darker
+	# inset panel behind the number reads the same way.
+	var box := StyleBoxFlat.new()
+	box.bg_color = Color(0.03, 0.03, 0.035, 0.9)
+	box.border_color = Color(0.30, 0.24, 0.12)
+	box.set_border_width_all(1)
+	box.content_margin_left = 3.0
+	box.content_margin_right = 3.0
+	value.add_theme_stylebox_override("normal", box)
+	return value
+
+
+func _show_tab(name: String) -> void:
+	for tab in TABS:
+		(_pages.get_node(tab) as Control).visible = tab == name
+		_tab_buttons[tab].disabled = tab == name
+
+
+# level_text is what the window is currently showing for the level. Exposed for
+# the smoke test, which needs to prove StatusUpdate reached the window and
+# should not have to know where in the grid the value sits.
+func level_text() -> String:
+	return _progress_values["Level"].text
 
 
 func set_identity(character_name: String) -> void:
-	_player.text = character_name
+	_name.text = character_name
 
 
 func set_vitals(hp: int, max_hp: int, sp: int, max_sp: int) -> void:
-	_derived["HP"].text = "HP %d/%d" % [hp, max_hp]
-	_derived["SP"].text = "SP %d/%d" % [sp, max_sp]
+	_paired["HP"].text = "%d/%d" % [hp, max_hp]
+	_paired["SP"].text = "%d/%d" % [sp, max_sp]
 
 
 # set_status takes the last StatusUpdate, or null before the first has arrived.
 # Dashes until then: the window never guesses a number the server has not sent.
 func set_status(pkt) -> void:
 	if pkt == null:
-		_level.text = "-"
-		_exp.text = "-"
-		_points.text = "Points  -"
+		for key in _progress_values:
+			_progress_values[key].text = "-"
 		return
 
-	_level.text = str(pkt.level)
-	_exp.text = "%d / %d" % [pkt.exp, pkt.exp_next] if pkt.exp_next > 0 else "max"
-	_points.text = "Points  %d" % pkt.points
-	_stat_values[Packets.STAT_TYPE_ST].text = str(pkt.st)
+	_progress_values["Level"].text = str(pkt.level)
+	_progress_values["EXP"].text = str(pkt.exp)
+	_progress_values["Necessary EXP"].text = str(pkt.exp_next) if pkt.exp_next > 0 else "-"
+
 	_stat_values[Packets.STAT_TYPE_HT].text = str(pkt.ht)
-	_stat_values[Packets.STAT_TYPE_DX].text = str(pkt.dx)
 	_stat_values[Packets.STAT_TYPE_IQ].text = str(pkt.iq)
-	_derived["Attack"].text = "Att %d-%d" % [pkt.attack_min, pkt.attack_max]
-	_derived["Defence"].text = "Def %d" % pkt.defense
+	_stat_values[Packets.STAT_TYPE_ST].text = str(pkt.st)
+	_stat_values[Packets.STAT_TYPE_DX].text = str(pkt.dx)
+	_paired["Attack Damage"].text = "%d-%d" % [pkt.attack_min, pkt.attack_max]
+	_paired["Defence"].text = str(pkt.defense)
+
+	# The + buttons appear only when there is something to spend, which is how
+	# the original behaves and what makes an unspent point noticeable.
 	for button in _stat_buttons.values():
 		button.disabled = pkt.points <= 0
 
-	# Guilds are Phase 7. The field is kept because the reference has it and the
-	# window is the shape it will keep; it says what it is rather than borrowing
-	# the row for something else.
-	_guild.text = "no guild"
-
-	# Move and attack speed are still constants on the server -- they wait on DEX
-	# and mounts -- and magic does not exist. Dashed rather than faked.
-	_secondary_values["Move Speed"].text = "155"
-	_secondary_values["Attack Speed"].text = "129"
-	_secondary_values["Cast Speed"].text = "-"
-	_secondary_values["Magic Attack"].text = "-"
-	_secondary_values["Magic Defence"].text = "-"
-	_secondary_values["Evasion"].text = "-"
+	# Moving and attack rate are still constants on the server -- they wait on
+	# DEX and mounts -- and nothing casts yet. Dashed rather than faked.
+	_attribute_values["Moving Speed"].text = "155"
+	_attribute_values["Attack Rate"].text = "129"
+	_attribute_values["Casting Speed"].text = "-"
+	_attribute_values["Magic Damage"].text = "-"
+	_attribute_values["Magic Defence"].text = "-"
+	_attribute_values["Evading"].text = "-"
