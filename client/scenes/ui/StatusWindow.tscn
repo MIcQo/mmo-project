@@ -1,0 +1,66 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/StatusWindow.gd" id="1_status"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="StatusWindow" type="PanelContainer"]
+visible = false
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -306.0
+offset_top = 14.0
+offset_right = -14.0
+offset_bottom = 356.0
+grow_horizontal = 0
+theme = ExtResource("2_theme")
+script = ExtResource("1_status")
+
+[node name="Box" type="VBoxContainer" parent="."]
+layout_mode = 2
+theme_override_constants/separation = 5
+
+[node name="Title" type="Label" parent="Box"]
+layout_mode = 2
+text = "Character"
+horizontal_alignment = 1
+
+[node name="Level" type="Label" parent="Box"]
+layout_mode = 2
+text = "Level  -"
+
+[node name="Exp" type="Label" parent="Box"]
+layout_mode = 2
+text = "EXP  -"
+
+[node name="HP" type="Label" parent="Box"]
+layout_mode = 2
+text = "HP  - / -"
+
+[node name="SP" type="Label" parent="Box"]
+layout_mode = 2
+text = "SP  - / -"
+
+[node name="Separator" type="HSeparator" parent="Box"]
+layout_mode = 2
+
+[node name="Stats" type="GridContainer" parent="Box"]
+layout_mode = 2
+columns = 3
+theme_override_constants/h_separation = 10
+theme_override_constants/v_separation = 4
+
+[node name="Separator2" type="HSeparator" parent="Box"]
+layout_mode = 2
+
+[node name="Points" type="Label" parent="Box"]
+layout_mode = 2
+text = "Points  -"
+
+[node name="Attack" type="Label" parent="Box"]
+layout_mode = 2
+text = "Attack  -"
+
+[node name="Defense" type="Label" parent="Box"]
+layout_mode = 2
+text = "Defense  -"

@@ -9,6 +9,8 @@ extends Node3D
 const EntityView := preload("res://scripts/EntityView.gd")
 const OrbitCamera := preload("res://scripts/OrbitCamera.gd")
 const Terrain := preload("res://scripts/Terrain.gd")
+const HudScene := preload("res://scenes/ui/HUD.tscn")
+const Sfx := preload("res://scripts/Sfx.gd")
 
 # Must match world.PlayerMoveSpeed on the server. Predicting faster than the
 # server allows produces constant rubber-banding.
@@ -87,10 +89,11 @@ var _tile_size := 1.0
 
 var _rig: Node3D
 var _camera: Camera3D
-var _inventory_label: Label
-var _debug_label: Label
-var _log_label: Label
-var _target_label: Label
+# The HUD scene. World owns the game and the HUD owns the chrome; everything
+# that crosses between them is a method call or a signal, so neither reaches
+# into the other's tree.
+var _hud: CanvasLayer = null
+var _sfx: Node = null
 var _inventory := {}          # slot -> {name, count}
 # The debug overlay starts hidden. It was on by default when the world was a
 # grey plane and a few labels; over terrain and a real HUD it is chrome in front
@@ -98,26 +101,17 @@ var _inventory := {}          # slot -> {name, count}
 var _debug_visible := false
 var _log_lines: Array[String] = []
 
-var _respawn_panel: Panel
-
-# Progression HUD: a code-built status window, an EXP bar and a procedural
-# level-up chime. Temporary, ahead of Phase 3's .tscn UI, and built the same
-# way as the rest of _build_hud so it goes when that goes.
-var _status_panel: Panel
-var _status_labels := {}        # key -> Label
-var _stat_buttons := {}         # stat type -> Button
-var _exp_bar: ProgressBar
-var _level_label: Label
-var _status = null              # the last StatusUpdate, or null before the first
+# The last StatusUpdate, or null before the first has arrived. The HUD shows
+# dashes until then; it never guesses a number the server has not sent.
+var _status = null
 var _sp := 0
 var _max_sp := 0
-var _chime: AudioStreamPlayer
 
-# The chime is synthesised: the client ships no audio assets, and an
-# AudioStreamGenerator needs none. Three rising notes, a short decay each.
-const CHIME_MIX_RATE := 22050.0
-const CHIME_NOTES := [523.25, 659.25, 783.99]
-const CHIME_NOTE_SECONDS := 0.15
+# How often the minimap redraws. It crops and stamps an Image, which is cheap
+# but not free, and a minimap that updates at 12 Hz is indistinguishable from
+# one that updates at 60.
+const MINIMAP_HZ := 12.0
+var _minimap_accum := 0.0
 
 
 func _ready() -> void:
@@ -595,156 +589,6 @@ func _apply_time_of_day() -> void:
 		_sky_material.sky_horizon_color = Color(0.08, 0.09, 0.16).lerp(Color(0.62, 0.68, 0.74), daylight)
 
 
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	add_child(layer)
-
-	_inventory_label = Label.new()
-	_inventory_label.position = Vector2(16, 16)
-	layer.add_child(_inventory_label)
-
-	_target_label = Label.new()
-	_target_label.position = Vector2(16, 190)
-	_target_label.modulate = Color(1.0, 0.6, 0.6)
-	layer.add_child(_target_label)
-
-	_debug_label = Label.new()
-	_debug_label.position = Vector2(16, 230)
-	_debug_label.modulate = Color(0.7, 0.9, 1.0)
-	_debug_label.visible = _debug_visible
-	layer.add_child(_debug_label)
-
-	_log_label = Label.new()
-	_log_label.position = Vector2(16, 390)
-	_log_label.modulate = Color(1.0, 0.95, 0.7)
-	# Anything logged during scene construction has been waiting for this.
-	_log_label.text = "\n".join(_log_lines)
-	layer.add_child(_log_label)
-
-	var help := Label.new()
-	help.position = Vector2(16, 520)
-	help.modulate = Color(0.62, 0.62, 0.62)
-	help.text = "WASD move (camera-relative)   Q/E rotate camera   right-drag look   wheel zoom\n" \
-		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   C status   F1 debug"
-	layer.add_child(help)
-
-	_build_status_window(layer)
-	_build_exp_bar(layer)
-	_build_chime()
-
-	_respawn_panel = Panel.new()
-	_respawn_panel.visible = false
-	_respawn_panel.set_anchors_preset(Control.PRESET_CENTER)
-	# Center it on the screen manually if anchors aren't enough
-	_respawn_panel.custom_minimum_size = Vector2(300, 150)
-	_respawn_panel.position = Vector2(490, 285) # approximate center for 1280x720
-
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	_respawn_panel.add_child(vbox)
-	
-	var lbl := Label.new()
-	lbl.text = "You have died."
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(lbl)
-	
-	# A focused Button treats Space as a press, and Space is attack: every HUD
-	# button stays out of the focus chain.
-	var btn_here := Button.new()
-	btn_here.text = "Restart Here"
-	btn_here.focus_mode = Control.FOCUS_NONE
-	btn_here.pressed.connect(_on_respawn_here)
-	vbox.add_child(btn_here)
-
-	var btn_town := Button.new()
-	btn_town.text = "Restart in Town"
-	btn_town.focus_mode = Control.FOCUS_NONE
-	btn_town.pressed.connect(_on_respawn_town)
-	vbox.add_child(btn_town)
-
-	layer.add_child(_respawn_panel)
-
-
-func _build_status_window(layer: CanvasLayer) -> void:
-	_status_panel = Panel.new()
-	_status_panel.visible = false
-	_status_panel.position = Vector2(960, 16)
-	_status_panel.custom_minimum_size = Vector2(300, 330)
-	layer.add_child(_status_panel)
-
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.offset_left = 12
-	vbox.offset_top = 8
-	vbox.offset_right = -12
-	vbox.offset_bottom = -8
-	_status_panel.add_child(vbox)
-
-	var title := Label.new()
-	title.text = "Character"
-	vbox.add_child(title)
-
-	for key in ["level", "exp", "hp", "sp"]:
-		var l := Label.new()
-		vbox.add_child(l)
-		_status_labels[key] = l
-
-	var grid := GridContainer.new()
-	grid.columns = 3
-	vbox.add_child(grid)
-	var rows := [["ST", Packets.STAT_TYPE_ST], ["HT", Packets.STAT_TYPE_HT],
-		["DX", Packets.STAT_TYPE_DX], ["IQ", Packets.STAT_TYPE_IQ]]
-	for row in rows:
-		var stat_name := Label.new()
-		stat_name.text = row[0]
-		stat_name.custom_minimum_size = Vector2(60, 0)
-		grid.add_child(stat_name)
-		var value := Label.new()
-		value.text = "-"
-		value.custom_minimum_size = Vector2(60, 0)
-		grid.add_child(value)
-		_status_labels["stat_%d" % row[1]] = value
-		var plus := Button.new()
-		plus.text = "+"
-		plus.disabled = true
-		plus.focus_mode = Control.FOCUS_NONE
-		plus.pressed.connect(_send_alloc.bind(row[1]))
-		grid.add_child(plus)
-		_stat_buttons[row[1]] = plus
-
-	for key in ["points", "attack", "defense"]:
-		var l := Label.new()
-		vbox.add_child(l)
-		_status_labels[key] = l
-	_refresh_status()
-
-
-func _build_exp_bar(layer: CanvasLayer) -> void:
-	_level_label = Label.new()
-	_level_label.position = Vector2(290, 688)
-	_level_label.text = "Lv -"
-	layer.add_child(_level_label)
-
-	_exp_bar = ProgressBar.new()
-	_exp_bar.position = Vector2(340, 692)
-	_exp_bar.size = Vector2(600, 14)
-	_exp_bar.min_value = 0
-	_exp_bar.max_value = 1
-	_exp_bar.value = 0
-	_exp_bar.show_percentage = false
-	layer.add_child(_exp_bar)
-
-
-func _build_chime() -> void:
-	_chime = AudioStreamPlayer.new()
-	var gen := AudioStreamGenerator.new()
-	gen.mix_rate = CHIME_MIX_RATE
-	gen.buffer_length = 0.6
-	_chime.stream = gen
-	add_child(_chime)
-
-
 # ---------------------------------------------------------------- input
 
 func _process(delta: float) -> void:
@@ -756,14 +600,22 @@ func _process(delta: float) -> void:
 	_update_debug()
 
 	_tick_time_of_day(delta)
+	_tick_minimap(delta)
+	if _hud != null:
+		_hud.damage_numbers().tick(delta, _camera)
 
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug_visible = not _debug_visible
-		_debug_label.visible = _debug_visible
+		if _hud != null:
+			_hud.set_debug_visible(_debug_visible)
 		if _tile_overlay != null:
 			_tile_overlay.visible = _debug_visible
-	if Input.is_action_just_pressed("toggle_status"):
-		_status_panel.visible = not _status_panel.visible
+	if Input.is_action_just_pressed("toggle_status") and _hud != null:
+		_hud.toggle_status_window()
+	if Input.is_action_just_pressed("toggle_inventory") and _hud != null:
+		_hud.toggle_inventory()
+	if Input.is_action_just_pressed("toggle_help") and _hud != null:
+		_hud.toggle_help()
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -1098,6 +950,12 @@ func _on_entity_damaged(pkt) -> void:
 		return
 	view.set_health(pkt.target_hp, view.max_hp)
 	view.play_hit()
+	if _hud != null:
+		# Red for damage the local player took, gold for damage anyone dealt --
+		# the distinction that actually matters mid-fight.
+		_hud.damage_numbers().show_damage(pkt.damage, view.position, pkt.target_id == _local_id)
+	if _sfx != null and (pkt.attacker_id == _local_id or pkt.target_id == _local_id):
+		_sfx.play_hit()
 	if pkt.target_id == _local_id:
 		_refresh_status()
 
@@ -1109,6 +967,10 @@ func _on_entity_vitals(pkt) -> void:
 	if pkt.id == _local_id:
 		_sp = pkt.sp
 		_max_sp = pkt.max_sp
+		# A revive is what actually dismisses the death dialog. Hiding it when
+		# the button was pressed would leave it gone if the server refused.
+		if pkt.hp > 0 and _hud != null:
+			_hud.hide_respawn()
 		_refresh_status()
 
 
@@ -1127,7 +989,8 @@ func _on_level_up(id: int, level: int) -> void:
 		view.play_level_up()
 	if id == _local_id:
 		_log("Level %d!" % level)
-		_play_level_chime()
+		if _sfx != null:
+			_sfx.play_level_up()
 
 
 func _on_entity_died(id: int) -> void:
@@ -1176,6 +1039,8 @@ func _on_inventory(slots: Array) -> void:
 func _on_item_added(pkt) -> void:
 	_inventory[pkt.slot] = {"name": pkt.name, "count": pkt.count}
 	_refresh_inventory()
+	if _sfx != null:
+		_sfx.play_pickup()
 	_log("Picked up %s x%d" % [pkt.name, pkt.count])
 
 
@@ -1219,28 +1084,10 @@ func _world_pos(p: Vector2) -> Vector3:
 	return Vector3(p.x, _ground_height(p.x, p.y), p.y)
 
 
-func _refresh_inventory() -> void:
-	var lines: Array[String] = ["Inventory (%d)" % _inventory.size()]
-	var slots := _inventory.keys()
-	slots.sort()
-	for slot in slots:
-		var it = _inventory[slot]
-		lines.append("  %2d  %s x%d" % [slot, it.name, it.count])
-	_inventory_label.text = "\n".join(lines)
-
-
-func _update_target_label() -> void:
-	var view = _entities.get(_target_id)
-	if view == null:
-		_target_label.text = ""
-		return
-	_target_label.text = "Target: %s  %d/%d" % [view.entity_name, view.hp, view.max_hp]
-
-
 func _update_debug() -> void:
-	if not _debug_visible:
+	if not _debug_visible or _hud == null:
 		return
-	_debug_label.text = "\n".join([
+	_hud.set_debug("\n".join([
 		"position   %.2f, %.2f" % [_predicted.x, _predicted.y],
 		"last snap  %.2f, %.2f" % [_last_correction.x, _last_correction.y],
 		"snaps      %d" % _corrections,
@@ -1250,7 +1097,8 @@ func _update_debug() -> void:
 		"anim       %s" % (_local.current_animation() if _local != null else "-"),
 		"weapon     %d" % (_local.weapon if _local != null else 0),
 		"nearest mob %s" % _nearest_mob_animation(),
-	])
+		"time of day %.2f" % _time_of_day,
+	]))
 
 
 # Reports what the closest mob is playing. Useful on its own, and the cheapest
@@ -1263,38 +1111,83 @@ func _nearest_mob_animation() -> String:
 	return "%s %s" % [view.entity_name, view.current_animation()]
 
 
+# ---------------------------------------------------------------- the HUD
+
+# _build_hud instantiates the HUD scene and wires it up. It is a scene rather
+# than a pile of constructors now; see scripts/ui/Hud.gd for why that reverses
+# the rule stated in Main.gd.
+func _build_hud() -> void:
+	_sfx = Sfx.new()
+	add_child(_sfx)
+
+	_hud = HudScene.instantiate()
+	add_child(_hud)
+	_hud.stat_allocated.connect(_send_alloc)
+	_hud.respawn_requested.connect(_send_respawn)
+	_hud.set_debug_visible(_debug_visible)
+
+	# The minimap is the third thing the collision grid pays for, after
+	# pathfinding and the terrain splat map: the map a player reads and the map
+	# they can walk on are the same bytes.
+	if Net.has_map_grid():
+		_hud.minimap().build(Net.map_attrs, Net.map_width, Net.map_height)
+
+	# Anything logged while the world was being built has been waiting for this.
+	for line in _log_lines:
+		_hud.log_line(line)
+	_log_lines.clear()
+	_refresh_status()
+
+
 # _log tolerates being called before the HUD exists. The terrain and navigation
 # builders run first and both report their fallbacks through here, so the one
 # path that most needs to say what happened was also the one that would have
-# crashed on a null label.
+# crashed on a null HUD.
 func _log(line: String) -> void:
-	_log_lines.append(line)
-	if _log_lines.size() > 6:
-		_log_lines.pop_front()
-	if _log_label != null:
-		_log_label.text = "\n".join(_log_lines)
+	if _hud == null:
+		_log_lines.append(line)
+		return
+	_hud.log_line(line)
+
+
+func _refresh_inventory() -> void:
+	var lines: Array[String] = []
+	var slots := _inventory.keys()
+	slots.sort()
+	for slot in slots:
+		var it = _inventory[slot]
+		lines.append("%2d  %s x%d" % [slot, it.name, it.count])
+	if _hud != null:
+		_hud.set_inventory(lines)
+
+
+func _update_target_label() -> void:
+	if _hud == null:
+		return
+	var view = _entities.get(_target_id)
+	if view == null:
+		_hud.clear_target()
+		return
+	_hud.set_target(view.entity_name, view.hp, view.max_hp)
+
+
+func _refresh_status() -> void:
+	if _hud == null:
+		return
+	var hp := 0
+	var max_hp := 0
+	if _local != null:
+		hp = _local.hp
+		max_hp = _local.max_hp
+	_hud.set_vitals(hp, max_hp, _sp, _max_sp)
+	_hud.set_status(_status)
+
 
 func _show_respawn_ui() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if _hud != null:
+		_hud.show_respawn()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
-func _on_respawn_here() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = false
-	var pkt := Packets.RespawnReq.new()
-	pkt.type = Packets.RESPAWN_TYPE_HERE
-	Net.send(pkt)
-
-func _on_respawn_town() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = false
-	var pkt := Packets.RespawnReq.new()
-	pkt.type = Packets.RESPAWN_TYPE_TOWN
-	Net.send(pkt)
-
-
-# ---------------------------------------------------------------- progression HUD
 
 func _send_alloc(stat: int) -> void:
 	# One point per click. The server checks the point count and the cap; a
@@ -1304,59 +1197,28 @@ func _send_alloc(stat: int) -> void:
 	Net.send(pkt)
 
 
-func _refresh_status() -> void:
-	if _status_panel == null:
-		return
-	var hp := 0
-	var max_hp := 0
-	if _local != null:
-		hp = _local.hp
-		max_hp = _local.max_hp
-	_status_labels["hp"].text = "HP  %d / %d" % [hp, max_hp]
-	_status_labels["sp"].text = "SP  %d / %d" % [_sp, _max_sp]
-	if _status == null:
-		# Nothing received yet: dashes, never a guess.
-		_status_labels["level"].text = "Level  -"
-		_status_labels["exp"].text = "EXP  -"
-		_status_labels["points"].text = "Points  -"
-		_status_labels["attack"].text = "Attack  -"
-		_status_labels["defense"].text = "Defense  -"
-		return
-	var s = _status
-	_status_labels["level"].text = "Level  %d" % s.level
-	if s.exp_next > 0:
-		_status_labels["exp"].text = "EXP  %d / %d" % [s.exp, s.exp_next]
-	else:
-		_status_labels["exp"].text = "EXP  max level"
-	_status_labels["stat_%d" % Packets.STAT_TYPE_ST].text = str(s.st)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_HT].text = str(s.ht)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_DX].text = str(s.dx)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_IQ].text = str(s.iq)
-	_status_labels["points"].text = "Points  %d" % s.points
-	_status_labels["attack"].text = "Attack  %d - %d" % [s.attack_min, s.attack_max]
-	_status_labels["defense"].text = "Defense  %d" % s.defense
-	for button in _stat_buttons.values():
-		button.disabled = s.points <= 0
-	_level_label.text = "Lv %d" % s.level
-	_exp_bar.max_value = max(s.exp_next, 1)
-	_exp_bar.value = s.exp if s.exp_next > 0 else _exp_bar.max_value
+func _send_respawn(type: int) -> void:
+	var pkt := Packets.RespawnReq.new()
+	pkt.type = type
+	Net.send(pkt)
 
 
-func _play_level_chime() -> void:
-	if _chime == null:
+# _tick_minimap keeps the blip set small: only what is on screen matters, and
+# rebuilding the dictionary is cheaper than keeping one in sync with spawns and
+# despawns.
+func _tick_minimap(delta: float) -> void:
+	if _hud == null or not _hud.minimap().has_map():
 		return
-	_chime.play()
-	var playback := _chime.get_stream_playback() as AudioStreamGeneratorPlayback
-	if playback == null:
-		return # headless, or no output device: the ring still plays
-	var frames_per_note := int(CHIME_MIX_RATE * CHIME_NOTE_SECONDS)
-	if not playback.can_push_buffer(frames_per_note * CHIME_NOTES.size()):
+	_minimap_accum += delta
+	if _minimap_accum < 1.0 / MINIMAP_HZ:
 		return
-	var phase := 0.0
-	for note in CHIME_NOTES:
-		var step: float = TAU * note / CHIME_MIX_RATE
-		for i in range(frames_per_note):
-			var envelope := 1.0 - float(i) / float(frames_per_note)
-			var sample := sin(phase) * 0.25 * envelope
-			playback.push_frame(Vector2(sample, sample))
-			phase += step
+	_minimap_accum = 0.0
+
+	var blips := {}
+	for id in _entities:
+		var view = _entities[id]
+		if id == _local_id or not view.visible:
+			continue
+		blips[id] = {"pos": Vector2(view.position.x, view.position.z), "kind": view.kind}
+	_hud.minimap().update_view(_predicted, blips)
+	_hud.set_coords(_predicted.x, _predicted.y)

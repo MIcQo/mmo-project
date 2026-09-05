@@ -134,12 +134,56 @@ func _run(world: Node) -> void:
 			failures.append("the water plane node is missing")
 
 	# ---- the HUD -----------------------------------------------------------
-	# By node reference rather than by path: the HUD is built into a CanvasLayer
-	# and what matters is that the pieces exist and are wired, not where they sit.
-	for field in ["_inventory_label", "_target_label", "_debug_label", "_log_label",
-			"_status_panel", "_exp_bar", "_level_label", "_respawn_panel"]:
-		if world.get(field) == null:
-			failures.append("HUD element %s is missing" % field)
+	# By scene path, because the HUD is a .tscn now and the paths are its
+	# contract with World: a rename that silently emptied the tree is exactly
+	# what this test exists to catch.
+	var hud = world.get("_hud")
+	if hud == null:
+		failures.append("the HUD scene was never instantiated")
+	else:
+		for path in ["Root/BottomBar/Columns/HPOrb", "Root/BottomBar/Columns/SPOrb",
+				"Root/BottomBar/Columns/Middle/Quickslots",
+				"Root/BottomBar/Columns/Middle/ExpRow/Exp",
+				"Root/BottomBar/Columns/Middle/ExpRow/Level",
+				"Root/TargetFrame", "Root/Minimap/Box/View", "Root/MessageLog",
+				"Root/Debug", "Root/Inventory", "Root/Help", "Root/DamageNumbers"]:
+			if hud.get_node_or_null(path) == null:
+				failures.append("HUD node %s is missing" % path)
+		if hud.get_node_or_null("Root/BottomBar/Columns/Middle/Quickslots").get_child_count() != 8:
+			failures.append("the quickslot row is not 8 slots wide")
+		# The status window and the respawn dialog are instantiated at runtime,
+		# so they are checked by behaviour rather than by path.
+		if not hud.has_method("toggle_status_window") or not hud.has_method("show_respawn"):
+			failures.append("the HUD is missing its status window or respawn dialog API")
+
+	if world.get("_sfx") == null:
+		failures.append("the sound node was never created")
+
+	# ---- the HUD is not merely present, it is populated --------------------
+	# Existence checks would pass against a HUD that never receives anything.
+	# These follow the two packets every character gets on entering the world,
+	# StatusUpdate and VitalsUpdate, all the way to the text on screen.
+	if hud != null:
+		var level_text: String = hud.get_node("Root/BottomBar/Columns/Middle/ExpRow/Level").text
+		if level_text.contains("-"):
+			failures.append("the level still reads %s: StatusUpdate never reached the HUD" % level_text)
+		var hp_value := hud.get_node_or_null("Root/BottomBar/Columns/HPOrb/Value") as Label
+		if hp_value == null:
+			failures.append("the HP orb has no value label")
+		elif hp_value.text == "-":
+			failures.append("the HP orb still reads a dash: VitalsUpdate never reached the HUD")
+
+		# The status window is where a stat point is spent, and a focused Button
+		# would take Space -- the attack key -- as a click on itself.
+		hud.toggle_status_window()
+		var status = hud.get("_status_window")
+		if status == null or not status.visible:
+			failures.append("the character window did not open")
+		else:
+			for button in status.get_node("Box/Stats").get_children():
+				if button is Button and button.focus_mode != Control.FOCUS_NONE:
+					failures.append("a status button is in the focus chain: Space would spend a point per swing")
+		hud.toggle_status_window()
 
 	if world.get_node_or_null("Town") == null:
 		failures.append("the town was not built around the safezone")
