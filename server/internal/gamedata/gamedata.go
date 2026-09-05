@@ -45,11 +45,30 @@ type DropTable struct {
 // Mob ranks decide whether a mob hunts on its own. An ordinary mob is passive
 // until something hits it; cursed and boss mobs aggro on sight. An omitted rank
 // is normal, so ordinary content needs no `rank:` line at all.
+//
+// A metin stone is the exception to all of it: it never moves, never hunts and
+// never retaliates. Hitting one summons a wave instead, which is why it is a
+// rank here rather than a content type of its own -- its HP, defence, exp and
+// drop table are a mob's, and only its behaviour differs.
 const (
 	RankNormal = "normal"
 	RankCursed = "cursed"
 	RankBoss   = "boss"
+	RankMetin  = "metin"
 )
+
+// MaxWaveCount bounds one wave, so a stray zero in content cannot summon a
+// crowd large enough to exhaust the entity slab.
+const MaxWaveCount = 8
+
+// MetinWave is one rung of a stone's wave schedule: the first hit that takes the
+// stone to AtHPPct percent of its maximum or below summons Count of MobVnum
+// around it, already chasing whoever swung.
+type MetinWave struct {
+	AtHPPct int `yaml:"at_hp_pct"`
+	MobVnum int `yaml:"mob_vnum"`
+	Count   int `yaml:"count"`
+}
 
 type Mob struct {
 	Vnum          int     `yaml:"vnum"`
@@ -68,6 +87,11 @@ type Mob struct {
 	Exp           int     `yaml:"exp"`
 	WeaponType    string  `yaml:"weapon_type"`
 	DropTable     string  `yaml:"drop_table"`
+
+	// Waves is the summon schedule of a metin stone, ordered by descending
+	// at_hp_pct. Empty and unused for every other rank; validate refuses a
+	// non-metin that carries one, so a schedule can never be silently ignored.
+	Waves []MetinWave `yaml:"waves"`
 }
 
 // Aggressive reports whether this mob picks its own fights. It is the only
@@ -343,8 +367,25 @@ func (s *Set) validate() error {
 					"guaranteed to see, so it would aggro only from some positions",
 					m.Vnum, m.Name, m.AggroRange, MaxAggroRange)
 			}
+		case RankMetin:
+			// A stone does not move, hunt or leash. Silently ignoring these
+			// would leave content authors believing a stone chases.
+			if m.MoveSpeed != 0 || m.AggroRange != 0 || m.ChaseRange != 0 {
+				return fmt.Errorf("mob %d (%s) is rank %q and cannot move, hunt or leash: "+
+					"move_speed %v, aggro_range %v and chase_range %v must all be zero",
+					m.Vnum, m.Name, m.Rank, m.MoveSpeed, m.AggroRange, m.ChaseRange)
+			}
+			if err := s.validateWaves(m); err != nil {
+				return err
+			}
 		default:
 			return fmt.Errorf("mob %d (%s): unknown rank %q", m.Vnum, m.Name, m.Rank)
+		}
+		// Only a stone summons. A schedule on anything else is a content author
+		// expecting behaviour that will never happen.
+		if m.Rank != RankMetin && len(m.Waves) > 0 {
+			return fmt.Errorf("mob %d (%s) is rank %q but carries %d waves: "+
+				"only rank %q summons", m.Vnum, m.Name, m.Rank, len(m.Waves), RankMetin)
 		}
 		if m.DropTable == "" {
 			continue
@@ -368,6 +409,55 @@ func (s *Set) validate() error {
 		return err
 	}
 	return s.validateClasses()
+}
+
+// validateWaves checks one stone's summon schedule. The thresholds must descend
+// because the crossing loop in world walks the slice once, advancing an index,
+// which is what lets a single large hit cross several rungs at a time.
+//
+// The rule that matters most is the last one: a summon whose proto cannot chase
+// is left standing by tickMobBrain's passive early-out, and a wave of statues
+// reads as an AI bug rather than as bad content.
+func (s *Set) validateWaves(m *Mob) error {
+	if len(m.Waves) == 0 {
+		return fmt.Errorf("mob %d (%s) is rank %q but has no waves: a stone that "+
+			"summons nothing is a rock", m.Vnum, m.Name, m.Rank)
+	}
+	prev := 100
+	for i, w := range m.Waves {
+		// 100 would fire on the first scratch and 0 could never be reached, so
+		// neither is a threshold anyone meant to write.
+		if w.AtHPPct < 1 || w.AtHPPct > 99 {
+			return fmt.Errorf("mob %d (%s) wave %d: at_hp_pct %d must be between 1 and 99",
+				m.Vnum, m.Name, i, w.AtHPPct)
+		}
+		if w.AtHPPct >= prev {
+			return fmt.Errorf("mob %d (%s) wave %d: at_hp_pct %d does not fall below "+
+				"the previous %d -- waves must descend", m.Vnum, m.Name, i, w.AtHPPct, prev)
+		}
+		prev = w.AtHPPct
+
+		if w.Count < 1 || w.Count > MaxWaveCount {
+			return fmt.Errorf("mob %d (%s) wave %d: count %d must be between 1 and %d",
+				m.Vnum, m.Name, i, w.Count, MaxWaveCount)
+		}
+		summon, ok := s.Mobs[w.MobVnum]
+		if !ok {
+			return fmt.Errorf("mob %d (%s) wave %d references unknown mob vnum %d",
+				m.Vnum, m.Name, i, w.MobVnum)
+		}
+		if summon.Rank == RankMetin {
+			return fmt.Errorf("mob %d (%s) wave %d summons metin %d (%s): a stone "+
+				"cannot summon another stone", m.Vnum, m.Name, i, summon.Vnum, summon.Name)
+		}
+		if summon.MoveSpeed <= 0 || summon.ChaseRange <= 0 {
+			return fmt.Errorf("mob %d (%s) wave %d summons %d (%s), which cannot chase: "+
+				"move_speed %v and chase_range %v must both be positive or the wave "+
+				"stands where it spawned", m.Vnum, m.Name, i,
+				summon.Vnum, summon.Name, summon.MoveSpeed, summon.ChaseRange)
+		}
+	}
+	return nil
 }
 
 // validateLevels pins the shape awardExp relies on: rows contiguous from 1, so

@@ -7,16 +7,32 @@ import (
 	"mmo/server/internal/net"
 )
 
-// EntityKind discriminates the three things that occupy space in a zone.
-// It travels on the wire in Spawn.Kind for players and mobs; ground items get
-// their own packet.
+// EntityKind discriminates the four things that occupy space in a zone.
+// It travels on the wire in Spawn.Kind for players, mobs and metin stones;
+// ground items get their own packet.
+//
+// The same enumeration is declared in schema/packets.yaml, which generates
+// protocol.EntityKind*. These constants are its mirror, and
+// TestMirroredConstantsAgree pins the pair.
 type EntityKind uint8
 
 const (
 	KindPlayer EntityKind = 1
 	KindMob    EntityKind = 2
 	KindGround EntityKind = 3
+
+	// KindMetin is a metin stone: stationary, destructible, and the source of
+	// its own waves of attackers. It is a kind rather than a mob rank because
+	// the client picks what to draw from Spawn.kind, and because a stone has to
+	// stay out of tickRegen and the mob brain -- a rank check at every one of
+	// those sites is how that gets forgotten.
+	KindMetin EntityKind = 4
 )
+
+// noSpawnSlot marks an entity that no spawn slot owns, which today means a metin
+// stone's wave summon. Slab.Alloc hands it out by default, so a slot is only
+// ever claimed by something spawnFromSlot placed.
+const noSpawnSlot = -1
 
 // EntityID packs a slab index with a generation counter. Recycling a slot bumps
 // its generation, so an ID captured before a disconnect can never be used to
@@ -126,6 +142,18 @@ type Entity struct {
 	lastAttackAt time.Time
 	respawnAt    time.Time
 
+	// --- metin stone ---
+	// nextWave is the index of the next unfired rung of the stone's schedule.
+	// A stone never regenerates and the schedule is validated in descending
+	// order, so this only ever advances -- and one large hit can advance it
+	// several rungs at once.
+	nextWave int
+	// summons are the wave mobs this stone has put on the field and has not yet
+	// outlived. Breaking the stone takes them with it, which is what bounds the
+	// live summon population at the sum of the schedule's counts. Stale IDs cost
+	// nothing: a recycled slot bumps its generation, so Slab.Get returns nil.
+	summons []EntityID
+
 	// --- ground item ---
 	groundID   int64
 	instanceID int64
@@ -210,10 +238,16 @@ func (s *Slab) Alloc() *Entity {
 	s.free = s.free[:len(s.free)-1]
 
 	e := &s.entities[idx]
+	// cellIdx and spawnSlot both need an explicit "none": their zero values are
+	// valid indices. A zeroed spawnSlot would let an entity that never came from
+	// a spawn slot claim z.spawns[0] on death and schedule a respawn for a mob it
+	// has nothing to do with. The default lives here rather than in each caller
+	// because this is the version of it nobody can forget.
 	*e = Entity{
-		ID:      makeEntityID(idx, s.gens[idx]),
-		InUse:   true,
-		cellIdx: -1,
+		ID:        makeEntityID(idx, s.gens[idx]),
+		InUse:     true,
+		cellIdx:   -1,
+		spawnSlot: noSpawnSlot,
 	}
 	s.live++
 	return e

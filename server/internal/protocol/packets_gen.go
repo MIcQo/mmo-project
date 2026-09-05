@@ -108,6 +108,23 @@ var StatTypeName = map[uint8]string{
 	StatTypeIQ: "iq",
 }
 
+// EntityKind values. Used by: Spawn.kind.
+const (
+	EntityKindPlayer uint8 = 1
+	EntityKindMob    uint8 = 2
+	EntityKindGround uint8 = 3
+	EntityKindMetin  uint8 = 4
+)
+
+// EntityKindName maps a EntityKind value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var EntityKindName = map[uint8]string{
+	EntityKindPlayer: "player",
+	EntityKindMob:    "mob",
+	EntityKindGround: "ground",
+	EntityKindMetin:  "metin",
+}
+
 type CharSummary struct {
 	ID    uint64
 	Name  string

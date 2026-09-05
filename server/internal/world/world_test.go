@@ -454,6 +454,32 @@ func TestMirroredConstantsAgree(t *testing.T) {
 			"class = appearance / 2 needs the first to be exactly twice the second",
 			PlayerAppearanceCount, gamedata.ClassCount)
 	}
+	// EntityKind is declared twice: here, and in schema/packets.yaml, which
+	// generates protocol.EntityKind*. The value rides in Spawn.kind and decides
+	// what the client draws, so a stone that disagreed with the server would be
+	// rendered as a skeleton.
+	kinds := []struct {
+		name  string
+		world EntityKind
+		wire  uint8
+	}{
+		{"player", KindPlayer, protocol.EntityKindPlayer},
+		{"mob", KindMob, protocol.EntityKindMob},
+		{"ground", KindGround, protocol.EntityKindGround},
+		{"metin", KindMetin, protocol.EntityKindMetin},
+	}
+	for _, k := range kinds {
+		if uint8(k.world) != k.wire {
+			t.Errorf("EntityKind %q is %d in world and %d on the wire",
+				k.name, k.world, k.wire)
+		}
+	}
+	// A kind added to the schema and forgotten here would resolve to zero,
+	// which is no kind at all.
+	if len(protocol.EntityKindName) != len(kinds) {
+		t.Fatalf("schema/packets.yaml declares %d entity kinds and this test knows %d",
+			len(protocol.EntityKindName), len(kinds))
+	}
 }
 
 // ---------------------------------------------------------------- stop packets
@@ -1188,5 +1214,391 @@ func TestFailedProgressWriteIsRetriedAtTheNextCheckpoint(t *testing.T) {
 	z.checkpoint(player)
 	if player.progressDirty || player.progressVersion != 2 {
 		t.Fatalf("the checkpoint did not re-issue the snapshot: dirty %v version %d", player.progressDirty, player.progressVersion)
+	}
+}
+
+// ---------------------------------------------------------------- metin stones
+
+// The e2e stone and the field stone. Named here so a retune in mobs.yaml that
+// breaks these tests points at the row it broke.
+const (
+	testMetinVnum  = 2099 // 250 HP, one wave at 88%, summons 1001
+	fieldMetinVnum = 2001 // 1200 HP, four waves at 80/55/30/10
+	summonVnum     = 1001 // Skeleton Minion: the mob both stones summon
+)
+
+// addMetin places a stone with its real proto HP and a chosen current HP, so a
+// test can start it part-way down its schedule without swinging at it first.
+func (z *Zone) addMetin(t *testing.T, vnum int, x, y float32, hp int) *Entity {
+	t.Helper()
+	proto, ok := z.data.Current().Mobs[vnum]
+	if !ok {
+		t.Fatalf("mobs.yaml has no metin %d", vnum)
+	}
+	if proto.Rank != gamedata.RankMetin {
+		t.Fatalf("mob %d (%s) is rank %q, not a metin", vnum, proto.Name, proto.Rank)
+	}
+	e := z.addEntity(KindMetin, vnum, x, y, proto.MaxHP)
+	e.Name = proto.Name
+	e.HP = hp
+	return e
+}
+
+// liveSummons collects the wave mobs of one stone's schedule that are actually
+// standing on the field, rather than trusting the stone's own list.
+//
+// It matches on the schedule's vnums rather than on spawnSlot deliberately: the
+// spawn-slot rule is what several of these tests assert, and a collector that
+// filtered on it would quietly agree with whatever the code did.
+func (z *Zone) liveSummons(proto *gamedata.Mob) []*Entity {
+	wanted := map[int]bool{}
+	for _, w := range proto.Waves {
+		wanted[w.MobVnum] = true
+	}
+	var out []*Entity
+	z.slab.Each(func(e *Entity) {
+		if e.Kind == KindMob && wanted[e.Vnum] {
+			out = append(out, e)
+		}
+	})
+	return out
+}
+
+// A zeroed spawnSlot is a valid index into z.spawns, so an entity that never
+// came from a slot would claim z.spawns[0] on death and schedule a respawn for
+// a mob it had never met. The default belongs in Alloc, where no caller can
+// forget it -- see ROADMAP invariant 7.
+func TestSlabAllocHandsOutNoSpawnSlot(t *testing.T) {
+	s := NewSlab(4)
+	e := s.Alloc()
+	if e == nil {
+		t.Fatal("a fresh slab handed out nothing")
+	}
+	if e.spawnSlot != noSpawnSlot {
+		t.Fatalf("Alloc returned spawnSlot %d, want %d", e.spawnSlot, noSpawnSlot)
+	}
+}
+
+// The stone's whole difficulty curve assumes its HP only falls. tickRegen heals
+// 15 + 1.5% of maximum every three seconds, which at low levels outpaces a
+// player's swings outright: a stone that regenerated could never be broken.
+//
+// This guards one specific refactor -- folding the empty KindMetin arm in tick
+// into the KindMob arm, which looks like a simplification and is not.
+func TestAMetinDoesNotRegenerate(t *testing.T) {
+	z := newTestZone(t)
+	metin := z.addMetin(t, testMetinVnum, 20, 20, 100)
+	before := metin.HP
+
+	// The zone ticks at 100ms, and tickRegen fires every 3.0s of accumulated
+	// dt, so 31 ticks is comfortably past one regen interval. A KindMob-shaped
+	// arm would have healed by now.
+	for i := 0; i < 31; i++ {
+		z.tick()
+	}
+
+	if metin.HP != before {
+		t.Fatalf("a metin at %d/%d healed to %d over 3.1 seconds",
+			before, metin.MaxHP, metin.HP)
+	}
+}
+
+// A swing is an arc, and a stone standing among the mobs it summoned is part of
+// what the arc covers. Collecting only mobs would leave a player unable to hit
+// the thing they came for while surrounded by its wave.
+func TestOneSwingHitsAMetinAndAMobTogether(t *testing.T) {
+	z := newTestZone(t)
+	mobProto := z.data.Current().Mobs[summonVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, 250)
+	mob := z.addEntity(KindMob, summonVnum, 20, 21, mobProto.MaxHP)
+
+	z.attackFrom(player)
+
+	if metin.HP >= 250 {
+		t.Error("the stone one unit away took no damage from the swing")
+	}
+	if mob.HP >= mobProto.MaxHP {
+		t.Errorf("the mob beside the stone took no damage")
+	}
+}
+
+// The safezone rule is what stops a stone spawned inside a town from being
+// farmed there, and it has to apply to stones for the same reason it applies to
+// mobs.
+func TestASweepSkipsAMetinInASafezone(t *testing.T) {
+	z := newTestZone(t)
+	z.coll.SetAttr(21, 20, AttrSafezone)
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, 250)
+
+	z.idsBuf = z.targetsInReach(player, z.idsBuf)
+	for _, id := range z.idsBuf {
+		if id == metin.ID {
+			t.Fatal("a swing reached a metin standing in a safezone")
+		}
+	}
+}
+
+// A rung fires on the hit that crosses it and never again. Without the index the
+// stone would summon on every subsequent swing, because its HP stays below the
+// threshold for the rest of the fight.
+func TestCrossingAWaveThresholdSummonsExactlyOnce(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	want := proto.Waves[0].Count
+
+	player := z.addPlayer(20, 20)
+	// One point above the first threshold, so the next hit crosses it.
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, proto.MaxHP*(100-proto.Waves[0].AtHPPct)/100+1)
+	z.tick()
+
+	if got := len(z.liveSummons(proto)); got != want {
+		t.Fatalf("crossing the first threshold summoned %d, want %d", got, want)
+	}
+
+	// A second hit inside the same band must summon nothing.
+	z.applyDamage(player, metin, 1)
+	z.tick()
+
+	if got := len(z.liveSummons(proto)); got != want {
+		t.Fatalf("a second hit inside the same band brought the field to %d, want %d", got, want)
+	}
+}
+
+// One award can cross several levels in awardExp, and one hit can cross several
+// rungs here for the same reason: the loop walks the schedule rather than
+// stepping it once. The HP values land exactly on the thresholds so the
+// `pct <= at_hp_pct` boundary is pinned rather than incidentally satisfied.
+func TestOneHitCanCrossSeveralWaveThresholds(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[fieldMetinVnum]
+	if len(proto.Waves) < 2 {
+		t.Skipf("metin %d ships with %d wave(s); this test needs at least two",
+			fieldMetinVnum, len(proto.Waves))
+	}
+	last := proto.Waves[len(proto.Waves)-1]
+
+	want := 0
+	for _, w := range proto.Waves {
+		want += w.Count
+	}
+
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, fieldMetinVnum, 21, 20, proto.MaxHP)
+
+	// Exactly onto the last threshold: pct == at_hp_pct must still cross.
+	target := proto.MaxHP * last.AtHPPct / 100
+	z.applyDamage(player, metin, proto.MaxHP-target)
+	if metin.HP*100/metin.MaxHP != last.AtHPPct {
+		t.Fatalf("test setup left the stone at %d%%, want exactly %d%%",
+			metin.HP*100/metin.MaxHP, last.AtHPPct)
+	}
+	z.tick()
+
+	if got := len(z.liveSummons(proto)); got != want {
+		t.Fatalf("one hit to the last threshold summoned %d, want every rung's %d", got, want)
+	}
+}
+
+// Summons attack the moment they land: that is the entire point of them. They
+// get the target injected rather than acquiring it, which is why they need no
+// aggro rank of their own.
+func TestASummonChasesTheAttacker(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, proto.MaxHP*(100-proto.Waves[0].AtHPPct)/100+1)
+	z.tick()
+
+	summons := z.liveSummons(proto)
+	if len(summons) == 0 {
+		t.Fatal("the first threshold summoned nothing")
+	}
+	for _, s := range summons {
+		if s.state != MobChasing {
+			t.Errorf("summon %d is in state %v, want MobChasing", s.ID, s.state)
+		}
+		if s.target != player.ID {
+			t.Errorf("summon %d targets %d, want the attacker %d", s.ID, s.target, player.ID)
+		}
+		// Home is the stone, so chase_range means "how far from the stone this
+		// fight can be dragged" rather than "how far from where it happened to
+		// stand".
+		if s.homeX != metin.X || s.homeY != metin.Y {
+			t.Errorf("summon %d is homed at (%.1f, %.1f), want the stone's (%.1f, %.1f)",
+				s.ID, s.homeX, s.homeY, metin.X, metin.Y)
+		}
+	}
+}
+
+// The gotcha this phase was warned about. A summon owns no spawn slot, and a
+// summon that claimed z.spawns[0] on death would schedule a respawn for a mob
+// somewhere else on the map -- silently, and only under load.
+func TestKillingASummonDoesNotClaimTheFirstSpawnSlot(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+
+	// A real spawn slot for the summon's death to wrongly claim.
+	z.spawns = append(z.spawns, spawnSlot{
+		spawn: gamedata.Spawn{MapID: 1, MobVnum: summonVnum, Count: 1, RespawnSec: 15},
+	})
+
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+	z.applyDamage(player, metin, proto.MaxHP*(100-proto.Waves[0].AtHPPct)/100+1)
+	z.tick()
+
+	summons := z.liveSummons(proto)
+	if len(summons) == 0 {
+		t.Fatal("the first threshold summoned nothing")
+	}
+	for _, s := range summons {
+		if s.spawnSlot != noSpawnSlot {
+			t.Fatalf("summon %d carries spawn slot %d, want %d", s.ID, s.spawnSlot, noSpawnSlot)
+		}
+	}
+
+	z.onMobDeath(summons[0], player)
+
+	if z.spawns[0].pending {
+		t.Fatal("a dead summon claimed z.spawns[0] and scheduled a respawn that is not its own")
+	}
+}
+
+// ROADMAP invariant 3: any new radius is subject to the vision guarantee. A
+// summon outside it would be spawned for some observers and not others, which
+// reads as lag rather than as a bug.
+func TestSummonsLandInsideGuaranteedVision(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[fieldMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, fieldMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, proto.MaxHP)
+	// applyDamage above kills it, so drive the ring directly instead: the
+	// placement rule is what is under test, not the crossing.
+	for _, at := range z.summonRing(metin.X, metin.Y, gamedata.MaxWaveCount) {
+		d := dist2D(metin.X, metin.Y, at[0], at[1])
+		if d > float32(GuaranteedVisionRadius) {
+			t.Errorf("a summon landed %.2f from the stone, past the %d it is guaranteed to be seen at",
+				d, GuaranteedVisionRadius)
+		}
+		if !z.coll.Walkable(at[0], at[1]) {
+			t.Errorf("a summon landed on a blocked tile at (%.2f, %.2f)", at[0], at[1])
+		}
+		if z.coll.IsSafezone(at[0], at[1]) {
+			t.Errorf("a summon landed in a safezone at (%.2f, %.2f), where it could never be killed",
+				at[0], at[1])
+		}
+	}
+}
+
+// The wave goes with the stone. This is what bounds the live summon population:
+// a stone never regenerates and its schedule only descends, so it can never put
+// more than the sum of its counts on the field, and breaking it clears them.
+func TestBreakingAMetinDespawnsItsSummons(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, proto.MaxHP*(100-proto.Waves[0].AtHPPct)/100+1)
+	z.tick()
+
+	summons := z.liveSummons(proto)
+	if len(summons) == 0 {
+		t.Fatal("the first threshold summoned nothing")
+	}
+	ids := make([]EntityID, 0, len(summons))
+	for _, s := range summons {
+		ids = append(ids, s.ID)
+	}
+
+	z.applyDamage(player, metin, metin.HP)
+	z.tick()
+
+	for _, id := range ids {
+		if z.slab.Get(id) != nil {
+			t.Errorf("summon %d outlived the stone that called it", id)
+		}
+	}
+}
+
+// A rung crossed by the blow that also breaks the stone is queued and then
+// dropped, because the drain re-resolves the stone and finds it gone. Summoning
+// a wave and despawning it in the same tick would be pure churn.
+func TestAWaveIsDroppedWhenTheStoneDiesBeforeItSpawns(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	// Cross a rung, then break the stone before the tick that would drain it.
+	z.applyDamage(player, metin, proto.MaxHP*(100-proto.Waves[0].AtHPPct)/100+1)
+	if len(z.pendingWaves) == 0 {
+		t.Fatal("crossing a threshold queued no wave")
+	}
+	z.applyDamage(player, metin, metin.HP)
+
+	z.tick()
+
+	if got := len(z.liveSummons(proto)); got != 0 {
+		t.Fatalf("%d summons arrived for a stone that was already broken", got)
+	}
+}
+
+// The blow that breaks a stone never even queues a wave: queueMetinWaves is only
+// reached while the stone still lives.
+func TestAKillingBlowQueuesNoWave(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, proto.MaxHP)
+
+	if len(z.pendingWaves) != 0 {
+		t.Fatalf("a killing blow queued %d wave(s)", len(z.pendingWaves))
+	}
+}
+
+// A stone answers a hit with a wave, not by fighting back. Leaving it out of
+// aggroMob is what keeps it from acquiring a target it has no way to reach.
+func TestAMetinDoesNotRetaliate(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+
+	z.applyDamage(player, metin, 1)
+	z.aggroMob(metin, player)
+
+	if !metin.target.IsZero() {
+		t.Errorf("a hit stone acquired target %d", metin.target)
+	}
+	if metin.state != MobIdle {
+		t.Errorf("a hit stone is in state %v, want MobIdle", metin.state)
+	}
+}
+
+// Breaking a stone is a kill: it pays exp like any other, to whoever landed the
+// last blow.
+func TestBreakingAMetinAwardsItsExp(t *testing.T) {
+	z := newTestZone(t)
+	proto := z.data.Current().Mobs[testMetinVnum]
+	player := z.addPlayer(20, 20)
+	metin := z.addMetin(t, testMetinVnum, 21, 20, proto.MaxHP)
+	before := player.exp
+
+	z.applyDamage(player, metin, proto.MaxHP)
+
+	if player.exp != before+int64(proto.Exp) {
+		t.Fatalf("breaking a %d-exp stone moved exp from %d to %d",
+			proto.Exp, before, player.exp)
 	}
 }

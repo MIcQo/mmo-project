@@ -85,6 +85,12 @@ const STAT_TYPE_HT := 1
 const STAT_TYPE_DX := 2
 const STAT_TYPE_IQ := 3
 
+# EntityKind
+const ENTITY_KIND_PLAYER := 1
+const ENTITY_KIND_MOB := 2
+const ENTITY_KIND_GROUND := 3
+const ENTITY_KIND_METIN := 4
+
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
 	w.put_u16(bytes.size())

@@ -14,7 +14,7 @@
 # Starter field north-west of the spawn point, on the opposite side from the
 # Training Dummy field the e2e test walks into. Every tile is at least 8.4 units
 # from spawn, so none of it falls inside the SafezoneRadius=8 circle that
-# respawnMob refuses to place into.
+# spawnFromSlot refuses to place into.
 - map_id: 1
   mob_vnum: 1004
   count: 6
@@ -57,3 +57,38 @@
   count: 5
   respawn_sec: 20
   region: {min_x: 160, min_y: 120, max_x: 190, max_y: 145}
+
+# ---------------------------------------------------------------- metin stones
+#
+# Stones are placed as fixed points -- a zero-area region -- rather than
+# anywhere inside a box. A metin is a landmark: players learn where it stands,
+# and a stone that moved every restart would not be one. spawnFromSlot's random
+# placement collapses to a single try for a region this shape.
+#
+# Both points need roughly SummonRingRadius (3) of walkable, non-safezone ground
+# around them, because that is where the waves land.
+
+# The field metin, standing in the minion field whose skeletons it summons.
+# 40 units from the rock cluster at (150, 128) and well clear of the river.
+- map_id: 1
+  mob_vnum: 2001
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 158, min_y: 168, max_x: 158, max_y: 168}
+
+# The e2e stone, beyond the far end of the Training Dummy field. 20.2 units from
+# spawn and 20.2 from the rock cluster centre, so outside both radius-8 circles,
+# with the summon ring clear of each.
+#
+# The distance from the cursed field (x 118-138, y 104-116) is the number that
+# matters: 29 units, which is well past the 8 a Cursed Skeleton aggros from.
+# An earlier placement at (139, 118) sat two units off that field's corner, and
+# the acceptance test arrived at the stone having already been chewed down to a
+# third of its health by mobs that had nothing to do with it. Nothing that
+# aggros on sight belongs anywhere near the stone this test uses -- and the walk
+# out from spawn must not cross that field either.
+- map_id: 1
+  mob_vnum: 2099
+  count: 1
+  respawn_sec: 20
+  region: {min_x: 139, min_y: 145, max_x: 139, max_y: 145}

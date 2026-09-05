@@ -28,6 +28,16 @@ enums:
       {name: dx, value: 2},
       {name: iq, value: 3}]}
 
+  # Spawn.kind: what the entity is. `ground` never actually rides in Spawn --
+  # ground items get GroundItemSpawn -- but it is named here because this is the
+  # same enumeration as world.EntityKind on the server, and
+  # world.TestMirroredConstantsAgree pins the two against each other.
+  - {name: EntityKind, values: [
+      {name: player, value: 1},
+      {name: mob, value: 2},
+      {name: ground, value: 3},
+      {name: metin, value: 4}]}
+
 structs:
   CharSummary:
     - {name: id, type: u64}
@@ -129,9 +139,9 @@ packets:
       {name: hp, type: i32},
       {name: max_hp, type: i32}]}
 
-  # kind: 1 = player, 2 = mob.
+  # kind selects what the client draws: a character rig, or a metin stone.
   # vnum is the entity's content identity and selects its model: a mob proto
-  # vnum for mobs, an appearance index for players.
+  # vnum for mobs and metin stones, an appearance index for players.
   # weapon selects the attack animation set -- see WeaponType in the server's
   # world package for the values.
   # invisible carries the same state SetInvisible toggles. Without it a viewer
@@ -139,7 +149,7 @@ packets:
   # to draw them and never receives the SetInvisible that already went out.
   - {name: Spawn, opcode: 0x0206, dir: s2c, fields: [
       {name: id, type: u32},
-      {name: kind, type: u8},
+      {name: kind, type: u8, enum: EntityKind},
       {name: vnum, type: u32},
       {name: name, type: string},
       {name: x, type: f32},
