@@ -1,6 +1,8 @@
 package protocol
 
 import (
+	"bytes"
+	"errors"
 	"math"
 	"testing"
 )
@@ -127,5 +129,91 @@ func TestStatusUpdateRoundTrip(t *testing.T) {
 	out := decoded.(*StatusUpdate)
 	if *out != *in {
 		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", *out, *in)
+	}
+}
+
+func TestBlobRoundTrip(t *testing.T) {
+	in := make([]byte, 1000)
+	for i := range in {
+		in[i] = byte(i * 7)
+	}
+
+	w := NewWriter(2048)
+	w.Blob(in)
+	if err := w.Err(); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	r := NewReader(w.Bytes())
+	out := r.Blob()
+	if err := r.Err(); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if !bytes.Equal(out, in) {
+		t.Fatalf("round trip mismatch: %d bytes out, %d in", len(out), len(in))
+	}
+}
+
+// A Blob must not alias the reader's buffer. net.Conn allocates one read buffer
+// per connection and reuses it for every frame, so a returned view would be
+// silently overwritten by the next packet -- intermittently, which is worse
+// than never working at all.
+func TestBlobDoesNotAliasTheReadBuffer(t *testing.T) {
+	buf := make([]byte, 0, 64)
+	w := &Writer{buf: buf}
+	w.Blob([]byte{1, 2, 3, 4})
+
+	frame := w.Bytes()
+	r := NewReader(frame)
+	out := r.Blob()
+
+	// Simulate the connection reusing its buffer for the next frame.
+	for i := range frame {
+		frame[i] = 0xFF
+	}
+	want := []byte{1, 2, 3, 4}
+	if !bytes.Equal(out, want) {
+		t.Fatalf("blob changed when the read buffer was reused: got %v, want %v", out, want)
+	}
+}
+
+// An oversized blob is a caller bug, and truncating it the way String does
+// would turn a map into a wrong map. It must refuse the frame instead.
+func TestOversizedBlobRefusesTheFrame(t *testing.T) {
+	w := NewWriter(64)
+	w.Blob(make([]byte, MaxFrameSize+1))
+	if !errors.Is(w.Err(), ErrBlobTooLong) {
+		t.Fatalf("writer error = %v, want ErrBlobTooLong", w.Err())
+	}
+	if w.Len() != 0 {
+		t.Fatalf("an oversized blob wrote %d bytes; it must write none", w.Len())
+	}
+
+	// And Reset clears it, so a reused Writer is not poisoned for good.
+	w.Reset()
+	if w.Err() != nil {
+		t.Fatalf("Reset left the error set: %v", w.Err())
+	}
+}
+
+// blobPacket is a packet whose Encode writes an oversized blob. EncodeFrame
+// resets the writer before encoding, so the only error that can reach its check
+// is one raised by this frame's own Encode -- which is exactly the case that
+// matters: without the check the payload goes out short, and a short frame
+// decodes into a plausible, wrong packet rather than failing.
+type blobPacket struct{ data []byte }
+
+func (p *blobPacket) Op() uint16             { return OpDespawn }
+func (p *blobPacket) Encode(w *Writer)       { w.Blob(p.data) }
+func (p *blobPacket) Decode(r *Reader) error { return r.Err() }
+
+func TestEncodeFrameRefusesAPacketThatCouldNotBeWritten(t *testing.T) {
+	w := NewWriter(64)
+	if _, err := EncodeFrame(w, &blobPacket{data: make([]byte, MaxFrameSize+1)}); !errors.Is(err, ErrBlobTooLong) {
+		t.Fatalf("EncodeFrame error = %v, want ErrBlobTooLong", err)
+	}
+
+	// The same writer still works for the next packet: Reset clears the error.
+	if _, err := EncodeFrame(w, &blobPacket{data: []byte{1, 2, 3}}); err != nil {
+		t.Fatalf("the writer stayed poisoned after Reset: %v", err)
 	}
 }

@@ -105,6 +105,20 @@ static func _get_string(r: StreamPeerBuffer) -> String:
 		return ""
 	return (res[1] as PackedByteArray).get_string_from_utf8()
 
+static func _put_bytes(w: StreamPeerBuffer, b: PackedByteArray) -> void:
+	w.put_u16(b.size())
+	if b.size() > 0:
+		w.put_data(b)
+
+static func _get_bytes(r: StreamPeerBuffer) -> PackedByteArray:
+	var n := r.get_u16()
+	if n == 0:
+		return PackedByteArray()
+	var res := r.get_data(n)
+	if res[0] != OK:
+		return PackedByteArray()
+	return res[1] as PackedByteArray
+
 class CharSummary extends RefCounted:
 	var id: int = 0
 	var name: String = ""

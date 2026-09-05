@@ -20,6 +20,7 @@ var (
 	ErrShortRead     = errors.New("protocol: truncated packet")
 	ErrStringTooLong = errors.New("protocol: string exceeds frame limit")
 	ErrTooManyItems  = errors.New("protocol: array length exceeds frame limit")
+	ErrBlobTooLong   = errors.New("protocol: blob exceeds frame limit")
 	ErrUnknownOpcode = errors.New("protocol: unknown opcode")
 )
 
@@ -34,13 +35,21 @@ type Packet interface {
 
 // Writer appends little-endian values to a byte slice. Callers reuse the
 // backing array via Reset so the tick path does not allocate per packet.
+//
+// Like Reader, it carries a sticky error. Only Blob sets one: a value too large
+// to frame is a bug in the caller rather than a hostile peer, and the
+// alternative -- String's silent truncation -- turns a map into a *wrong* map.
+// Reset clears it, so a reused Writer is not poisoned for the life of a
+// connection by one oversized value.
 type Writer struct {
 	buf []byte
+	err error
 }
 
 func NewWriter(capacity int) *Writer { return &Writer{buf: make([]byte, 0, capacity)} }
 
-func (w *Writer) Reset()        { w.buf = w.buf[:0] }
+func (w *Writer) Reset()        { w.buf, w.err = w.buf[:0], nil }
+func (w *Writer) Err() error    { return w.err }
 func (w *Writer) Bytes() []byte { return w.buf }
 func (w *Writer) Len() int      { return len(w.buf) }
 
@@ -66,6 +75,22 @@ func (w *Writer) String(s string) {
 	}
 	w.U16(uint16(len(s)))
 	w.buf = append(w.buf, s...)
+}
+
+// Blob writes a u16-length-prefixed byte slice. It deliberately does not
+// truncate the way String does: the blobs that travel this way are map data,
+// and a short map is a wrong map rather than a clipped label. An oversized one
+// sets the sticky error and writes nothing, which EncodeFrame turns into a
+// refused frame.
+func (w *Writer) Blob(b []byte) {
+	if len(b) > MaxFrameSize {
+		if w.err == nil {
+			w.err = ErrBlobTooLong
+		}
+		return
+	}
+	w.U16(uint16(len(b)))
+	w.buf = append(w.buf, b...)
 }
 
 // ---------------------------------------------------------------- Reader
@@ -152,6 +177,26 @@ func (r *Reader) String() string {
 	return string(s)
 }
 
+// Blob reads a u16-length-prefixed byte slice. It copies, where String gets a
+// copy for free from the string conversion: take returns a view into the read
+// buffer, and net.Conn allocates that buffer once per connection and reuses it
+// for every frame, so a returned view would be overwritten by the next packet.
+func (r *Reader) Blob() []byte {
+	n := int(r.U16())
+	if r.err != nil {
+		return nil
+	}
+	if n > MaxFrameSize {
+		r.err = ErrBlobTooLong
+		return nil
+	}
+	s := r.take(n)
+	if s == nil {
+		return nil
+	}
+	return append([]byte(nil), s...)
+}
+
 // Count reads a u16 array length and rejects values that could not possibly fit
 // in a frame, so a hostile length cannot drive a huge allocation.
 func (r *Reader) Count() int {
@@ -177,6 +222,9 @@ func EncodeFrame(w *Writer, p Packet) ([]byte, error) {
 	w.U16(p.Op())
 	p.Encode(w)
 
+	if err := w.Err(); err != nil {
+		return nil, err
+	}
 	n := w.Len() - HeaderSize
 	if n > MaxFrameSize {
 		return nil, ErrStringTooLong
