@@ -1,5 +1,10 @@
 # One visible entity: an animated KayKit character for players and mobs, a small
-# glowing box for ground items.
+# glowing box for ground items, a procedural obelisk for metin stones.
+#
+# The stone is built from primitives rather than loaded from a model on purpose.
+# tools/check_assets.py requires every .glb under assets/models/mobs to carry the
+# generic idle clips, and a rock has no animations at all -- shipping one as an
+# asset would break `make check-assets` for no gain.
 #
 # Animations are chosen by weapon type, which the server sends in Spawn and
 # updates with EntityWeapon. That means an observer sees a two-handed axe swing
@@ -8,9 +13,13 @@
 extends Node3D
 
 const INTERP_SPEED := 12.0
-const KIND_PLAYER := 1
-const KIND_MOB := 2
-const KIND_GROUND := 3
+
+# Entity kinds, generated from schema/packets.yaml. world.EntityKind on the
+# server is the same enumeration.
+const KIND_PLAYER := Packets.ENTITY_KIND_PLAYER
+const KIND_MOB := Packets.ENTITY_KIND_MOB
+const KIND_GROUND := Packets.ENTITY_KIND_GROUND
+const KIND_METIN := Packets.ENTITY_KIND_METIN
 
 # Weapon type values, mirroring world.WeaponType on the server.
 const WEAPON_UNARMED := 0
@@ -114,6 +123,14 @@ const ANIM_PICKUP := "PickUp"
 
 const DEATH_LINGER := 1.6
 
+# Metin stone dimensions and colour. The shatter is a tween over the same mesh
+# plus a handful of debris cubes -- a stone has no rig, so ANIM_DEATH means
+# nothing to it.
+const METIN_HEIGHT := 3.2
+const METIN_GLOW := Color(0.55, 0.18, 0.65)
+const METIN_SHATTER_TIME := 0.45
+const METIN_DEBRIS := 7
+
 var entity_id := 0
 var kind := 0
 var entity_name := ""
@@ -138,13 +155,18 @@ var _dying := false
 # _busy_until keeps a one-shot animation (attack, hit, pickup) on screen instead
 # of being overwritten by the locomotion state on the very next frame.
 var _busy_until := 0.0
+var _metin_mesh: MeshInstance3D = null
+var _metin_material: StandardMaterial3D = null
 
 
 func _ready() -> void:
-	if kind == KIND_GROUND:
-		_build_ground_item()
-	else:
-		_build_character()
+	match kind:
+		KIND_GROUND:
+			_build_ground_item()
+		KIND_METIN:
+			_build_metin()
+		_:
+			_build_character()
 
 	_label = Label3D.new()
 	_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -152,7 +174,7 @@ func _ready() -> void:
 	_label.font_size = 32
 	_label.pixel_size = 0.0042
 	_label.outline_size = 12
-	_label.position.y = 2.3 if kind != KIND_GROUND else 0.8
+	_label.position.y = _label_height()
 	add_child(_label)
 
 	target_position = position
@@ -180,9 +202,51 @@ func _build_ground_item() -> void:
 	tween.tween_property(mesh, "rotation:y", TAU, 2.5).from(0.0)
 
 
+func _label_height() -> float:
+	match kind:
+		KIND_GROUND:
+			return 0.8
+		KIND_METIN:
+			return METIN_HEIGHT + 0.6
+		_:
+			return 2.3
+
+
 func _build_character() -> void:
 	_load_model()
 	_build_target_ring()
+
+
+# A metin stone: a dark tapered obelisk with a glow that reads at distance. It
+# is deliberately taller and wider than a character, because it is the thing a
+# player is looking for when they cross a field.
+func _build_metin() -> void:
+	var mesh := MeshInstance3D.new()
+	var body := CylinderMesh.new()
+	body.top_radius = 0.22
+	body.bottom_radius = 0.85
+	body.height = METIN_HEIGHT
+	body.radial_segments = 7  # faceted rather than smooth: it should read as stone
+	mesh.mesh = body
+	mesh.position.y = METIN_HEIGHT * 0.5
+
+	_metin_material = StandardMaterial3D.new()
+	_metin_material.albedo_color = Color(0.16, 0.14, 0.22)
+	_metin_material.roughness = 0.85
+	_metin_material.emission_enabled = true
+	_metin_material.emission = METIN_GLOW
+	_metin_material.emission_energy_multiplier = 1.1
+	mesh.material_override = _metin_material
+	add_child(mesh)
+	_metin_mesh = mesh
+
+	_build_target_ring()
+
+	# A slow pulse, so a stone standing in a field reads as alive rather than as
+	# scenery the player can walk past.
+	var tween := create_tween().set_loops()
+	tween.tween_property(_metin_material, "emission_energy_multiplier", 2.2, 1.6)
+	tween.tween_property(_metin_material, "emission_energy_multiplier", 1.1, 1.6)
 
 
 func _load_model() -> void:
@@ -335,7 +399,8 @@ func _build_target_ring() -> void:
 # set_appearance applies the model and weapon the server reported. It is called
 # after construction because Spawn carries both and _ready runs first.
 func set_appearance(model_id: int, weapon_type: int) -> void:
-	if kind == KIND_GROUND:
+	# Neither a ground item nor a stone has a rig to swap or a hand to fill.
+	if kind == KIND_GROUND or kind == KIND_METIN:
 		return
 	var reload := model_id != appearance
 	appearance = model_id
@@ -348,7 +413,7 @@ func set_appearance(model_id: int, weapon_type: int) -> void:
 
 
 func set_weapon(weapon_type: int) -> void:
-	if weapon == weapon_type or kind == KIND_GROUND:
+	if weapon == weapon_type or kind == KIND_GROUND or kind == KIND_METIN:
 		return
 	weapon = weapon_type
 	_attach_weapon()
@@ -389,9 +454,22 @@ func play_attack() -> void:
 
 
 func play_hit() -> void:
+	# A stone cannot flinch, so it flashes instead. Without this a player
+	# swinging at a metin gets no feedback at all that the hit landed.
+	if kind == KIND_METIN:
+		_flash_metin()
+		return
 	# A hit reaction would fight with the attacker's own swing on a fast trade,
 	# so it is capped short and never interrupts a death.
 	_play_once(ANIM_HIT, 0.4)
+
+
+func _flash_metin() -> void:
+	if _metin_material == null or not is_inside_tree():
+		return
+	var tween := create_tween()
+	tween.tween_property(_metin_material, "albedo_color", Color(0.75, 0.6, 0.85), 0.06)
+	tween.tween_property(_metin_material, "albedo_color", Color(0.16, 0.14, 0.22), 0.22)
 
 
 func play_pickup() -> void:
@@ -401,8 +479,46 @@ func play_pickup() -> void:
 func play_death() -> void:
 	_dying = true
 	set_targeted(false)
+	if kind == KIND_METIN:
+		_shatter()
+		return
 	if _anim != null and _anim.has_animation(ANIM_DEATH):
 		_anim.play(ANIM_DEATH, 0.15)
+
+
+# _shatter is the stone's death: it collapses into itself while a ring of debris
+# is thrown outward. Everything is primitives and tweens, so it needs no clip
+# and no asset.
+func _shatter() -> void:
+	if not is_inside_tree():
+		return
+	if _metin_mesh != null:
+		var collapse := create_tween()
+		collapse.set_parallel(true)
+		collapse.tween_property(_metin_mesh, "scale", Vector3(1.35, 0.05, 1.35), METIN_SHATTER_TIME)
+		if _metin_material != null:
+			collapse.tween_property(_metin_material, "emission_energy_multiplier", 6.0, METIN_SHATTER_TIME * 0.4)
+
+	for i in METIN_DEBRIS:
+		var shard := MeshInstance3D.new()
+		var box := BoxMesh.new()
+		box.size = Vector3(0.28, 0.28, 0.28)
+		shard.mesh = box
+		var material := StandardMaterial3D.new()
+		material.albedo_color = Color(0.20, 0.17, 0.26)
+		material.emission_enabled = true
+		material.emission = METIN_GLOW
+		shard.material_override = material
+		shard.position = Vector3(0.0, METIN_HEIGHT * 0.5, 0.0)
+		add_child(shard)
+
+		var angle := TAU * float(i) / float(METIN_DEBRIS)
+		var away := Vector3(cos(angle) * 1.9, 0.1, sin(angle) * 1.9)
+		var fling := create_tween()
+		fling.set_parallel(true)
+		fling.tween_property(shard, "position", shard.position + away, DEATH_LINGER)
+		fling.tween_property(shard, "rotation", Vector3(angle, angle * 2.0, 0.0), DEATH_LINGER)
+		fling.tween_property(material, "albedo_color:a", 0.0, DEATH_LINGER)
 
 # play_death_then_free lets the corpse finish falling over before it disappears.
 # The caller has already dropped this node from its entity map, so a respawn
@@ -419,7 +535,7 @@ func play_death_then_free() -> void:
 const LEVEL_UP_RING_DURATION := 0.9
 
 func play_level_up() -> void:
-	if kind == KIND_GROUND:
+	if kind == KIND_GROUND or kind == KIND_METIN:
 		return
 	_spawn_level_ring()
 	get_tree().create_timer(0.2).timeout.connect(_spawn_level_ring)
@@ -513,7 +629,9 @@ func _process(delta: float) -> void:
 
 	if is_local or _dying:
 		return
-	if kind != KIND_GROUND:
+	# A stone never moves and never turns, so interpolating toward its own
+	# position every frame would be pure work.
+	if kind != KIND_GROUND and kind != KIND_METIN:
 		position = position.lerp(target_position, minf(1.0, delta * INTERP_SPEED))
 		rotation.y = lerp_angle(rotation.y, target_yaw, minf(1.0, delta * INTERP_SPEED))
 

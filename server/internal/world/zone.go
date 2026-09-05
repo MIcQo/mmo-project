@@ -173,6 +173,25 @@ type Zone struct {
 	cellsB  []int
 	idsBuf  []EntityID
 	deadBuf []EntityID
+
+	// A metin stone's waves are queued here when the hit lands and applied at the
+	// end of the tick, beside expireGroundItems and tickRespawns. applyDamage is
+	// reachable from inside slab.Each -- a mob's own swing runs there -- and
+	// Slab.Each forbids allocating or freeing a slot from inside the walk. Doing
+	// it here instead costs one tick and needs no argument about which callers
+	// are safe. Both are reused with [:0], so a settled zone allocates nothing.
+	pendingWaves    []waveReq
+	pendingDespawns []EntityID
+}
+
+// waveReq is one rung of a stone's schedule, crossed and waiting to be summoned.
+// It carries IDs rather than pointers because a slab slot can be freed and
+// reused between the hit and the drain; resolving them again is what makes a
+// stale entry harmless.
+type waveReq struct {
+	metin    EntityID
+	attacker EntityID
+	wave     gamedata.MetinWave
 }
 
 func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Writer,
@@ -252,7 +271,7 @@ func (z *Zone) Boot(ctx context.Context) error {
 			slot := spawnSlot{spawn: sp}
 			idx := len(z.spawns)
 			z.spawns = append(z.spawns, slot)
-			z.respawnMob(idx)
+			z.spawnFromSlot(idx)
 		}
 	}
 	slog.Info("zone: spawned mobs", "map", z.MapID, "count", len(z.spawns))

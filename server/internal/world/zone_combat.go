@@ -51,6 +51,13 @@ func (z *Zone) tick() {
 			z.tickMob(e, now, dt)
 			z.tickRegen(e, dt)
 
+		case KindMetin:
+			// Deliberately nothing. A stone does not act, does not move and --
+			// this is the part worth keeping -- does not regenerate. Folding this
+			// into the KindMob arm would heal it by 1.5% of its maximum every
+			// three seconds, which at low levels outpaces a player's swings and
+			// makes it unbreakable. TestAMetinDoesNotRegenerate pins that.
+
 		case KindGround:
 			// A drop with a pickup transaction in flight is left alone. The
 			// database decides that race, and expiring the entity underneath it
@@ -66,6 +73,8 @@ func (z *Zone) tick() {
 
 	z.expireGroundItems()
 	z.tickRespawns(now)
+	z.spawnPendingWaves()
+	z.despawnPendingSummons()
 }
 
 func (z *Zone) tickRegen(e *Entity, dt float32) {
@@ -348,7 +357,7 @@ func (z *Zone) onAttack(c CmdAttack) {
 	// Collect the victims before hitting any of them. applyDamage can kill a
 	// mob, and that frees its slab slot and removes it from the very cell list
 	// this walks -- the same rule Slab.Each documents.
-	z.idsBuf = z.mobsInReach(attacker, z.idsBuf)
+	z.idsBuf = z.targetsInReach(attacker, z.idsBuf)
 	if len(z.idsBuf) == 0 {
 		// Silence here is why attacking felt broken: the client acquires a
 		// target from further away than a swing reaches, plays the animation and
@@ -386,19 +395,25 @@ func (z *Zone) onAttack(c CmdAttack) {
 	}
 }
 
-// mobsInReach appends every mob a swing would land on. PlayerAttackRange is well
-// inside GuaranteedVisionRadius, so the 3x3 neighbourhood is certain to hold all
-// of them; a longer reach would need a wider scan.
+// targetsInReach appends everything a swing would land on: mobs and metin
+// stones. PlayerAttackRange is well inside GuaranteedVisionRadius, so the 3x3
+// neighbourhood is certain to hold all of them; a longer reach would need a
+// wider scan.
 //
-// Only mobs are collected, which is what keeps the MVP free of PvP: without
+// Players are not collected, which is what keeps the MVP free of PvP: without
 // that, two players could kill each other and the safezone flag would mean
-// nothing.
-func (z *Zone) mobsInReach(attacker *Entity, out []EntityID) []EntityID {
+// nothing. A stone is collected from its centre with no footprint of its own --
+// a model wider than PlayerAttackRange is a Phase 3 art problem, not a hitbox
+// the server knows about.
+func (z *Zone) targetsInReach(attacker *Entity, out []EntityID) []EntityID {
 	out = out[:0]
 	z.cellsA = z.grid.Neighbourhood(attacker.cellIdx, z.cellsA)
 	z.grid.ForEach(z.cellsA, func(id EntityID) {
 		e := z.slab.Get(id)
-		if e == nil || e.Kind != KindMob || e.HP <= 0 {
+		if e == nil || e.HP <= 0 {
+			return
+		}
+		if e.Kind != KindMob && e.Kind != KindMetin {
 			return
 		}
 		// A mob standing in a safezone is unattackable, which is also what stops
@@ -444,18 +459,50 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	}, 0)
 
 	if target.HP > 0 {
-		// Being hit is itself an aggro trigger, so a player cannot whittle a
-		// mob down from outside its aggro range or while it walks home.
-		if target.Kind == KindMob {
+		switch target.Kind {
+		case KindMob:
+			// Being hit is itself an aggro trigger, so a player cannot whittle a
+			// mob down from outside its aggro range or while it walks home.
 			z.aggroMob(target, attacker)
+		case KindMetin:
+			// A stone answers a hit with a wave rather than by fighting back.
+			z.queueMetinWaves(target, attacker)
 		}
 		return
 	}
 	switch target.Kind {
 	case KindMob:
 		z.onMobDeath(target, attacker)
+	case KindMetin:
+		z.onMetinDeath(target, attacker)
 	case KindPlayer:
 		z.onPlayerDeath(target)
+	}
+}
+
+// queueMetinWaves crosses every schedule rung this hit passed. A stone never
+// regenerates and its waves are validated in descending order, so nextWave only
+// advances -- and one large hit can cross several rungs at once, the same way
+// one kill can cross several levels in awardExp.
+//
+// The waves are queued rather than summoned: see Zone.pendingWaves for why
+// applyDamage must not allocate. That deferral also settles the case where a
+// single blow crosses a rung and breaks the stone -- this is only reached while
+// the stone still lives, and a rung crossed by the killing blow is never queued
+// at all.
+func (z *Zone) queueMetinWaves(metin, attacker *Entity) {
+	proto, ok := z.data.Current().Mobs[metin.Vnum]
+	if !ok {
+		return
+	}
+	pct := metin.HP * 100 / metin.MaxHP
+	for metin.nextWave < len(proto.Waves) && pct <= proto.Waves[metin.nextWave].AtHPPct {
+		z.pendingWaves = append(z.pendingWaves, waveReq{
+			metin:    metin.ID,
+			attacker: attacker.ID,
+			wave:     proto.Waves[metin.nextWave],
+		})
+		metin.nextWave++
 	}
 }
 
@@ -509,45 +556,227 @@ func (z *Zone) scatterDrops(x, y float32, n int) [][2]float32 {
 	return out
 }
 
+// SummonRingRadius is how far from a stone its wave lands. It is well inside
+// GuaranteedVisionRadius, so every summon is certain to fall in the 3x3
+// neighbourhood the stone broadcasts to. A wider ring would put mobs on the
+// field that some observers were never told about, which reads as lag rather
+// than as a bug.
+const SummonRingRadius = 3.0
+
+// summonRingSteps is how far in the radius is pulled when a spot is unusable.
+// The angle is kept and the summon is drawn toward the stone, which terminates
+// somewhere sensible: the stone itself stands on walkable ground.
+const summonRingSteps = 4
+
+// summonRing returns one position per summon, spread evenly around a stone.
+//
+// It is scatterDrops' shape rather than scatterDrops itself because the
+// constraints differ in both directions: a drop only has to be walkable and is
+// bounded by PickupRange, while a summon must also be outside a safezone -- one
+// spawned inside a town could never be killed -- and is bounded by the vision
+// radius instead.
+func (z *Zone) summonRing(x, y float32, n int) [][2]float32 {
+	if n <= 0 {
+		return nil
+	}
+	out := make([][2]float32, 0, n)
+	phase := z.rng.Float64() * 2 * math.Pi
+	step := 2 * math.Pi / float64(n)
+	for i := 0; i < n; i++ {
+		angle := phase + step*float64(i)
+		cos := float32(math.Cos(angle))
+		sin := float32(math.Sin(angle))
+		placed := [2]float32{x, y}
+		for st := 0; st < summonRingSteps; st++ {
+			r := SummonRingRadius * (1 - float32(st)/summonRingSteps)
+			nx, ny := x+r*cos, y+r*sin
+			if z.coll.Walkable(nx, ny) && !z.coll.IsSafezone(nx, ny) {
+				placed = [2]float32{nx, ny}
+				break
+			}
+		}
+		out = append(out, placed)
+	}
+	return out
+}
+
+// spawnPendingWaves puts every wave crossed this tick on the field. It runs at
+// the end of the tick, outside slab.Each, which is the whole reason the waves
+// were queued rather than summoned where the hit landed.
+func (z *Zone) spawnPendingWaves() {
+	if len(z.pendingWaves) == 0 {
+		return
+	}
+	set := z.data.Current()
+	for _, req := range z.pendingWaves {
+		// A rung crossed by a blow that also broke the stone resolves to nothing
+		// here, which is the answer to "does a killing blow still summon": no,
+		// and it costs no special case to say so.
+		metin := z.slab.Get(req.metin)
+		if metin == nil || metin.Kind != KindMetin || metin.HP <= 0 {
+			continue
+		}
+		proto, ok := set.Mobs[req.wave.MobVnum]
+		if !ok {
+			slog.Error("zone: wave references unknown mob", "vnum", req.wave.MobVnum)
+			continue
+		}
+
+		// The attacker may have died, logged out or been recycled between the
+		// hit and this drain. The wave still arrives -- the stone reacted -- but
+		// with nothing to chase. A summon left idle is harmless: its rank is
+		// ordinary, so it never picks a fight on its own, and it still vanishes
+		// when the stone breaks.
+		target := z.slab.Get(req.attacker)
+		if target != nil && (target.Kind != KindPlayer || target.HP <= 0) {
+			target = nil
+		}
+
+		at := z.summonRing(metin.X, metin.Y, req.wave.Count)
+		for i := range at {
+			e := z.slab.Alloc()
+			if e == nil {
+				slog.Warn("zone: slab full, cannot summon wave", "map", z.MapID)
+				break
+			}
+			e.Kind = KindMob
+			e.Vnum = proto.Vnum
+			e.Name = proto.Name
+			e.Weapon = ParseWeaponType(proto.WeaponType)
+			e.HP, e.MaxHP = proto.MaxHP, proto.MaxHP
+			e.X, e.Y = at[i][0], at[i][1]
+			// Home is the stone, not where the summon happens to stand. That
+			// makes chase_range mean "how far from the stone this fight can be
+			// dragged", which is the readable version of the leash.
+			e.homeX, e.homeY = metin.X, metin.Y
+			// spawnSlot stays at the noSpawnSlot that Slab.Alloc handed out: no
+			// slot owns a summon, and claiming one on death would respawn a mob
+			// somewhere else on the map.
+			if target != nil {
+				// Summons attack the moment they land. Injecting the target
+				// directly is why they need no aggro rank of their own -- and
+				// ordinary rank is what stops them also hunting passers-by.
+				e.target = target.ID
+				e.state = MobChasing
+			} else {
+				e.state = MobIdle
+			}
+			e.cellIdx = z.grid.CellAt(e.X, e.Y)
+			z.grid.Add(e.cellIdx, e.ID)
+
+			metin.summons = append(metin.summons, e.ID)
+			z.broadcastAround(e, spawnPacketFor(e), 0)
+		}
+	}
+	z.pendingWaves = z.pendingWaves[:0]
+}
+
+// despawnPendingSummons clears the wave of a stone that has just broken. A
+// summon killed the ordinary way is already gone by the time this runs; its
+// slot's generation has moved on, so Slab.Get returns nil rather than a
+// stranger, and no bookkeeping is needed to take it off the list.
+func (z *Zone) despawnPendingSummons() {
+	if len(z.pendingDespawns) == 0 {
+		return
+	}
+	for _, id := range z.pendingDespawns {
+		e := z.slab.Get(id)
+		if e == nil || e.Kind != KindMob {
+			continue
+		}
+		// Broadcast before the grid removal: broadcastAround reads e.cellIdx to
+		// find who can see it.
+		z.broadcastAround(e, despawnPacketFor(e), 0)
+		z.grid.Remove(e.cellIdx, e.ID)
+		z.slab.Free(e.ID)
+	}
+	z.pendingDespawns = z.pendingDespawns[:0]
+}
+
 func (z *Zone) onMobDeath(mob, killer *Entity) {
 	z.broadcastAround(mob, &protocol.Die{ID: uint32(mob.ID)}, 0)
 
 	set := z.data.Current()
 	proto, known := set.Mobs[mob.Vnum]
-	if known && proto.DropTable != "" {
-		// The drop is written to Postgres first and announced only when the
-		// transaction commits (see handleReply). Announcing here would let a
-		// crash between broadcast and commit show players an item that does
-		// not exist.
-		rolled := set.RollDrops(proto.DropTable, z.rng)
-		at := z.scatterDrops(mob.X, mob.Y, len(rolled))
-		for i, d := range rolled {
-			z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
-				itemName(set, d.Vnum), z.groundTTL, uint64(mob.Vnum), z.replies)
-		}
-	}
-
-	// EXP goes to whoever landed the killing blow. It has to happen before the
-	// slab slot is freed underneath the mob, and before the respawn slot is
-	// touched, because a level-up broadcasts around the killer and reuses the
-	// same scratch cells.
 	if known {
+		z.rollAndPersistDrops(mob, set, proto)
+
+		// EXP goes to whoever landed the killing blow. It has to happen before
+		// the slab slot is freed underneath the mob, and before the respawn slot
+		// is touched, because a level-up broadcasts around the killer and reuses
+		// the same scratch cells.
 		z.awardExp(killer, int64(proto.Exp))
 	}
 
-	slot := mob.spawnSlot
-	if slot >= 0 && slot < len(z.spawns) {
-		respawn := z.spawns[slot].spawn.RespawnSec
+	z.claimRespawnSlot(mob)
+	z.grid.Remove(mob.cellIdx, mob.ID)
+	z.slab.Free(mob.ID)
+}
+
+// onMetinDeath breaks a stone. It is onMobDeath's shape -- drops committed
+// before anything is announced, exp before the slot is freed -- plus the one
+// rule that is the stone's own: the wave goes with it.
+func (z *Zone) onMetinDeath(metin, killer *Entity) {
+	z.broadcastAround(metin, &protocol.Die{ID: uint32(metin.ID)}, 0)
+
+	set := z.data.Current()
+	proto, known := set.Mobs[metin.Vnum]
+	if known {
+		z.rollAndPersistDrops(metin, set, proto)
+		z.awardExp(killer, int64(proto.Exp))
+	}
+
+	// Summons do not outlive the stone that called them. That is what bounds the
+	// live summon population: a stone never regenerates and its schedule only
+	// descends, so one stone can never put more than the sum of its counts on the
+	// field, and breaking it clears the board. They are queued rather than freed
+	// here so the rule holds no matter which path reached applyDamage -- see
+	// Zone.pendingDespawns.
+	z.pendingDespawns = append(z.pendingDespawns, metin.summons...)
+
+	z.claimRespawnSlot(metin)
+	z.grid.Remove(metin.cellIdx, metin.ID)
+	z.slab.Free(metin.ID)
+}
+
+// rollAndPersistDrops writes a kill's loot to Postgres. Nothing is announced
+// here: onDropCommitted does that when the transaction commits, so a crash
+// between the broadcast and the commit cannot show players an item that does
+// not exist.
+func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata.Mob) {
+	if proto.DropTable == "" {
+		return
+	}
+	rolled := set.RollDrops(proto.DropTable, z.rng)
+	at := z.scatterDrops(e.X, e.Y, len(rolled))
+	for i, d := range rolled {
+		z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
+			itemName(set, d.Vnum), z.groundTTL, uint64(e.Vnum), z.replies)
+	}
+}
+
+// claimRespawnSlot hands an entity's spawn slot back so tickRespawns can refill
+// it. A wave summon owns no slot and must claim none: before Slab.Alloc handed
+// out noSpawnSlot by default, a summon's zeroed spawnSlot made it claim
+// z.spawns[0] on death and schedule a respawn for a mob it had never met.
+func (z *Zone) claimRespawnSlot(e *Entity) {
+	switch {
+	case e.spawnSlot == noSpawnSlot:
+		// Summoned, not spawned. Nothing brings it back.
+	case e.spawnSlot >= 0 && e.spawnSlot < len(z.spawns):
+		respawn := z.spawns[e.spawnSlot].spawn.RespawnSec
 		if respawn <= 0 {
 			respawn = 15
 		}
-		z.spawns[slot].mob = 0
-		z.spawns[slot].pending = true
-		z.spawns[slot].respawnAt = time.Now().Add(time.Duration(respawn) * time.Second)
+		z.spawns[e.spawnSlot].mob = 0
+		z.spawns[e.spawnSlot].pending = true
+		z.spawns[e.spawnSlot].respawnAt = time.Now().Add(time.Duration(respawn) * time.Second)
+	default:
+		// Not reachable through any path that exists, and silently indexing
+		// would corrupt an unrelated spawn slot rather than say so.
+		slog.Error("zone: entity died holding a spawn slot that does not exist",
+			"map", z.MapID, "vnum", e.Vnum, "slot", e.spawnSlot, "slots", len(z.spawns))
 	}
-
-	z.grid.Remove(mob.cellIdx, mob.ID)
-	z.slab.Free(mob.ID)
 }
 
 func (z *Zone) onPlayerDeath(p *Entity) {
@@ -929,14 +1158,16 @@ func (z *Zone) tickRespawns(now time.Time) {
 			continue
 		}
 		z.spawns[i].pending = false
-		z.respawnMob(i)
+		z.spawnFromSlot(i)
 	}
 }
 
-// respawnMob places a mob at a random walkable point inside its spawn region.
-// Rejecting blocked positions matters: content authors will eventually draw a
-// region across the river, and a mob embedded in terrain is hard to diagnose.
-func (z *Zone) respawnMob(slotIdx int) {
+// spawnFromSlot places one spawn slot's entity at a random walkable point inside
+// its region. Rejecting blocked positions matters: content authors will
+// eventually draw a region across the river, and a mob embedded in terrain is
+// hard to diagnose. A metin stone is placed by a zero-area region, so the same
+// loop simply succeeds or fails on its first try.
+func (z *Zone) spawnFromSlot(slotIdx int) {
 	slot := &z.spawns[slotIdx]
 	set := z.data.Current()
 	proto, ok := set.Mobs[slot.spawn.MobVnum]
@@ -970,7 +1201,12 @@ func (z *Zone) respawnMob(slotIdx int) {
 		slog.Warn("zone: slab full, cannot spawn mob", "map", z.MapID)
 		return
 	}
+	// A stone and a mob differ on the wire only by this byte, which is what the
+	// client draws from. Everything else about them is the same proto.
 	e.Kind = KindMob
+	if proto.Rank == gamedata.RankMetin {
+		e.Kind = KindMetin
+	}
 	e.Vnum = proto.Vnum
 	e.Name = proto.Name
 	e.Weapon = ParseWeaponType(proto.WeaponType)

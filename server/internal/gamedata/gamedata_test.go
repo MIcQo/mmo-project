@@ -301,3 +301,226 @@ func TestShippedLevelsAndClassesLoad(t *testing.T) {
 		}
 	}
 }
+
+// ---------------------------------------------------------------- metin stones
+
+// baseMetin is a valid stone: inert, one descending wave, summoning a mob that
+// can actually chase. Tests mutate a copy so each case isolates one rule.
+func baseMetin() Mob {
+	return Mob{
+		Vnum: 9500, Name: "Test Metin", Rank: RankMetin, MaxHP: 100,
+		Waves: []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: 2}},
+	}
+}
+
+// validateMetin puts a stone and the ordinary mob its waves summon into one set.
+// A stone alone would fail on the dangling wave reference rather than on the
+// rule under test.
+func validateMetin(m Mob) error {
+	s := baseSet()
+	summon := baseMob()
+	s.Mobs[summon.Vnum] = &summon
+	s.Mobs[m.Vnum] = &m
+	return s.validate()
+}
+
+func TestAValidMetinLoads(t *testing.T) {
+	if err := validateMetin(baseMetin()); err != nil {
+		t.Fatalf("a well-formed metin was refused: %v", err)
+	}
+}
+
+// A stone is not aggressive: it never picks a fight, it answers one. Waves are
+// injected with a target directly, so Aggressive() must stay false or every
+// stone would also start proximity-scanning for players it can never reach.
+func TestAMetinIsNotAggressive(t *testing.T) {
+	m := baseMetin()
+	if m.Aggressive() {
+		t.Fatal("rank metin reports as aggressive")
+	}
+}
+
+// Silently ignoring a move_speed on a stone would leave a content author
+// believing they had written a mob that walks.
+func TestAMetinCannotMoveHuntOrLeash(t *testing.T) {
+	cases := []struct {
+		field  string
+		mutate func(*Mob)
+	}{
+		{"move_speed", func(m *Mob) { m.MoveSpeed = 3 }},
+		{"aggro_range", func(m *Mob) { m.AggroRange = 5 }},
+		{"chase_range", func(m *Mob) { m.ChaseRange = 12 }},
+	}
+	for _, c := range cases {
+		m := baseMetin()
+		c.mutate(&m)
+		err := validateMetin(m)
+		if err == nil {
+			t.Errorf("a metin with a non-zero %s was accepted", c.field)
+			continue
+		}
+		if !strings.Contains(err.Error(), c.field) {
+			t.Errorf("%s: error does not name the offending field: %v", c.field, err)
+		}
+	}
+}
+
+func TestAMetinWithoutWavesIsRefused(t *testing.T) {
+	m := baseMetin()
+	m.Waves = nil
+	if err := validateMetin(m); err == nil {
+		t.Fatal("a metin that summons nothing was accepted")
+	}
+}
+
+// The crossing loop in world walks the schedule once, advancing an index. That
+// is what lets one large hit cross several rungs, and it only works because the
+// rungs descend.
+func TestMetinWaveThresholdsMustDescend(t *testing.T) {
+	m := baseMetin()
+	m.Waves = []MetinWave{
+		{AtHPPct: 50, MobVnum: 9001, Count: 1},
+		{AtHPPct: 80, MobVnum: 9001, Count: 1},
+	}
+	if err := validateMetin(m); err == nil {
+		t.Fatal("an ascending wave schedule was accepted")
+	}
+
+	m.Waves = []MetinWave{
+		{AtHPPct: 50, MobVnum: 9001, Count: 1},
+		{AtHPPct: 50, MobVnum: 9001, Count: 1},
+	}
+	if err := validateMetin(m); err == nil {
+		t.Fatal("two waves at the same threshold were accepted")
+	}
+}
+
+// 100 would fire on the first scratch and 0 could never be reached; neither is
+// a threshold anyone meant to write.
+func TestMetinWaveThresholdMustBeBetweenOneAndNinetyNine(t *testing.T) {
+	for _, pct := range []int{-1, 0, 100, 101} {
+		m := baseMetin()
+		m.Waves = []MetinWave{{AtHPPct: pct, MobVnum: 9001, Count: 1}}
+		if err := validateMetin(m); err == nil {
+			t.Errorf("at_hp_pct %d was accepted", pct)
+		}
+	}
+}
+
+func TestMetinWaveCountMustBePositiveAndBounded(t *testing.T) {
+	for _, count := range []int{0, -1, MaxWaveCount + 1} {
+		m := baseMetin()
+		m.Waves = []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: count}}
+		if err := validateMetin(m); err == nil {
+			t.Errorf("wave count %d was accepted", count)
+		}
+	}
+	m := baseMetin()
+	m.Waves = []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: MaxWaveCount}}
+	if err := validateMetin(m); err != nil {
+		t.Fatalf("wave count %d is the documented ceiling and was refused: %v", MaxWaveCount, err)
+	}
+}
+
+func TestMetinWaveMobMustExist(t *testing.T) {
+	m := baseMetin()
+	m.Waves = []MetinWave{{AtHPPct: 80, MobVnum: 424242, Count: 1}}
+	if err := validateMetin(m); err == nil {
+		t.Fatal("a wave referencing an unknown mob vnum was accepted")
+	}
+}
+
+// This is the rule that matters most. tickMobBrain's passive early-out leaves a
+// mob with no move speed standing where it spawned, so a wave of them reads as
+// an AI bug rather than as bad content.
+func TestMetinWaveMobMustBeAbleToChase(t *testing.T) {
+	cases := []struct {
+		field  string
+		mutate func(*Mob)
+	}{
+		{"move_speed", func(m *Mob) { m.MoveSpeed = 0 }},
+		{"chase_range", func(m *Mob) { m.ChaseRange = 0 }},
+	}
+	for _, c := range cases {
+		s := baseSet()
+		summon := baseMob()
+		c.mutate(&summon)
+		s.Mobs[summon.Vnum] = &summon
+		metin := baseMetin()
+		s.Mobs[metin.Vnum] = &metin
+
+		err := s.validate()
+		if err == nil {
+			t.Errorf("a wave summoning a mob with no %s was accepted", c.field)
+			continue
+		}
+		if !strings.Contains(err.Error(), "cannot chase") {
+			t.Errorf("%s: error does not explain the problem: %v", c.field, err)
+		}
+	}
+}
+
+func TestAMetinCannotSummonAnotherMetin(t *testing.T) {
+	s := baseSet()
+	summon := baseMob()
+	s.Mobs[summon.Vnum] = &summon
+
+	inner := baseMetin()
+	inner.Vnum, inner.Name = 9501, "Inner Metin"
+	s.Mobs[inner.Vnum] = &inner
+
+	outer := baseMetin()
+	outer.Waves = []MetinWave{{AtHPPct: 80, MobVnum: inner.Vnum, Count: 1}}
+	s.Mobs[outer.Vnum] = &outer
+
+	if err := s.validate(); err == nil {
+		t.Fatal("a stone summoning another stone was accepted")
+	}
+}
+
+// A schedule on a skeleton is a content author expecting behaviour that will
+// never happen: only KindMetin ever reaches the crossing check.
+func TestOnlyAMetinMayCarryWaves(t *testing.T) {
+	for _, rank := range []string{RankNormal, RankCursed, RankBoss} {
+		m := baseMob()
+		m.Vnum, m.Rank = 9600, rank
+		m.AggroRange = 5 // cursed and boss need this to pass their own rule
+		m.Waves = []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: 1}}
+		if err := validateMob(m); err == nil {
+			t.Errorf("rank %q was allowed to carry a wave schedule", rank)
+		}
+	}
+}
+
+// The shipped stones are the ones the game and the acceptance test actually use,
+// so their cross-references are worth asserting against the real files.
+func TestShippedMetinsValidate(t *testing.T) {
+	set, err := Load("../../data/protos")
+	if err != nil {
+		t.Fatalf("load protos: %v", err)
+	}
+	stones := 0
+	for _, m := range set.Mobs {
+		if m.Rank != RankMetin {
+			continue
+		}
+		stones++
+		if len(m.Waves) == 0 {
+			t.Errorf("metin %d (%s) ships with no waves", m.Vnum, m.Name)
+		}
+		for i, w := range m.Waves {
+			summon, ok := set.Mobs[w.MobVnum]
+			if !ok {
+				t.Errorf("metin %d (%s) wave %d summons unknown mob %d", m.Vnum, m.Name, i, w.MobVnum)
+				continue
+			}
+			if summon.MoveSpeed <= 0 || summon.ChaseRange <= 0 {
+				t.Errorf("metin %d (%s) wave %d summons %d (%s), which cannot chase",
+					m.Vnum, m.Name, i, summon.Vnum, summon.Name)
+			}
+		}
+	}
+	if stones == 0 {
+		t.Fatal("no metin stone ships in mobs.yaml")
+	}
+}

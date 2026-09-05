@@ -14,9 +14,12 @@ const OrbitCamera := preload("res://scripts/OrbitCamera.gd")
 const MOVE_SPEED := 5.0
 const MOVE_SEND_HZ := 10.0
 
-const KIND_PLAYER := 1
-const KIND_MOB := 2
-const KIND_GROUND := 3
+# Entity kinds, generated from schema/packets.yaml. world.EntityKind on the
+# server is the same enumeration.
+const KIND_PLAYER := Packets.ENTITY_KIND_PLAYER
+const KIND_MOB := Packets.ENTITY_KIND_MOB
+const KIND_GROUND := Packets.ENTITY_KIND_GROUND
+const KIND_METIN := Packets.ENTITY_KIND_METIN
 
 const PICK_RADIUS_PX := 70.0
 # Mirrors world.PickupRange and world.PlayerAttackRange on the server. Used only
@@ -397,12 +400,12 @@ func _attack_current_target(just_pressed: bool) -> void:
 	# A melee swing lands on every mob in reach, so the target only decides where
 	# the ring is drawn. What matters for the swing is whether anything at all is
 	# close enough.
-	var in_reach := _nearest_of_kind(KIND_MOB, ATTACK_RANGE + ATTACK_RANGE_TOLERANCE)
+	var in_reach := _nearest_attackable(ATTACK_RANGE + ATTACK_RANGE_TOLERANCE)
 	if in_reach == 0:
 		# Acquisition still reaches further than a swing does, so one key can
 		# both pick a target and walk you to it.
 		if _entities.get(_target_id) == null:
-			_set_target(_nearest_of_kind(KIND_MOB, ATTACK_RANGE + 4.0))
+			_set_target(_nearest_attackable(ATTACK_RANGE + 4.0))
 		if just_pressed:
 			_log("Too far away - get closer." if _target_id != 0 else "No target in range.")
 		return
@@ -445,7 +448,7 @@ func _cycle_target() -> void:
 	var mobs: Array[int] = []
 	for id in _entities:
 		var view = _entities[id]
-		if view.kind == KIND_MOB and view.visible:
+		if _is_attackable_kind(view.kind) and view.visible:
 			mobs.append(id)
 	if mobs.is_empty():
 		_target_id = 0
@@ -473,13 +476,37 @@ func _nearest_of_kind(wanted_kind: int, max_range: float) -> int:
 		var view = _entities[id]
 		if view.kind != wanted_kind or not view.visible:
 			continue
-		if wanted_kind == KIND_MOB and view.hp <= 0:
+		if _is_attackable_kind(wanted_kind) and view.hp <= 0:
 			continue
 		var d := _predicted.distance_to(Vector2(view.position.x, view.position.z))
 		if d < best:
 			best = d
 			best_id = id
 	return best_id
+
+
+# _is_attackable_kind mirrors world.targetsInReach on the server: a swing lands
+# on mobs and on metin stones, and on nothing else. Players are excluded there
+# too, which is what keeps the MVP free of PvP.
+func _is_attackable_kind(k: int) -> bool:
+	return k == KIND_MOB or k == KIND_METIN
+
+
+# _nearest_attackable is _nearest_of_kind over both attackable kinds. A stone
+# that could not be picked as a target would be unhittable with the keyboard,
+# because the swing is gated on having something in reach.
+func _nearest_attackable(max_range: float) -> int:
+	var mob := _nearest_of_kind(KIND_MOB, max_range)
+	var metin := _nearest_of_kind(KIND_METIN, max_range)
+	if mob == 0:
+		return metin
+	if metin == 0:
+		return mob
+	var mob_view = _entities[mob]
+	var metin_view = _entities[metin]
+	var mob_gap := _predicted.distance_to(Vector2(mob_view.position.x, mob_view.position.z))
+	var metin_gap := _predicted.distance_to(Vector2(metin_view.position.x, metin_view.position.z))
+	return mob if mob_gap <= metin_gap else metin
 
 
 func _unhandled_input(event: InputEvent) -> void:

@@ -9,7 +9,8 @@
 # `rank` decides who starts fights. Omitted means `normal`: passive until hit,
 # then it chases and fights back. `cursed` and `boss` aggro on sight, out to
 # `aggro_range`. Every rank retaliates, so aggro_range on a normal mob is unused
-# rather than wrong.
+# rather than wrong. `metin` is the odd one: a stone that never moves, never
+# hunts and never retaliates -- it answers a hit with a summoned wave instead.
 
 - vnum: 1001
   name: Skeleton Minion
@@ -143,3 +144,70 @@
   exp: 100
   weapon_type: unarmed
   drop_table: always_drops
+
+# ---------------------------------------------------------------- metin stones
+
+# A metin stone. Stationary and inert: it never moves, never hunts, never
+# retaliates and -- unlike every mob -- never regenerates. Hitting it crosses
+# `waves` thresholds on the way down, and each crossing summons `count` of
+# `mob_vnum` around the stone, already chasing whoever swung. Breaking it rolls
+# drop_table and awards exp like any kill; the summons still standing vanish
+# with it.
+#
+# Wave mobs must be able to chase -- move_speed and chase_range both non-zero --
+# or tickMobBrain's passive early-out leaves them standing there. gamedata
+# refuses that at boot rather than letting it read as an AI bug.
+#
+# Every number here is [verify] against a live client: ROADMAP.md section 6
+# lists the wave schedule and its HP thresholds as unverified.
+- vnum: 2001
+  name: Metin of Sorrow
+  rank: metin
+  max_hp: 1200
+  attack_min: 0
+  attack_max: 0
+  defense: 5
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 800
+  weapon_type: unarmed
+  drop_table: metin_sorrow
+  # Later waves are bigger: the fight gets harder as the stone gets closer to
+  # breaking, which is the whole shape of the mechanic.
+  waves:
+    - {at_hp_pct: 80, mob_vnum: 1001, count: 2}
+    - {at_hp_pct: 55, mob_vnum: 1001, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 1002, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1002, count: 4}
+
+# The e2e stone: one small wave, and always drops. server/test/metin_test.go
+# matches on this name -- renaming it means updating that file too.
+#
+# Tuned for determinism, not for speed. A level-1 unarmed swing lands 7-22
+# against defence 0, so the first swing always crosses an 88% threshold, and the
+# stone still takes a dozen or more swings to break. A stone that broke in three
+# would race its own summon: the wave has to spawn, walk in from the summon ring
+# and clear a 1200 ms attack cooldown before the acceptance test can watch it
+# land a hit.
+- vnum: 2099
+  name: Cracked Metin
+  rank: metin
+  max_hp: 250
+  attack_min: 0
+  attack_max: 0
+  defense: 0
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 20
+  exp: 50
+  weapon_type: unarmed
+  drop_table: always_drops
+  waves:
+    - {at_hp_pct: 88, mob_vnum: 1001, count: 1}
