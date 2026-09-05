@@ -343,6 +343,14 @@ Measured at 150 concurrent clients in a single zone on an M3 Max, spread across
 roughly 100 cells: **0.16 ms average tick, 10.1 ms worst case against a 50 ms
 budget, 41 MB RSS**, with ~1.45 M packets delivered over 45 s.
 
+Re-measured after Phase 3 added the collision-grid handshake: **0.17–0.23 ms
+average, 2.4 ms worst case, 47 MB RSS**, 920 k packets over 90 s, no failed
+connections. The interesting window is the one where all 150 clients arrive at
+once — it peaked at **0.56 ms**. The grid is deflated *and encoded into frames*
+once at zone construction and sent with `SendRaw`, so a login costs a queue push
+rather than a 262 KB re-encode on the zone goroutine; `Conn.Send` would have
+done the latter.
+
 ---
 
 ## Layout
