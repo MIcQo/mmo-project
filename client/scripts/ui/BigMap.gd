@@ -5,24 +5,22 @@
 # sent for pathfinding -- through MapImage, so the big map cannot disagree with
 # the radar about where the river is.
 #
-# Metin2's is scrollable and carries NPC and warp markers. This one fits the map
-# in the panel and marks the player, because there are no NPCs yet (Phase 4e)
-# and a 512x512 map fits at one pixel per tile with room to spare.
-extends PanelContainer
+# The reference's map is scrollable and carries NPC, group-member and guild-land
+# markers, and a teleport function. This one fits the map in the window and
+# marks the player: there are no NPCs yet (Phase 4e), no group (Phase 7), and a
+# 512x512 map fits at one pixel per tile with room to spare.
+#
+# The window frame, its title bar and its close button come from GameWindow.
+extends GameWindow
 
-@onready var _view: TextureRect = $Box/View
-@onready var _footer: Label = $Box/Footer
-@onready var _close: Button = $Box/Header/Close
+@onready var _view: TextureRect = $Body/Box/View
+@onready var _footer: Label = $Body/Box/Footer
 
 var _full: Image = null
 var _marked: Image = null
 var _texture: ImageTexture = null
 var _width := 0
 var _height := 0
-
-
-func _ready() -> void:
-	_close.pressed.connect(func(): visible = false)
 
 
 func build(attrs: PackedByteArray, width: int, height: int) -> void:

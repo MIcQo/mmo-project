@@ -1,87 +1,71 @@
-# The inventory window: element 2 in Metin2's HUD, opened with I.
+# The inventory: element 29 on the official reference, opened with I.
 #
-# Three parts, in the original's order: the equipment doll (2a), the item grid
-# with its four pages (2b), and the currency line (2c).
+# Five columns by nine rows of 32-pixel slots across four pages, with the
+# currency line underneath -- the geometry the reference shows, and the reason
+# the window is 176 wide.
 #
 # The *grid* is the shape only. Real grid mechanics -- items occupying 1x2 or
 # 1x3 cells, placement arbitrated server-side -- are Phase 4c, and the server
 # still speaks in flat slot numbers. So a slot is one cell here, and the pages
-# divide the slots the server already sends. Drawing the grid now costs nothing
-# and means Phase 4c changes what a cell *contains* rather than where the window
-# lives.
-#
-# The equipment doll is likewise honest: the server auto-equips one weapon and
-# has no equipment slots yet (Phase 4b), so the weapon slot fills and the rest
-# stay empty rather than being hidden.
-extends PanelContainer
+# divide the slots the server already sends.
+extends GameWindow
 
-const COLUMNS := 5
-# Five wide, as Metin2 is. Seven deep rather than nine: the window has to end
-# above the bottom-right window toggles, and 5x7 across four pages is already
-# far more slots than the server's bag holds.
-const ROWS := 7
-const PAGES := 4
-const PAGE_NAMES := ["I", "II", "III", "IV"]
+# Gaya, Won and Yang, in the reference's order. All read zero until Phase 4a
+# gives the server a currency to send.
+const CURRENCIES := ["Gaya", "Won", "Yang"]
 
-# The doll, in the original's arrangement. Only the weapon is fed by anything
-# the server sends today.
-const EQUIP_SLOTS := [
-	"", "Helmet", "", "Earring", "",
-	"Weapon", "Body", "Shield", "Necklace", "Bracelet",
-	"", "Shoes", "", "Ring", "Ring",
-]
-
-@onready var _equipment: GridContainer = $Box/Equipment
-@onready var _pages: HBoxContainer = $Box/Pages
-@onready var _grid: GridContainer = $Box/Grid
-@onready var _yang: Label = $Box/Yang
+@onready var _pages: HBoxContainer = $Body/Box/Pages
+@onready var _grid: GridContainer = $Body/Box/Grid
+@onready var _currency: VBoxContainer = $Body/Box/Currency
 
 var _cells: Array[Panel] = []
 var _page_buttons: Array[Button] = []
-var _equip_cells := {}
+var _currency_values := {}
 var _page := 0
-var _items := {}   # slot -> {name, count}
+var _items := {}   # server slot number -> {name, count}
 
 
-func _ready() -> void:
-	for label in EQUIP_SLOTS:
-		var cell := _make_cell(26)
-		if label == "":
-			cell.modulate = Color(1, 1, 1, 0.12)
-		else:
-			cell.tooltip_text = label
-			_equip_cells[label] = cell
-		_equipment.add_child(cell)
-
-	for i in PAGES:
+func _window_ready() -> void:
+	for i in LayoutSpec.INVENTORY_TABS.size():
 		var page := Button.new()
-		page.text = PAGE_NAMES[i]
+		page.text = LayoutSpec.INVENTORY_TABS[i]
 		page.focus_mode = Control.FOCUS_NONE
-		page.custom_minimum_size = Vector2(34, 0)
+		page.custom_minimum_size = Vector2(32, 0)
 		page.pressed.connect(_show_page.bind(i))
 		_pages.add_child(page)
 		_page_buttons.append(page)
 
-	for i in COLUMNS * ROWS:
-		var cell := _make_cell(26)
+	for i in LayoutSpec.INVENTORY_COLUMNS * LayoutSpec.INVENTORY_ROWS:
+		var cell := Panel.new()
+		cell.custom_minimum_size = Vector2(LayoutSpec.SLOT, LayoutSpec.SLOT)
 		_grid.add_child(cell)
 		_cells.append(cell)
+
 		var text := Label.new()
 		text.name = "Text"
-		text.add_theme_font_size_override("font_size", 9)
-		text.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		text.add_theme_font_size_override("font_size", 8)
 		text.set_anchors_preset(Control.PRESET_FULL_RECT)
 		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		text.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		cell.add_child(text)
 
+	for name in CURRENCIES:
+		var row := HBoxContainer.new()
+		var caption := Label.new()
+		caption.text = name
+		caption.custom_minimum_size = Vector2(38, 0)
+		caption.add_theme_font_size_override("font_size", 9)
+		row.add_child(caption)
+		var value := Label.new()
+		value.text = "0"
+		value.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		value.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		value.add_theme_font_size_override("font_size", 9)
+		row.add_child(value)
+		_currency.add_child(row)
+		_currency_values[name] = value
+
 	_show_page(0)
-
-
-func _make_cell(size: int) -> Panel:
-	var cell := Panel.new()
-	cell.custom_minimum_size = Vector2(size, size)
-	cell.mouse_filter = Control.MOUSE_FILTER_PASS
-	return cell
 
 
 func _show_page(page: int) -> void:
@@ -97,15 +81,10 @@ func set_items(items: Dictionary) -> void:
 	_refresh()
 
 
-func set_weapon(weapon_name: String) -> void:
-	var cell: Panel = _equip_cells.get("Weapon")
-	if cell == null:
-		return
-	cell.tooltip_text = "Weapon: %s" % weapon_name if weapon_name != "" else "Weapon"
-
-
-func set_yang(amount: int) -> void:
-	_yang.text = str(amount)
+func set_currency(name: String, amount: int) -> void:
+	var value: Label = _currency_values.get(name)
+	if value != null:
+		value.text = str(amount)
 
 
 func _refresh() -> void:

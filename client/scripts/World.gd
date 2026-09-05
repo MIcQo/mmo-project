@@ -662,14 +662,20 @@ func _process(delta: float) -> void:
 			_hud.set_debug_visible(_debug_visible)
 		if _tile_overlay != null:
 			_tile_overlay.visible = _debug_visible
-	if Input.is_action_just_pressed("toggle_status") and _hud != null:
-		_hud.toggle_character_window()
-	if Input.is_action_just_pressed("toggle_inventory") and _hud != null:
-		_hud.toggle_inventory()
-	if Input.is_action_just_pressed("toggle_help") and _hud != null:
-		_hud.toggle_help()
-	if Input.is_action_just_pressed("toggle_map") and _hud != null:
-		_hud.toggle_big_map()
+	# Hotkeys follow the reference: C character, I inventory, M map, L chat.
+	if _hud != null:
+		if Input.is_action_just_pressed("toggle_status"):
+			_hud.toggle_character_window()
+		if Input.is_action_just_pressed("toggle_inventory"):
+			_hud.toggle_inventory()
+		if Input.is_action_just_pressed("toggle_equipment"):
+			_hud.toggle_equipment()
+		if Input.is_action_just_pressed("toggle_map"):
+			_hud.toggle_big_map()
+		if Input.is_action_just_pressed("toggle_chat"):
+			_hud.toggle_chat()
+		if Input.is_action_just_pressed("toggle_help"):
+			_hud.toggle_help()
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -1099,7 +1105,7 @@ func _on_item_added(pkt) -> void:
 
 
 func _on_server_error(_code: int, message: String) -> void:
-	_log(message)
+	_log(message, "Server")
 
 
 # ---------------------------------------------------------------- helpers
@@ -1202,11 +1208,14 @@ func _build_hud() -> void:
 # builders run first and both report their fallbacks through here, so the one
 # path that most needs to say what happened was also the one that would have
 # crashed on a null HUD.
-func _log(line: String) -> void:
+#
+# The channel is the reference's: Info is what the client says about itself,
+# Server is what the server refused.
+func _log(line: String, channel: String = "Info") -> void:
 	if _hud == null:
 		_log_lines.append(line)
 		return
-	_hud.log_line(line)
+	_hud.log_line(line, channel)
 
 
 func _refresh_inventory() -> void:

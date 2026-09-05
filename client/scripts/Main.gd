@@ -109,5 +109,6 @@ func _open_windows_for_shot() -> void:
 		return
 	hud.toggle_character_window()
 	hud.toggle_inventory()
+	hud.toggle_equipment()
 	if OS.get_environment("MMO_SCREENSHOT_WINDOWS") == "map":
 		hud.toggle_big_map()

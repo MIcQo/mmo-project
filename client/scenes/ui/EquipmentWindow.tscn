@@ -1,0 +1,30 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/EquipmentWindow.gd" id="1_equip"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="EquipmentWindow" type="Control"]
+visible = false
+custom_minimum_size = Vector2(176, 218)
+offset_right = 176.0
+offset_bottom = 218.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_equip")
+window_title = "Equipment Window"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 3
+
+[node name="Pages" type="HBoxContainer" parent="Body/Box"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="Doll" type="GridContainer" parent="Body/Box"]
+layout_mode = 2
+columns = 3
+theme_override_constants/h_separation = 2
+theme_override_constants/v_separation = 1

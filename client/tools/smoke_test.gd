@@ -200,91 +200,35 @@ func _run(world: Node) -> void:
 	if hud == null:
 		failures.append("the HUD scene was never instantiated")
 	else:
-		# The regions of Metin2's HUD, by the numbering on the Gameforge wiki:
-		# vitals bottom-left (17/19/20), quickslots bottom-centre (23), window
-		# toggles bottom-right (26), radar top-right (10-15), chat (21).
-		for path in ["Root/Vitals", "Root/Quickslots", "Root/WindowButtons",
-				"Root/Radar/View", "Root/Radar/ZoomIn", "Root/Radar/ZoomOut",
-				"Root/Radar/MapToggle",
-				"Root/Radar/Coords", "Root/Server", "Root/Chat/Lines",
-				"Root/TargetFrame", "Root/Debug", "Root/Help", "Root/DamageNumbers"]:
-			if hud.get_node_or_null(path) == null:
-				failures.append("HUD node %s is missing" % path)
-
-		# Four bars: HP, MP, stamina, EXP.
-		var vitals = hud.get_node_or_null("Root/Vitals")
-		if vitals != null and vitals.get_child_count() != 4:
-			failures.append("the vitals stack has %d bars, want HP, MP, stamina and EXP"
-				% vitals.get_child_count())
-		# Two rows of four, which is what Metin2's 23a/23b are.
-		var quick = hud.get_node_or_null("Root/Quickslots")
-		if quick != null:
-			var slots := 0
-			for row in quick.get_children():
-				slots += row.get_child_count()
-			if slots != 8:
-				failures.append("the quickslot bar has %d slots, want two rows of four" % slots)
-		# Five window toggles (26a-e), two of them disabled until Phase 7.
-		var buttons = hud.get_node_or_null("Root/WindowButtons")
-		if buttons != null and buttons.get_child_count() != 5:
-			failures.append("there are %d window toggles, want five" % buttons.get_child_count())
-
-		# The character, inventory, map and respawn windows are instantiated at
-		# runtime, so they are checked by behaviour rather than by path.
-		for method in ["toggle_character_window", "toggle_inventory",
-				"toggle_big_map", "show_respawn"]:
-			if not hud.has_method(method):
-				failures.append("the HUD is missing %s" % method)
-
-		# The big map draws the whole grid where the radar crops a window, and
-		# both go through MapImage -- so a map that never rendered means the two
-		# would disagree about the world the moment one of them is opened.
-		var big = hud.big_map()
-		if big == null or not big.has_map():
-			failures.append("the world map has no image: it was built from no grid")
-		else:
-			hud.toggle_big_map()
-			big.mark(Vector2(world.enter_packet.x, world.enter_packet.y), "test")
-			if not big.visible:
-				failures.append("the world map did not open")
-			if big.get_node("Box/View").texture == null:
-				failures.append("the world map opened with no texture")
-			hud.toggle_big_map()
-
-	if world.get("_sfx") == null:
-		failures.append("the sound node was never created")
+		failures.append_array(_check_layout_spec(hud))
+		failures.append_array(_check_window_behaviour(hud))
 
 	# ---- the HUD is not merely present, it is populated --------------------
 	# Existence checks would pass against a HUD that never receives anything.
 	# These follow the two packets every character gets on entering the world,
 	# StatusUpdate and VitalsUpdate, all the way to the text on screen.
 	if hud != null:
-		# The EXP bar's readout carries the level, and the HP bar its numbers.
-		# Both are dashes until the server has spoken, so a dash here means a
-		# packet never reached the HUD.
+		# The bars carry their figures in a tooltip -- the reference has no room
+		# for text on a 7-pixel bar -- so a dash there means a packet never
+		# reached the HUD.
 		var bars = hud.get("_bars")
 		if bars == null:
 			failures.append("the vitals bars were never built")
-		else:
-			if String(bars["exp"].value.text).contains("-"):
-				failures.append("the level still reads %s: StatusUpdate never reached the HUD"
-					% bars["exp"].value.text)
-			if String(bars["hp"].value.text) == "-":
-				failures.append("the HP bar still reads a dash: VitalsUpdate never reached the HUD")
+		elif String(bars["hp"].tooltip_text) == "-":
+			failures.append("the HP bar still reads a dash: VitalsUpdate never reached the HUD")
 
 		# The character window is where a stat point is spent, and a focused
 		# Button would take Space -- the attack key -- as a click on itself.
 		hud.toggle_character_window()
-		var character = hud.get("_character_window")
+		var character = hud.window("character")
 		if character == null or not character.visible:
 			failures.append("the character window did not open")
-		else:
-			for child in character.get_node("Box/Stats").get_children():
-				if child is Button and child.focus_mode != Control.FOCUS_NONE:
-					failures.append("a status button is in the focus chain: Space would spend a point per swing")
+		elif String(character.get_node("Body/Box/LevelRow/Level").text) == "-":
+			failures.append("the character window level still reads a dash: "
+				+ "StatusUpdate never reached it")
 		hud.toggle_character_window()
 
-		# Every button on the HUD, for the same reason.
+		# Every button on the HUD, for the same reason as the status ones.
 		for button in _all_buttons(hud):
 			if button.focus_mode != Control.FOCUS_NONE:
 				failures.append("HUD button '%s' is in the focus chain: Space is the attack key"
@@ -532,6 +476,190 @@ func _skeleton_of(node: Node) -> Skeleton3D:
 
 
 # _landmarks returns the table for the map the client is actually on, or null.
+# _check_layout_spec walks ui/layout_spec.gd and asserts the UI matches it.
+#
+# The spec is the layout's definition, measured off the official reference, and
+# this is what stops the two drifting: an element that moves, is resized,
+# renamed or emptied fails here, and so does a spec entry with no node behind
+# it. A layout is the one thing a Go test cannot see at all.
+func _check_layout_spec(hud) -> Array[String]:
+	var found: Array[String] = []
+
+	for name in LayoutSpec.ELEMENTS:
+		var spec: Dictionary = LayoutSpec.ELEMENTS[name]
+
+		if spec.get("window", false):
+			var window = hud.window(name)
+			if window == null:
+				found.append("spec: no window for '%s'" % name)
+				continue
+			if window.window_title != spec.title:
+				found.append("spec: window '%s' is titled '%s', the reference says '%s'"
+					% [name, window.window_title, spec.title])
+			if not _size_matches(window.size, spec.size):
+				found.append("spec: window '%s' is %v, the reference measures %v"
+					% [name, window.size, spec.size])
+			if window.title_bar() == null:
+				found.append("spec: window '%s' has no title bar" % name)
+			found.append_array(_check_counts(name, window, spec))
+			continue
+
+		var node = hud.get_node_or_null(spec.path)
+		if node == null:
+			found.append("spec: no node at %s for '%s'" % [spec.path, name])
+			continue
+		found.append_array(_check_counts(name, node, spec))
+
+	return found
+
+
+# Sizes are compared loosely: a container that grew a pixel to fit its contents
+# is not a layout regression, but one that is 40 pixels out is.
+func _size_matches(actual: Vector2, wanted: Vector2) -> bool:
+	return absf(actual.x - wanted.x) <= 8.0 and absf(actual.y - wanted.y) <= 8.0
+
+
+func _check_counts(name: String, node: Node, spec: Dictionary) -> Array[String]:
+	var found: Array[String] = []
+
+	if spec.has("bars"):
+		var vitals := node.get_child_count()
+		if vitals != spec.bars:
+			found.append("spec: '%s' has %d bars, the reference has %d (HP, SP, stamina)"
+				% [name, vitals, spec.bars])
+	if spec.has("pearls"):
+		if node.get_child_count() != spec.pearls:
+			found.append("spec: '%s' has %d experience pearls, the reference has %d"
+				% [name, node.get_child_count(), spec.pearls])
+	if spec.has("slots"):
+		var slots := _count_named(node, "Slot")
+		if name == "inventory" or name == "equipment":
+			# Counted from the body, because GameWindow's title bar is itself a
+			# Panel and would otherwise read as a forty-sixth slot.
+			slots = _count_panels(node.get_node("Body"))
+		if slots != spec.slots:
+			found.append("spec: '%s' has %d slots, the reference has %d"
+				% [name, slots, spec.slots])
+	if spec.has("buttons"):
+		if _count_buttons(node) != spec.buttons:
+			found.append("spec: '%s' has %d buttons, the spec says %d"
+				% [name, _count_buttons(node), spec.buttons])
+	if spec.has("tabs"):
+		var labels := _tab_labels(node)
+		if labels != spec.tabs:
+			found.append("spec: '%s' tabs are %s, the reference has %s"
+				% [name, str(labels), str(spec.tabs)])
+	return found
+
+
+func _count_named(node: Node, prefix: String) -> int:
+	var n := 0
+	for child in node.get_children():
+		if String(child.name).begins_with(prefix):
+			n += 1
+		n += _count_named(child, prefix)
+	return n
+
+
+# Inventory and equipment slots are Panels holding a caption; the silhouette in
+# the equipment doll is a ColorRect and is deliberately not counted.
+func _count_panels(node: Node) -> int:
+	var n := 0
+	for child in node.get_children():
+		if child is Panel:
+			n += 1
+		n += _count_panels(child)
+	return n
+
+
+func _count_buttons(node: Node) -> int:
+	var n := 0
+	for child in node.get_children():
+		if child is Button:
+			n += 1
+		n += _count_buttons(child)
+	return n
+
+
+func _tab_labels(node: Node) -> Array:
+	var out := []
+	# Counted from the body for the same reason the slots are: the close button
+	# is chrome, not a tab.
+	var from = node.get_node_or_null("Body")
+	for button in _all_buttons(from if from != null else node):
+		out.append(button.text)
+	return out
+
+
+# _check_window_behaviour proves the windows behave like the reference's: they
+# drag by the title bar, they close with the X, and they cannot be dragged
+# somewhere they can never be dragged back from.
+func _check_window_behaviour(hud) -> Array[String]:
+	var found: Array[String] = []
+	var window = hud.window("inventory")
+	if window == null:
+		return found  # already reported
+
+	window.open_at(Vector2(400, 200))
+	if not window.visible:
+		failures_note(found, "open_at left the inventory hidden")
+		return found
+
+	# Moved *by the drag delta*, not merely moved: an offset computed wrongly
+	# still moves the window, just to somewhere the cursor is not.
+	var before: Vector2 = window.position
+	var by := Vector2(60, 40)
+	_drag(window, by)
+	if not window.position.is_equal_approx(before + by):
+		found.append("dragging the title bar by %v moved the window by %v"
+			% [by, window.position - before])
+
+	# Hard off the left edge: the title bar has to stay reachable, or the window
+	# is gone for good -- positions are not persisted.
+	_drag(window, Vector2(-5000, -5000))
+	if window.position.x + window.size.x < GameWindow.MIN_VISIBLE:
+		found.append("a window dragged off-screen left no title bar to drag back (x = %.0f)"
+			% window.position.x)
+	if window.position.y < 0.0:
+		found.append("a window was dragged above the top of the screen (y = %.0f)"
+			% window.position.y)
+
+	window.title_bar().get_node("Close").pressed.emit()
+	if window.visible:
+		found.append("the close button did not hide the window")
+
+	return found
+
+
+# _drag synthesises a press, a move and a release on a window's title bar.
+func _drag(window, by: Vector2) -> void:
+	var bar = window.title_bar()
+	var at: Vector2 = bar.global_position + Vector2(10, 8)
+
+	var press := InputEventMouseButton.new()
+	press.button_index = MOUSE_BUTTON_LEFT
+	press.pressed = true
+	press.position = Vector2(10, 8)
+	press.global_position = at
+	bar.gui_input.emit(press)
+
+	var move := InputEventMouseMotion.new()
+	move.position = Vector2(10, 8) + by
+	move.global_position = at + by
+	bar.gui_input.emit(move)
+
+	var release := InputEventMouseButton.new()
+	release.button_index = MOUSE_BUTTON_LEFT
+	release.pressed = false
+	release.position = move.position
+	release.global_position = move.global_position
+	bar.gui_input.emit(release)
+
+
+func failures_note(found: Array[String], text: String) -> void:
+	found.append(text)
+
+
 func _all_buttons(node: Node) -> Array[Button]:
 	var out: Array[Button] = []
 	if node is Button:

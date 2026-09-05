@@ -1,0 +1,34 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/ChatLog.gd" id="1_chat"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="ChatLog" type="Control"]
+custom_minimum_size = Vector2(430, 180)
+offset_right = 430.0
+offset_bottom = 180.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_chat")
+window_title = "Chat-log"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 3
+
+[node name="Channels" type="HBoxContainer" parent="Body/Box"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="Lines" type="VBoxContainer" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+alignment = 2
+theme_override_constants/separation = 0
+
+[node name="Input" type="LineEdit" parent="Body/Box"]
+layout_mode = 2
+placeholder_text = "chat is Phase 7"
+editable = false

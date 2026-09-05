@@ -53,20 +53,28 @@ is real.
 | `Tab` | Cycle targets |
 | `C` | Character window: level, EXP, status points and the `+` buttons that spend them |
 | `I` | Inventory |
+| `U` | Equipment window |
 | `M` | World map |
+| `L` | Chat log |
 | `H` | Keybind list |
 | `F1` | Debug overlay, and the tile grid lined up with the server's collision map |
 | `F2` | Save a screenshot to the Godot user data directory |
 
-The HUD follows Metin2's layout — HP/MP/stamina and EXP bars stacked bottom-left,
-quickslots bottom-centre, window toggles bottom-right, a round radar top-right,
-and the character, inventory and world-map windows down the edges. It is laid
-out once against 1280×720 and scaled by the engine, so a bigger window means a
-bigger HUD rather than one stranded in a corner.
+The UI is measured off the official reference screenshot
+([wiki](https://en-wiki.metin2.gameforge.com/index.php/User_Interface)): three
+thin HP/SP/stamina bars and four round experience pearls in the bottom-left
+corner, the fast access field bottom-centre, a round radar top-right, and the
+character, inventory, equipment, chat-log and world-map windows draggable by
+their title bars. `ui/layout_spec.gd` holds that geometry and the headless test
+asserts against it.
 
-Controls that have nothing behind them yet — the quickslots, the equipment doll,
-the Skills/Emotes/Quests tabs, Friends and Guild — are drawn and disabled rather
-than omitted, each with a tooltip naming the phase it waits on.
+Only elements this game has data for are built. The reference documents 42;
+about thirty are windows for systems that do not exist here — pets, alchemy,
+guilds, groups, titles, the premium shop set — and those are absent rather than
+present-and-empty.
+
+It is laid out once against 1280×720 and scaled by the engine, so a bigger
+window means a bigger UI rather than one stranded in a corner.
 
 The camera orbits the character rather than sitting at a fixed offset behind it,
 and camera yaw is independent of facing — you can circle round to look at your

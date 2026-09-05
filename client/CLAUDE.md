@@ -80,68 +80,89 @@ every mesh that is not a body part, so a model's built-in staff or shield cannot
 render alongside the server-chosen weapon — `check_assets.py` enforces that rule
 too, requiring at least 6 body meshes to survive.
 
-## The HUD follows Metin2's layout, and scales
+## The UI is measured off the official reference
 
-`_build_hud()` is gone. `scenes/ui/HUD.tscn` is instantiated by
-`World._build_hud`, and everything that crosses between them is a method call or
-a signal -- the character window emits `stat_allocated`, the death dialog emits
-`respawn_requested`, and neither builds a packet. World owns the game; the HUD
-owns the chrome.
+The layout comes from `User_Interface.png` on the Gameforge wiki (1680x1050, at
+1:1 UI scale), read at 2-4x zoom. Its 32-pixel item slot is the anchor
+everything else follows -- a 5-wide inventory grid is 160 plus chrome, which is
+the 176-wide window the reference shows.
 
-The layout is the element map on the Gameforge wiki, and the numbering in the
-comments is that page's:
+`ui/layout_spec.gd` holds that geometry: sizes, default positions, slot counts
+and tab labels for every element. It is the spec **and** the test fixture, and
+the headless smoke test walks it. A layout change that does not update the spec
+fails; a spec entry with no node behind it fails too.
+
+**The expected counts in the spec are literals on purpose.** Writing
+`INVENTORY_COLUMNS * INVENTORY_ROWS` would make the spec derive from the same
+constants the windows build from, so the two would always agree and the test
+could never fail. That was the first version, and changing `INVENTORY_ROWS` to 8
+did not turn the suite red -- which is how it was found.
+
+### What is on screen, by the reference's numbering
 
 | Region | Node | Wiki |
 |---|---|---|
-| HP / MP / stamina / EXP bars, bottom-left | `Root/Vitals` | 17, 19a-c, 20 |
-| Quickslots, two rows of four, bottom-centre | `Root/Quickslots` | 23a-b |
-| Window toggles, bottom-right | `Root/WindowButtons` | 26a-e |
-| Round radar, zoom, map toggle, top-right | `Root/Radar` | 10-15 |
-| Chat, above the vitals | `Root/Chat/Lines` | 21 |
-| Character window (`C`) | `CharacterWindow.tscn` | 3, 4-6 |
-| Inventory (`I`) | `InventoryWindow.tscn` | 2a-c |
-| World map (`M`) | `BigMap.tscn` | 7 |
+| HP / SP / stamina, three thin bars, bottom-left | `Root/Vitals` | 25/26/27 |
+| Experience as **four round pearls**, beside them | `Root/ExpPearls` | 15 |
+| Fast access field, one row of eight (`1-4`, `F1-F4`) and a page selector | `Root/Quickslots` | 28 |
+| Round radar, side buttons, zoom, server line | `Root/Radar` | 10 |
+| Window toggles, bottom-right | `Root/WindowButtons` | 16/29/38 |
+| Character, Inventory, Equipment, Chat-log, World Map | `Root/Windows` | 16, 29, 30, 4, 7 |
 
-Vitals are **horizontal bars, not orbs** -- Metin2 has bars stacked in the
-corner, and the orbs an earlier pass used were the wrong game.
+Experience is **pearls, not a bar**, and equipment is a **separate window** from
+the inventory. Both were wrong in an earlier pass.
 
-`Minimap.gd` and `BigMap.gd` both render through `MapImage`, so the radar and
-the world map cannot disagree about where the river is. Both read
-`Net.map_attrs`, the same grid the pathfinder walks.
+Only elements this game has data for are built. The reference documents 42;
+roughly thirty are windows for systems that do not exist here (pets, alchemy,
+guilds, groups, titles, relics, monster cards, auto-hunt, the premium set), and
+they are **absent rather than present-and-empty**.
+
+### Windows
+
+Every window is a `GameWindow`: a title bar that drags, a close X, a body with a
+tight stylebox. Fixed size, opened at the spec's position, not anchored to a
+screen edge -- which is how the original behaves.
+
+- **Subclasses must not define `_ready`.** `GameWindow` uses it to build the
+  chrome; override `_window_ready()` instead. A subclass that defines `_ready`
+  without calling `super()` silently gets no title bar.
+- **Dragging reads the position off the event**, not `get_global_mouse_position()`.
+  The event is authoritative for what just happened, and it is what makes a drag
+  testable at all -- a synthesised event carries its own coordinates.
+- A window is clamped so its title bar stays reachable. Positions are not
+  persisted, so one dragged fully off-screen would be gone until restart.
+
+The reference stacks the equipment window above the inventory. At the 1280x720
+the layout is authored against there is no room for both plus the radar, so
+equipment opens to the inventory's left. Both drag.
 
 ### Scaling
 
 `project.godot` sets `stretch/mode="canvas_items"` and `stretch/aspect="expand"`.
-The HUD is laid out once against 1280x720 and scaled by the engine, so a bigger
-window means a bigger HUD rather than one stranded in the corner. Everything
-anchors to an edge, which is what keeps it in place when the aspect changes.
+The UI is laid out once at 1280x720 and scaled by the engine.
 
 **Do not change those two settings casually.** They are also what keeps
 `Camera3D.unproject_position` and `Control` positions in the same coordinate
 space, which the floating damage numbers and `_pick_entity` both depend on --
-`viewport` stretch or a different aspect would silently put the two on different
-scales, and the symptom is damage numbers drifting away from the mob they belong
-to.
+`viewport` stretch would silently put the two on different scales, and the
+symptom is damage numbers drifting away from the mob they belong to.
 
 ### Rules that fail silently if broken
 
 - **Every `Button` sets `focus_mode = Control.FOCUS_NONE`.** Space is attack, and
-  a focused Button treats Space as a press -- the character window's `+` would
-  spend a status point on every swing. The smoke test walks every button on the
-  HUD asserting this.
-- **The HUD shows dashes until the first `StatusUpdate`.** It never guesses a
-  number the server has not sent.
+  a focused Button treats Space as a press. The smoke test walks every button on
+  the HUD asserting this.
+- **The UI shows dashes until the first `StatusUpdate`.** It never guesses a
+  number the server has not sent. The vitals bars carry their figures in a
+  tooltip, because a 7-pixel bar has nowhere to put text.
 - **Damage numbers, hit effects and the level-up ring must not become `ANIM_*`
   constants** in `EntityView.gd`. `check_assets.py` requires every one of those
   to exist in every GLB.
 
-### Controls with nothing behind them yet
-
-The quickslots, the equipment doll, the Skills/Emotes/Quests tabs, the currency
-line and the Friends and Guild buttons are drawn and disabled rather than
-omitted. A HUD that grows a new region every time a phase lands never settles;
-one that starts the right shape only gains contents. Anything disabled carries a
-tooltip saying which phase it waits on.
+Chat is `ChatLog.gd` with the reference's seven channel tabs. Only Info (what
+the client says about itself) and Server (what the server refused) carry
+traffic; the rest filter to nothing, which is honest. The input line is disabled
+because there is no c2s chat packet -- Phase 7.
 
 All chrome comes from `ui/theme.tres`. Nothing in the scenes or the scripts names
 a colour, so replacing it with real art is a resource swap.
