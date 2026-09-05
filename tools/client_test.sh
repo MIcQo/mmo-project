@@ -112,3 +112,20 @@ psql_do -c "UPDATE characters SET x = 170, y = 160 WHERE id = $CHAR_ID" >/dev/nu
 
 echo "client-test: pass 2, armed (vnum $WEAPON_VNUM), entering away from the safezone"
 run_client 0 1
+
+# Pass 3 crosses a warp. The client rebuilds its whole world on arrival -- a new
+# collision grid, a new heightmap, a new navigation graph, every entity from the
+# old map dropped -- and none of that is exercised by a session that stays on
+# one map. EnterWorld arriving a second time used to fire into a freed node.
+#
+# The character is put on the pad and levelled past the gate; walking there
+# would work too and would take a minute of wall clock for nothing extra.
+WARP_MAP="${WARP_MAP:-1}"
+WARP_X="${WARP_X:-176}"
+WARP_Y="${WARP_Y:-176}"
+WARP_TARGET_MAP="${WARP_TARGET_MAP:-2}"
+psql_do -c "UPDATE characters SET map_id = $WARP_MAP, x = $WARP_X, y = $WARP_Y, level = 10, \
+	progress_version = progress_version + 100 WHERE id = $CHAR_ID" >/dev/null
+
+echo "client-test: pass 3, arriving on map $WARP_TARGET_MAP through a warp"
+MMO_SMOKE_EXPECT_MAP="$WARP_TARGET_MAP" run_client 0 1

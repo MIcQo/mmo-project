@@ -222,3 +222,70 @@
   waves:
     - {at_hp_pct: 88, mob_vnum: 1001, count: 1}
     - {at_hp_pct: 10, mob_vnum: 1001, count: 1}
+
+# ---------------------------------------------------------------- map02, the highlands
+#
+# The reason a second map exists is that it has to feel like somewhere else, and
+# the mob table is most of that. These hit roughly twice as hard as the starter
+# field and carry more HP, which is what the warp's min_level gate is protecting
+# a new character from.
+#
+# They reuse the KayKit skeleton models by vnum (see MOB_MODELS in
+# EntityView.gd); the art direction question the roadmap parks at D1 is not
+# settled by adding content here.
+- vnum: 1101
+  name: Highland Revenant
+  max_hp: 180
+  attack_min: 42
+  attack_max: 70
+  defense: 6
+  move_speed: 3.2
+  attack_range: 1.6
+  attack_speed_ms: 1300
+  # Aggressive. The highlands are not a place you wander through reading the
+  # scenery, which is the difference the player is meant to feel on arrival.
+  aggro_range: 7.0
+  chase_range: 16.0
+  respawn_sec: 25
+  exp: 90
+  weapon_type: sword_1h
+  drop_table: highland_revenant
+
+- vnum: 1102
+  name: Highland Marauder
+  max_hp: 240
+  attack_min: 55
+  attack_max: 92
+  defense: 9
+  move_speed: 3.0
+  attack_range: 1.8
+  attack_speed_ms: 1500
+  aggro_range: 6.0
+  chase_range: 18.0
+  respawn_sec: 35
+  exp: 150
+  weapon_type: axe_2h
+  drop_table: highland_revenant
+
+# The highlands' own metin stone. Its waves are Revenants rather than Minions,
+# so breaking one is a real fight rather than the tutorial version.
+- vnum: 2002
+  name: Metin of Stone
+  rank: metin
+  max_hp: 900
+  attack_min: 0
+  attack_max: 0
+  defense: 4
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 120
+  exp: 400
+  weapon_type: unarmed
+  drop_table: metin_sorrow
+  waves:
+    - {at_hp_pct: 80, mob_vnum: 1101, count: 1}
+    - {at_hp_pct: 55, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 25, mob_vnum: 1102, count: 1}

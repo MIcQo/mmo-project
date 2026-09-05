@@ -75,6 +75,7 @@ func (z *Zone) tick() {
 	z.tickRespawns(now)
 	z.spawnPendingWaves()
 	z.despawnPendingSummons()
+	z.drainWarps()
 }
 
 func (z *Zone) tickRegen(e *Entity, dt float32) {

@@ -29,11 +29,16 @@ extends Node
 const TIMEOUT := 60.0
 const SETTLE := 1.0
 
-# mapgen's landmark constants. The e2e suite walks into these by coordinate and
-# so does this: if they move in server/cmd/mapgen/main.go, they move here.
-const SPAWN_TILE := Vector2i(128, 128)
-const ROCK_TILE := Vector2i(150, 128)
-const RIVER_TILE := Vector2i(204, 100)
+# mapgen's landmarks, per map. The e2e suite walks into these by coordinate and
+# so does this: if they move in server/cmd/mapgen/maps.go, they move here.
+#
+# Keyed by map id because a warp puts the client on a different one, and
+# asserting map01's rock cluster while standing in the highlands is how this
+# test would otherwise "fail" on a crossing that worked perfectly.
+const LANDMARKS := {
+	1: {"spawn": Vector2i(128, 128), "blocked": Vector2i(150, 128), "water": Vector2i(204, 100)},
+	2: {"spawn": Vector2i(64, 64), "blocked": Vector2i(256, 240), "water": Vector2i(200, 392)},
+}
 
 var _elapsed := 0.0
 # When the world scene first appeared. The settle window is measured from here
@@ -75,6 +80,19 @@ func _process(delta: float) -> void:
 		if _elapsed >= TIMEOUT:
 			_fail("never reached the world in %.0fs (login or character select stalled)" % TIMEOUT)
 		return
+
+	# Crossing a warp replaces the world scene: the server sends a second
+	# EnterWorld and Main builds a new one. When a map is expected, wait for
+	# *that* world rather than asserting against the one we passed through.
+	var want_map := OS.get_environment("MMO_SMOKE_EXPECT_MAP")
+	if want_map != "" and world.enter_packet.map_id != int(want_map):
+		if _elapsed >= TIMEOUT:
+			_fail("still on map %d after %.0fs; the warp to map %s never arrived"
+				% [world.enter_packet.map_id, TIMEOUT, want_map])
+		# The settle window restarts with the new world.
+		_world_seen_at = -1.0
+		return
+
 	if _world_seen_at < 0.0:
 		_world_seen_at = _elapsed
 
@@ -105,17 +123,35 @@ func _run(world: Node) -> void:
 		if Net.map_attrs.size() != want:
 			failures.append("grid is %d bytes, want %d (%dx%d)"
 				% [Net.map_attrs.size(), want, Net.map_width, Net.map_height])
-		if Net.tile_blocked(SPAWN_TILE.x, SPAWN_TILE.y):
-			failures.append("the spawn tile %v is blocked" % SPAWN_TILE)
-		if not Net.tile_blocked(ROCK_TILE.x, ROCK_TILE.y):
-			failures.append("the rock cluster at %v is walkable" % ROCK_TILE)
-		if (Net.tile_attr(SPAWN_TILE.x, SPAWN_TILE.y) & Packets.TILE_ATTR_SAFEZONE) == 0:
-			failures.append("the spawn tile %v is not a safezone" % SPAWN_TILE)
-		if (Net.tile_attr(RIVER_TILE.x, RIVER_TILE.y) & Packets.TILE_ATTR_WATER) == 0:
-			failures.append("the river tile %v is not water" % RIVER_TILE)
+		var marks = _landmarks(world)
+		if marks == null:
+			failures.append("no landmarks known for map %d: add them here when a map is added"
+				% world.enter_packet.map_id)
+		else:
+			if Net.tile_blocked(marks.spawn.x, marks.spawn.y):
+				failures.append("the spawn tile %v is blocked" % marks.spawn)
+			if not Net.tile_blocked(marks.blocked.x, marks.blocked.y):
+				failures.append("the blocked landmark at %v is walkable" % marks.blocked)
+			if (Net.tile_attr(marks.spawn.x, marks.spawn.y) & Packets.TILE_ATTR_SAFEZONE) == 0:
+				failures.append("the spawn tile %v is not a safezone" % marks.spawn)
+			if (Net.tile_attr(marks.water.x, marks.water.y) & Packets.TILE_ATTR_WATER) == 0:
+				failures.append("the water landmark at %v is not water" % marks.water)
 		# Out of bounds reads as blocked, mirroring CollisionMap.AttrAt.
 		if not Net.tile_blocked(-1, 0) or not Net.tile_blocked(Net.map_width, 0):
 			failures.append("out-of-bounds tiles are not reported blocked")
+
+	# ---- everything is for the map we are actually on ----------------------
+	# A warp rebuilds the world from scratch. Anything still describing the map
+	# we came from -- the grid, the terrain, the navigation graph -- means the
+	# arrival reused state it should have dropped.
+	var on_map: int = world.enter_packet.map_id
+	if Net.map_id != on_map:
+		failures.append("the collision grid is for map %d but we are on map %d"
+			% [Net.map_id, on_map])
+	var t = world.get("_terrain")
+	if t != null and t.map_id_loaded != on_map:
+		failures.append("the terrain is map %d's but we are on map %d"
+			% [t.map_id_loaded, on_map])
 
 	# ---- the rigs are actually animating ----------------------------------
 	failures.append_array(await _check_animation(world))
@@ -142,13 +178,15 @@ func _run(world: Node) -> void:
 				% [terrain.width, terrain.height, Net.map_width, Net.map_height])
 		# mapgen flattens the safezone, and it carves the river below the water
 		# plane. Both are what make collision visible, so both are asserted.
-		var town_h: float = terrain.height_at(float(SPAWN_TILE.x), float(SPAWN_TILE.y))
-		if absf(town_h) > 0.05:
-			failures.append("the spawn town is at height %.2f, want flat ground" % town_h)
-		var river_h: float = terrain.height_at(float(RIVER_TILE.x), float(RIVER_TILE.y))
-		if river_h >= terrain.water_level:
-			failures.append("the river bed is at %.2f, the water plane is at %.2f"
-				% [river_h, terrain.water_level])
+		var marks2 = _landmarks(world)
+		if marks2 != null:
+			var town_h: float = terrain.height_at(float(marks2.spawn.x), float(marks2.spawn.y))
+			if absf(town_h) > 0.05:
+				failures.append("the spawn town is at height %.2f, want flat ground" % town_h)
+			var water_h: float = terrain.height_at(float(marks2.water.x), float(marks2.water.y))
+			if water_h >= terrain.water_level:
+				failures.append("the water bed is at %.2f, the water plane is at %.2f"
+					% [water_h, terrain.water_level])
 		if world.get_node_or_null("Terrain/TerrainMesh") == null:
 			failures.append("the terrain mesh node is missing")
 		if world.get_node_or_null("Terrain/Water") == null:
@@ -216,22 +254,26 @@ func _run(world: Node) -> void:
 		var centre = world._safezone_centre()
 		if centre == null:
 			failures.append("a town was built with no safezone to anchor it to")
-		else:
-			# Every prop must sit within the flattened safezone and its skirt,
-			# wherever the player happened to enter the world.
+		elif town.get_child_count() > 0:
+			# Every prop sits within the flattened safezone and its skirt,
+			# wherever the player happened to enter the world...
+			var sum := Vector2.ZERO
+			var worst := 0.0
 			for prop in town.get_children():
 				var flat := Vector2(prop.position.x, prop.position.z)
-				if flat.distance_to(centre) > 20.0:
-					failures.append("a town prop sits %.1f units from the safezone centre %v"
-						% [flat.distance_to(centre), centre])
-					break
-			var here := Vector2(world.enter_packet.x, world.enter_packet.y)
-			if here.distance_to(centre) > 0.01 and town.get_child_count() > 0:
-				# Entered away from the centre: the town must still be at the
-				# centre, not around the player.
-				var first := Vector2(town.get_child(0).position.x, town.get_child(0).position.z)
-				if first.distance_to(here) < first.distance_to(centre):
-					failures.append("the town follows the player instead of the map")
+				sum += flat
+				worst = maxf(worst, flat.distance_to(centre))
+			if worst > 20.0:
+				failures.append("a town prop sits %.1f units from the safezone centre %v"
+					% [worst, centre])
+			# ...and the town as a whole is centred on the safezone rather than
+			# on the player. The props ring the centre, so their average *is*
+			# the centre -- a town built around whoever logged in would drag it
+			# to wherever they entered.
+			var town_centre: Vector2 = sum / float(town.get_child_count())
+			if town_centre.distance_to(centre) > 3.0:
+				failures.append("the town is centred on %v, but the map's safezone is at %v"
+					% [town_centre, centre])
 
 	# The ambient pad generates into an AudioStreamGeneratorPlayback held across
 	# frames, and a tree torn down while it is alive makes Godot report a leaked
@@ -262,6 +304,8 @@ func _run(world: Node) -> void:
 # player asked to go there".
 func _check_pathing(world: Node) -> Array[String]:
 	var found: Array[String] = []
+	if _landmarks(world) == null:
+		return found  # already reported
 	var start: Vector2 = world.get("_predicted")
 
 	# 1. A reachable destination produces a path.
@@ -281,16 +325,17 @@ func _check_pathing(world: Node) -> Array[String]:
 		if direction != Vector2.ZERO or not world.get("_path").is_empty():
 			found.append("a destination already underfoot did not clear the path")
 
-	# 3. A destination inside a wall is refused. The rock cluster is blocked in
-	#    the grid, so this is the same landmark the e2e suite asserts about.
-	world._walk_to(Vector2(float(ROCK_TILE.x) + 0.5, float(ROCK_TILE.y) + 0.5))
+	# 3. A destination inside a wall is refused. The blocked landmark is the
+	#    same one the e2e suite asserts about.
+	var blocked_tile: Vector2i = _landmarks(world).blocked
+	world._walk_to(Vector2(float(blocked_tile.x) + 0.5, float(blocked_tile.y) + 0.5))
 	if not world.get("_path").is_empty():
-		found.append("a click inside the rock cluster produced a path into it")
+		found.append("a click inside the blocked landmark produced a path into it")
 
 	# 4. Every waypoint of a long path is on walkable ground. This is what the
 	#    diagonal mode is for: a corner cut between two solid tiles yields a
 	#    path whose endpoints are legal and whose middle is not.
-	world._walk_to(Vector2(float(ROCK_TILE.x) + 14.0, float(ROCK_TILE.y)))
+	world._walk_to(Vector2(float(blocked_tile.x) + 14.0, float(blocked_tile.y)))
 	for point in world.get("_path"):
 		if Net.tile_blocked(int(point.x), int(point.y)):
 			found.append("a path routed through the blocked tile %d, %d" % [int(point.x), int(point.y)])
@@ -437,6 +482,11 @@ func _skeleton_of(node: Node) -> Skeleton3D:
 		if found != null:
 			return found
 	return null
+
+
+# _landmarks returns the table for the map the client is actually on, or null.
+func _landmarks(world: Node):
+	return LANDMARKS.get(world.enter_packet.map_id)
 
 
 func _fail(reason: String) -> void:

@@ -1,113 +1,112 @@
-// Command mapgen writes map01.grid: the server's authoritative terrain
-// attribute grid. The client renders a matching grid but never decides what is
-// walkable -- that is the server's copy, and this file is where it comes from.
+// Command mapgen writes the server's authoritative terrain attribute grids and,
+// beside each, the heightmap the client renders. The client draws terrain from
+// the heightmap but never decides what is walkable -- that is the server's copy,
+// and this file is where it comes from.
+//
+// Both outputs come from the same map definition (maps.go), which is what makes
+// the terrain an explanation of the collision rather than decoration near it.
 package main
 
 import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"mmo/server/internal/world"
 )
 
-// Landmarks are named constants because the e2e test walks into them by
-// coordinate. If these move, the movement tests must move with them.
-const (
-	MapID  = 1
-	Width  = 512
-	Height = 512
-	Tile   = 1.0
-
-	SpawnX = 128.0
-	SpawnY = 128.0
-
-	// Must not exceed world.GuaranteedVisionRadius: combat is refused inside a
-	// safezone, so a safezone larger than the area a player is guaranteed to
-	// see would make every visible mob unattackable. Checked below.
-	SafezoneRadius = 8.0
-
-	// A blocked rock cluster due east of spawn: close enough to walk into
-	// within the max-speed budget, far enough not to touch the safezone.
-	RockCenterX = 150.0
-	RockCenterY = 128.0
-	RockRadius  = 8.0
-
-	// A north-south river with a bridge gap, so the far side stays reachable.
-	RiverMinX       = 200
-	RiverMaxX       = 208
-	BridgeMinY      = 250
-	BridgeMaxY      = 260
-	BorderThickness = 2
-)
-
 func main() {
-	out := flag.String("out", "server/data/maps/map01.grid", "output .grid path")
-	heightOut := flag.String("height-out", "", "output .height path (a client render asset; skipped when empty)")
+	gridDir := flag.String("grid-dir", "server/data/maps", "directory for the .grid files")
+	heightDir := flag.String("height-dir", "", "directory for the .height client assets (skipped when empty)")
+	only := flag.Int("map", 0, "generate only this map id (0 generates all)")
 	flag.Parse()
 
-	if SafezoneRadius > world.GuaranteedVisionRadius {
-		fatal("SafezoneRadius %.0f exceeds the guaranteed vision radius %d: "+
+	generated := 0
+	for i := range allMaps {
+		d := &allMaps[i]
+		if *only != 0 && d.ID != *only {
+			continue
+		}
+		generate(d, *gridDir, *heightDir)
+		generated++
+	}
+	if generated == 0 {
+		fatal("no map with id %d", *only)
+	}
+}
+
+func generate(d *mapDef, gridDir, heightDir string) {
+	if d.SafezoneRadius > world.GuaranteedVisionRadius {
+		fatal("%s: safezone radius %.0f exceeds the guaranteed vision radius %d: "+
 			"every mob a player can see would be inside the safezone, and so unattackable",
-			SafezoneRadius, world.GuaranteedVisionRadius)
+			d.Name, d.SafezoneRadius, world.GuaranteedVisionRadius)
 	}
 
-	m := world.NewCollisionMap(MapID, Width, Height, Tile, SpawnX, SpawnY)
+	m := world.NewCollisionMap(d.ID, d.Width, d.Height, d.Tile,
+		float32(d.SpawnX), float32(d.SpawnY))
 
-	for ty := 0; ty < Height; ty++ {
-		for tx := 0; tx < Width; tx++ {
+	for ty := 0; ty < d.Height; ty++ {
+		for tx := 0; tx < d.Width; tx++ {
 			switch {
-			case tx < BorderThickness || ty < BorderThickness ||
-				tx >= Width-BorderThickness || ty >= Height-BorderThickness:
+			case d.inBorder(tx, ty):
 				m.SetAttr(tx, ty, world.AttrBlocked)
-
-			case withinCircle(tx, ty, RockCenterX, RockCenterY, RockRadius):
+			case d.inRock(tx, ty):
 				m.SetAttr(tx, ty, world.AttrBlocked)
-
-			case tx >= RiverMinX && tx <= RiverMaxX && (ty < BridgeMinY || ty > BridgeMaxY):
+			case d.inWater(tx, ty):
 				m.SetAttr(tx, ty, world.AttrBlocked|world.AttrWater)
 			}
-
-			if withinCircle(tx, ty, SpawnX, SpawnY, SafezoneRadius) {
+			if d.inSafezone(tx, ty) {
 				m.SetAttr(tx, ty, world.AttrSafezone)
 			}
 		}
 	}
 
-	if !m.Walkable(SpawnX, SpawnY) {
-		fatal("spawn point (%.0f, %.0f) is blocked -- landmark constants overlap", SpawnX, SpawnY)
+	if !m.Walkable(float32(d.SpawnX), float32(d.SpawnY)) {
+		fatal("%s: spawn point (%.0f, %.0f) is blocked -- landmarks overlap",
+			d.Name, d.SpawnX, d.SpawnY)
 	}
-	if m.Walkable(RockCenterX, RockCenterY) {
-		fatal("rock cluster centre is walkable -- the collision test would pass vacuously")
+	for _, r := range d.Rocks {
+		if m.Walkable(float32(r.X), float32(r.Y)) {
+			fatal("%s: rock centre (%.0f, %.0f) is walkable -- the collision test "+
+				"would pass vacuously", d.Name, r.X, r.Y)
+		}
 	}
 
-	if err := m.Save(*out); err != nil {
-		fatal("save: %v", err)
+	gridPath := filepath.Join(gridDir, d.Name+".grid")
+	if err := os.MkdirAll(gridDir, 0o755); err != nil {
+		fatal("%s: create %s: %v", d.Name, gridDir, err)
+	}
+	if err := m.Save(gridPath); err != nil {
+		fatal("%s: save: %v", d.Name, err)
 	}
 
 	blocked := 0
-	for ty := 0; ty < Height; ty++ {
-		for tx := 0; tx < Width; tx++ {
+	for ty := 0; ty < d.Height; ty++ {
+		for tx := 0; tx < d.Width; tx++ {
 			if m.AttrAt(tx, ty)&world.AttrBlocked != 0 {
 				blocked++
 			}
 		}
 	}
 	fmt.Printf("mapgen: wrote %s -- %dx%d tiles, %d blocked (%.1f%%), spawn (%.0f, %.0f)\n",
-		*out, Width, Height, blocked, 100*float64(blocked)/float64(Width*Height), SpawnX, SpawnY)
+		gridPath, d.Width, d.Height, blocked,
+		100*float64(blocked)/float64(d.Width*d.Height), d.SpawnX, d.SpawnY)
 
-	// The heightmap is render data for the client and never reaches the server's
-	// world: collision stays 2D. It is generated here because it has to agree
-	// with the landmarks above -- a river the client draws somewhere other than
-	// where the grid blocks it is worse than no river.
-	if *heightOut != "" {
-		minH, maxH, err := writeHeightmap(*heightOut)
-		if err != nil {
-			fatal("write heightmap: %v", err)
-		}
-		fmt.Printf("mapgen: wrote %s -- %dx%d samples, height %.2f..%.2f, water at %.2f\n",
-			*heightOut, Width, Height, minH, maxH, WaterLevel)
+	// The heightmap is render data for the client and never reaches the
+	// server's world: collision stays 2D. It is generated here because it has
+	// to agree with the landmarks above -- a river the client draws somewhere
+	// other than where the grid blocks it is worse than no river.
+	if heightDir == "" {
+		return
 	}
+	heightPath := filepath.Join(heightDir, d.Name+".height")
+	minH, maxH, err := writeHeightmap(d, heightPath)
+	if err != nil {
+		fatal("%s: write heightmap: %v", d.Name, err)
+	}
+	fmt.Printf("mapgen: wrote %s -- %dx%d samples, height %.2f..%.2f, water at %.2f\n",
+		heightPath, d.Width, d.Height, minH, maxH, WaterLevel)
 }
 
 func withinCircle(tx, ty int, cx, cy, r float64) bool {

@@ -81,7 +81,6 @@ func _ready() -> void:
 
 	Net.char_list.connect(_on_char_list)
 	Net.create_character_result.connect(_on_create_result)
-	Net.entered_world.connect(_on_entered_world)
 	Net.server_error.connect(_on_server_error)
 
 	# The list the server pushed at login was emitted before this screen
@@ -146,10 +145,6 @@ func _on_create_result(ok: bool, reason: String) -> void:
 		_status.text = "Character created."
 	else:
 		_status.text = reason
-
-
-func _on_entered_world(pkt) -> void:
-	get_parent().show_world(pkt)
 
 
 func _on_server_error(_code: int, message: String) -> void:

@@ -48,8 +48,17 @@ type session struct {
 	accountID int64
 	token     string
 	charID    int64
-	mapID     int
 	failures  int
+
+	// mapID is the only field in here that a second goroutine touches. Every
+	// other one belongs to this connection's read goroutine and needs no
+	// synchronisation -- but a warp is performed by the handoff goroutine, and
+	// it is what moves a session from one map to another.
+	//
+	// Atomic rather than a mutex because the read side is the hot path: it is
+	// consulted on every forwarded packet, including movement at ten a second
+	// per player.
+	mapID atomic.Int64
 }
 
 type Server struct {
@@ -57,7 +66,12 @@ type Server struct {
 	pool  *pgxpool.Pool
 	cache *cache.Cache
 	data  *gamedata.Store
-	zones map[int]*world.Zone
+	zones *world.Registry
+
+	// warps carries departures from every zone. One goroutine drains it, which
+	// is what serialises the transitions and keeps the zones from having to
+	// know about each other.
+	warps chan world.WarpRequest
 
 	// logins throttles failed credential attempts per source IP. It is the only
 	// piece of shared, locked state in this layer -- see the type's comment.
@@ -67,15 +81,28 @@ type Server struct {
 	DefaultMapID int
 }
 
+// warpQueue is how many departures may be in flight across the whole server.
+// Generous: a warp is rare per player, and the cost of overflowing it is a
+// dropped connection.
+const warpQueue = 256
+
 func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
-	data *gamedata.Store, zones map[int]*world.Zone, defaultMap int,
+	data *gamedata.Store, zones *world.Registry, defaultMap int,
 	loginMaxFailures int, loginFailureWindow time.Duration) *Server {
 
 	s := &Server{
 		ctx: ctx, pool: pool, cache: c, data: data, zones: zones,
+		warps:        make(chan world.WarpRequest, warpQueue),
 		logins:       newLoginLimiter(loginMaxFailures, loginFailureWindow),
 		DefaultMapID: defaultMap,
 	}
+	// Every zone hands its departures to the same queue, and one goroutine
+	// performs them. It runs off the tick, so the database read a handoff needs
+	// cannot stall a zone.
+	for _, id := range zones.IDs() {
+		zones.Get(id).SetWarpChannel(s.warps)
+	}
+	go s.runWarps()
 	go s.logins.runSweeper(ctx.Done())
 	return s
 }
@@ -98,7 +125,7 @@ func (s *Server) OnDisconnect(c *inet.Conn) {
 		return
 	}
 	if sess.phase == phaseInWorld {
-		if z, ok := s.zones[sess.mapID]; ok {
+		if z := s.zones.Get(int(sess.mapID.Load())); z != nil {
 			z.Submit(world.CmdLeave{ConnID: c.ID})
 		}
 		_ = s.cache.MarkOffline(s.ctx, sess.charID)
@@ -158,12 +185,13 @@ func (s *Server) forward(c *inet.Conn, sess *session, cmd world.Cmd) {
 	if sess.phase != phaseInWorld {
 		return
 	}
-	z, ok := s.zones[sess.mapID]
-	if !ok {
+	mapID := int(sess.mapID.Load())
+	z := s.zones.Get(mapID)
+	if z == nil {
 		return
 	}
 	if !z.Submit(cmd) {
-		slog.Warn("zone mailbox full, dropping client", "conn", c.ID, "map", sess.mapID)
+		slog.Warn("zone mailbox full, dropping client", "conn", c.ID, "map", mapID)
 		c.Close()
 	}
 }
@@ -313,8 +341,8 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 		return
 	}
 
-	z, ok := s.zones[s.DefaultMapID]
-	if !ok {
+	z := s.zones.Get(s.DefaultMapID)
+	if z == nil {
 		c.Send(&protocol.CreateCharacterResult{Reason: "server error"})
 		return
 	}
@@ -356,8 +384,8 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		c.Send(&protocol.ServerError{Code: 13, Message: "no such character"})
 		return
 	}
-	z, ok := s.zones[ch.MapID]
-	if !ok {
+	z := s.zones.Get(ch.MapID)
+	if z == nil {
 		c.Send(&protocol.ServerError{Code: 14, Message: "that map is not running"})
 		return
 	}
@@ -373,7 +401,7 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 
 	sess.phase = phaseInWorld
 	sess.charID = ch.ID
-	sess.mapID = ch.MapID
+	sess.mapID.Store(int64(ch.MapID))
 	_ = s.cache.MarkOnline(s.ctx, ch.ID)
 
 	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv}) {

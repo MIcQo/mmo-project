@@ -72,6 +72,10 @@ const MOB_MODELS := {
 	1005: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1006: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1099: "res://assets/models/mobs/Skeleton_Minion.glb",
+	# map02, the highlands. Same KayKit rigs at a larger scale -- the art
+	# direction question the roadmap parks at D1 is not settled by adding a map.
+	1101: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	1102: "res://assets/models/mobs/Skeleton_Warrior.glb",
 }
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 
@@ -79,6 +83,8 @@ const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 # to be able to tell one apart before walking into its aggro range. The boss
 # shares the warrior model with the cursed skeletons and is told apart by size.
 const MOB_SCALES := {
+	1101: 1.25,
+	1102: 1.5,
 	1006: 1.6,
 }
 const MOB_DEFAULT_SCALE := 1.0

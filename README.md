@@ -75,7 +75,7 @@ character's face while still walking forward.
 | `make e2e` | The acceptance test (see below) |
 | `make loadtest` | 150 bot clients random-walking one zone |
 | `make check-assets` | Verify every animation the client asks for exists in every model |
-| `make client-test` | Boot the client headless against a live server and assert the world it reaches |
+| `make client-test` | Boot the client headless against a live server, three times: unarmed, armed, and across a warp |
 | `make client` / `make client2` | Launch one or two Godot clients |
 
 ## Architecture
@@ -142,6 +142,29 @@ packets per tick so a client cannot spend the whole banked budget in one burst
 of tiny hops. A failure sends
 `MoveCorrect`, and the client hard-snaps — smoothing a correction would hide
 cheating and make walls feel spongy.
+
+### Two maps, and a portal between them
+
+`world.Registry` owns the zones. Which maps exist comes from content — every map
+id named in `spawns.yaml` and `warps.yaml` gets a zone, and its grid is loaded
+from `server/data/maps/mapNN.grid` — so adding a field map is a content change.
+
+A warp is a pad on the ground with a radius, a destination and a level gate
+(`warps.yaml`), which is how Metin2 joins its maps: you walk onto it. The
+crossing is checked against the position the server *accepted*, so a move the
+collision map or the speed budget refused cannot carry anyone through.
+
+The handoff is split deliberately. The zone decides that a warp happens and gets
+the player out of itself, on the tick, queued like every other thing that frees
+a slab slot. One goroutine off the tick then performs the arrival, because it
+needs a database read and a zone may not block on one — and because a single
+performer is what stops two zones ever holding the same character.
+
+**A crash mid-warp leaves the character on exactly one map.** `map_id` travels
+with `x`/`y` in the same progress snapshot — they are one fact, not two — and
+the snapshot is written at the destination before the entity leaves. The entity
+id changes across a warp, because it is a new slab slot on a new zone, so the
+client is sent a fresh `EnterWorld` and rebuilds its world around it.
 
 ### The client gets the collision map, and draws terrain from it
 

@@ -57,10 +57,16 @@ invoke it from a different working directory.
 Prefer the make targets over hand-rolled equivalents: `make test`, `make e2e`,
 `make loadtest`, `make gen`, `make check-assets`, `make client-test`.
 
-`make seed` now writes **two** files: `server/data/maps/map01.grid` and
-`client/assets/maps/map01.height`. Both are gitignored derived data. A client
-with no heightmap falls back to flat ground; a server with no grid will not
-boot, and the e2e harness says so.
+`make seed` writes a `.grid` and a `.height` **per map** — `-grid-dir` and
+`-height-dir`, not per-file flags. Maps are defined in `server/cmd/mapgen/maps.go`
+and everything about one comes from that single struct, which is what keeps the
+terrain an explanation of the collision rather than decoration near it. All of it
+is gitignored derived data. A client with no heightmap falls back to flat ground;
+a server with no grid will not boot, and the e2e harness says so.
+
+Which maps *exist* comes from content, not from a list in `main`:
+`world.LoadRegistry` builds a zone for every map id named in `spawns.yaml` and
+`warps.yaml`. Adding a field map means adding spawns and a warp to reach it.
 
 ## Deferred work on the tick
 

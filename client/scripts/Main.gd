@@ -22,6 +22,11 @@ var _shot_taken := false
 
 func _ready() -> void:
 	Net.disconnected.connect(_on_disconnected)
+	# EnterWorld is handled here rather than on the character-select screen,
+	# because it arrives more than once: a warp to another map ends with a fresh
+	# one, and by then the screen that used to listen has been freed. Every
+	# EnterWorld builds a world; the first is a login, the rest are arrivals.
+	Net.entered_world.connect(show_world)
 	# The headless smoke test rides along with the real screen flow rather than
 	# constructing World itself, so what it checks is the path a player takes.
 	if OS.get_environment("MMO_SMOKE_TEST") == "1":
@@ -67,6 +72,10 @@ func show_char_select() -> void:
 	_swap(CharSelectScreen.new())
 
 
+# show_world replaces whatever is on screen with a world for the map in the
+# packet. Called on login and again on every warp -- the old world is freed by
+# _swap, which is what drops the previous map's entities, terrain and navigation
+# grid rather than leaving them behind on the new map.
 func show_world(enter_packet) -> void:
 	var world := WorldScreen.new()
 	world.enter_packet = enter_packet

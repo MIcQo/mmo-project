@@ -1,0 +1,46 @@
+# Portals between maps.
+#
+# Metin2 joins its maps with pads you walk onto, not with a menu, so this is a
+# circle on the ground and a destination. Teleporter NPCs are the same content
+# read from a dialog instead of from a footstep, and land in Phase 4e.
+#
+# Every field is validated at boot (gamedata.validateWarps) except the one thing
+# gamedata cannot see: whether the destination is walkable. world.Registry
+# checks that against the collision maps at startup, where both halves are in
+# scope -- a warp onto a blocked tile is a warp that strands you.
+#
+# Warps come in pairs. A one-way warp is legal and this file would load it, but
+# it is almost never what anyone meant, so the return leg is written next to the
+# outbound one.
+
+# --- map01 (the starter field) <-> map02 (the highlands) --------------------
+#
+# On map01 the pad sits north-east of the spawn town, past the rock cluster and
+# west of the river, so getting to it is a walk across ground the player has
+# already learned.
+- id: field_to_highlands
+  map_id: 1
+  x: 176.0
+  y: 176.0
+  radius: 2.5
+  target_map: 2
+  # East of the highland town, just outside the ring of huts the client draws
+  # around a safezone: arriving in the middle of one looks like the buildings
+  # landed on you.
+  target_x: 80.0
+  target_y: 64.0
+  # The highlands mobs are level 8+. Arriving at level 1 is not a challenge,
+  # it is a death, so the pad refuses below this and says why.
+  min_level: 3
+
+# The return leg lands just outside the highlands safezone, so stepping back
+# through does not drop you straight onto the outbound pad and bounce.
+- id: highlands_to_field
+  map_id: 2
+  x: 64.0
+  y: 80.0
+  radius: 2.5
+  target_map: 1
+  target_x: 176.0
+  target_y: 182.0
+  min_level: 0

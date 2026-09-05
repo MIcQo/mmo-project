@@ -115,6 +115,13 @@ func (CmdAllocStatPoint) isCmd() {}
 
 // ---------------------------------------------------------------- zone
 
+// warpReq is a queued departure. The warp is copied rather than referenced
+// because a content reload may swap the set out from under the tick.
+type warpReq struct {
+	entity EntityID
+	warp   gamedata.Warp
+}
+
 type spawnSlot struct {
 	spawn     gamedata.Spawn
 	mob       EntityID
@@ -192,6 +199,14 @@ type Zone struct {
 	// are safe. Both are reused with [:0], so a settled zone allocates nothing.
 	pendingWaves    []waveReq
 	pendingDespawns []EntityID
+	// Departures, drained at the end of the tick beside the rest of the
+	// deferred work: a warp frees a slab slot.
+	pendingWarps []warpReq
+
+	// The pads on this map, and where a departure is handed to. warpOut is nil
+	// in tests that never warp; drainWarps says so rather than panicking.
+	warps   []gamedata.Warp
+	warpOut chan<- WarpRequest
 }
 
 // waveReq is one rung of a stone's schedule, crossed and waiting to be summoned.
@@ -234,6 +249,7 @@ func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Wr
 		groundTTL: groundTTL,
 		coll:      coll,
 		mapFrames: frames,
+		warps:     warpsFor(data.Current(), mapID),
 		grid:      NewGrid(coll.Width, coll.Height, coll.TileSize),
 		slab:      NewSlab(capacity),
 		data:      data,
@@ -251,6 +267,11 @@ func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Wr
 		deadBuf:   make([]EntityID, 0, 16),
 	}
 }
+
+// SetWarpChannel wires where this zone hands departing players. It is called
+// once, before Run, by whoever owns the registry -- the channel is read by the
+// tick and must not be swapped while it is running.
+func (z *Zone) SetWarpChannel(ch chan<- WarpRequest) { z.warpOut = ch }
 
 // Submit queues a command. It reports false when the zone's mailbox is full,
 // which the caller must treat as grounds for disconnecting that client --
@@ -578,6 +599,19 @@ func (z *Zone) onEnter(c CmdEnter) {
 	z.broadcastToCells(z.cellsA, spawnPacketFor(e), e.ID)
 
 	slog.Info("player entered", "map", z.MapID, "char", e.Name, "entity", uint32(e.ID), "appearance", e.Vnum)
+
+	// A character whose stored position is on a pad has to cross on arrival,
+	// not sit on it. Warps are otherwise only checked on movement, which would
+	// leave anyone who logged out standing on one stuck there: their first step
+	// takes them off it, and stepping back on is the only way through.
+	//
+	// Queued like any other warp, so it is drained at the end of the tick --
+	// after this enter has finished, never in the middle of it.
+	if len(z.warps) > 0 {
+		if w := z.warpAt(e.X, e.Y); w != nil {
+			z.queueWarp(e, w)
+		}
+	}
 }
 
 func (z *Zone) onLeave(c CmdLeave) {
@@ -626,7 +660,20 @@ func (z *Zone) removeEntity(id EntityID, closeConn bool) {
 		return
 	}
 	if e.Kind == KindPlayer {
-		z.saveProgress(e)
+		// A departing warper has already written its snapshot, and written it
+		// against the *destination* map. Writing again here would carry a newer
+		// version with this zone's map id and undo the crossing: the row would
+		// say the starter field while holding highland coordinates, which is
+		// precisely the state the map travelling with the position exists to
+		// prevent.
+		//
+		// Keyed on warpSaved rather than on warping, because those are not the
+		// same moment. A player who disconnects after stepping onto a pad but
+		// before the tick drains it has not crossed, and skipping the save for
+		// them would drop everything since the last checkpoint.
+		if !e.warpSaved {
+			z.saveProgress(e)
+		}
 		delete(z.byConn, e.connID)
 		delete(z.byChar, e.charID)
 		if closeConn && e.conn != nil {
@@ -686,6 +733,19 @@ func (z *Zone) onMove(c CmdMove) {
 	z.moveEntity(e, &protocol.EntityMove{
 		ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: c.Moving,
 	})
+
+	// Warps are checked against the position the server just *accepted*, never
+	// against what the packet asked for, so a move the collision map or the
+	// speed budget refused cannot carry anyone through a portal.
+	if len(z.warps) > 0 {
+		if w := z.warpAt(e.X, e.Y); w != nil {
+			z.queueWarp(e, w)
+		} else if e.warpRefusedFor != "" {
+			// Stepped off the pad: the next attempt is allowed to explain
+			// itself again.
+			e.warpRefusedFor = ""
+		}
+	}
 }
 
 func (z *Zone) rejectMove(e *Entity, seq uint32) {
@@ -901,10 +961,16 @@ func (z *Zone) checkpoint(e *Entity) {
 // along so a logout needs one write, not two. The zone has already applied the
 // change; the version lets Postgres discard a snapshot a newer one overtook,
 // and a refusal is remembered so the next checkpoint retries it.
-func (z *Zone) saveProgress(e *Entity) {
+func (z *Zone) saveProgress(e *Entity) { z.saveProgressTo(e, z.MapID) }
+
+// saveProgressTo writes the snapshot against a given map. A warp is the only
+// caller that passes anything but this zone's own id, and it is why map and
+// position travel together: a crash between the write and the arrival must
+// leave the character on exactly one map, at coordinates that belong to it.
+func (z *Zone) saveProgressTo(e *Entity, mapID int) {
 	e.progressVersion++
 	ok := z.wr.SaveCharacterProgress(db.CharacterProgress{
-		CharID: e.charID, Version: e.progressVersion, X: e.X, Y: e.Y,
+		CharID: e.charID, Version: e.progressVersion, MapID: mapID, X: e.X, Y: e.Y,
 		Level: e.level, Exp: e.exp,
 		ST: e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
 		MaxHP: e.MaxHP, MaxSP: e.maxSP, HP: e.HP, SP: e.sp,

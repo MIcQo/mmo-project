@@ -52,22 +52,30 @@ removes it.
 | `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
 | ~~Passwords sent in the clear over TCP~~ | ~~`game/game.go`, `net/conn.go`~~ | **Done in Phase 0** — the listener is TLS-only (`net/tls.go`) |
 
-### 1.3 The one structural hole
+### 1.3 The one structural hole — **half filled**
 
-**There is no zone lifecycle.** `zones map[int]*world.Zone` is built once at boot
-in `cmd/gameserver/main.go` and never mutated. There is no cross-zone handoff,
-no runtime zone creation, no zone teardown.
+**There was no zone lifecycle.** `zones map[int]*world.Zone` was built once at
+boot in `cmd/gameserver/main.go` and never mutated. `world.Registry` replaced it
+in Phase 6: maps come from content, warps hand players between them, and the
+progress snapshot carries the map so a crash mid-crossing lands on exactly one.
+
+What is still missing is the *dynamic* half — zones created and destroyed at
+runtime — which is what instanced dungeons and channels need.
 
 Everything in the back half of this roadmap sits on that one missing piece:
 
-- **Warps** between maps need handoff (leave zone A, flush state, enter zone B).
+- ~~**Warps** between maps need handoff (leave zone A, flush state, enter zone B).~~
+  **Done** — `world.Registry`, and a departure queued on the tick and performed
+  by one goroutine off it.
 - **Channels** need the same zone content instantiated more than once.
 - **Instanced dungeons** need zones created on demand and destroyed when empty.
 - **Guild land / boss instances** are the same thing again.
 
-It is the only genuinely new *architecture* in this document. Everything else is
-new systems inside an architecture that already fits them. It is scheduled at
-**Phase 6**, and nothing before it needs it — which is why it is not first.
+It was the only genuinely new *architecture* in this document. Everything else
+is new systems inside an architecture that already fits them. The static half
+landed early, out of order, because portals are what make a second map worth
+having; the three remaining rows all need the same thing, which is zones with a
+runtime lifetime.
 
 ---
 
@@ -396,29 +404,46 @@ inside the radius and none outside it; assert the cooldown refuses a second cast
 
 ---
 
-### Phase 6 — Zone lifecycle: warps, channels, dungeons
+### Phase 6 — Zone lifecycle: warps, channels, dungeons — **half done**
 
 The structural piece. Everything after this depends on it.
 
-- **A zone registry** that creates and destroys zones at runtime, replacing the
-  fixed `zones map[int]*world.Zone`.
-- **Cross-zone handoff.** The session layer owns the transition: the player is
-  removed from zone A, their state is **flushed synchronously** — a warp is not a
-  lossy checkpoint, and losing 30 seconds of position across a warp is losing the
-  warp — and then submitted to zone B as a `CmdEnter`. The player's entity ID
-  changes, so the client is told (`s2c Warp` followed by a fresh `EnterWorld`).
-- **Warp points** as content, and teleporter NPCs.
-- **Instanced dungeons:** zones created on demand keyed by party, destroyed when
-  empty or on a timer.
-- **Channels:** the same map content instantiated more than once. Single-process
-  first; multi-process is Phase 10.
+**Done: the registry and the handoff.** The fixed `zones map[int]*world.Zone`,
+built once in `main` and never mutated — "the one structural hole" — is now
+`world.Registry`. The set of maps comes from content: `LoadRegistry` reads every
+map id named in `spawns.yaml` and `warps.yaml`, loads `mapNN.grid` for each, and
+checks both ends of every warp against the collision maps. Adding a field map is
+a content change.
 
-**Acceptance (e2e):** walk into a warp; assert `EnterWorld` for the new map;
-assert entities from the old map are gone and the new map's mobs arrive;
-`kill -9` mid-warp and assert the character is on exactly one of the two maps
-with no duplicated inventory.
+| Item | Detail | Landed as |
+|---|---|---|
+| Content | Two maps, and portals between them. | `cmd/mapgen` became data-driven (`maps.go`): one `mapDef` produces both the grid and the heightmap, so a blocked circle is a mound and a water band is a channel on *any* map. **map02, the highlands** — a mountain massif across the middle, a lake with a ford, a corner safezone. Its own mobs (Highland Revenant, Marauder, and a Metin of Stone whose waves are Revenants). `warps.yaml` is a pad, a radius and a destination, validated at boot. |
+| Handoff | The zone decides, the session layer performs. | A warp is checked against the position the server *accepted*, never what the packet asked for. The departure is **queued and drained at the end of `tick()`** beside the other deferred work, because it frees a slab slot. By the time the request is posted the entity is gone from the origin zone, so there is no window where a character is on two maps. |
+| Durability | The map travels with the position. | `db.CharacterProgress` gained `MapID`, written in the same `UPDATE` as x/y — they are one fact. The snapshot is taken **at the destination** before the entity leaves, and `removeEntity` skips its usual logout save for a warping entity: writing again would carry a newer version with the origin map's id and undo the crossing. A crash mid-warp therefore lands the character on exactly one map, at coordinates that belong to it. |
+| Progression | Carried live, not re-read. | The row can lag the zone by a checkpoint interval, so a handoff that re-read it would roll back whatever was earned since — the same reason a reconnect carries the evicted entity's state over. Inventory *is* re-read, because items are owned by the character rather than by the map and the rows are authoritative. |
+| Concurrency | One goroutine performs every transition. | `game.runWarps` drains a buffered channel every zone writes to. It is off the tick because arriving needs a database read, and it is single because that is what stops two zones holding one character. `session.mapID` became an `atomic.Int64`: it is the one session field a second goroutine touches, and it is read on every forwarded packet. |
+| Gate | Level, checked server-side. | Metin2 gates its maps by level and so does this. Checked on the zone goroutine against the level the zone believes, never against anything the client said, and refused *once* rather than ten times a second for as long as someone stands on the pad. |
+| Client | A second `EnterWorld` builds a second world. | It is handled by `Main` now, not by the character-select screen that used to own it and is freed long before a warp happens. The old world is freed with it, which is what drops the previous map's entities, terrain and navigation graph. |
 
----
+**The gotcha, which the acceptance test found:** a character whose stored
+position is *on* a pad has to cross on arrival. Warps were checked only on
+movement, so anyone who logged out standing on one was stuck: their first step
+took them off it, and stepping back on was the only way through.
+
+**Still to do:** warp points as clickable content rather than pads underfoot,
+teleporter NPCs (they are the same content read from a dialog, and want Phase
+4e's NPCs), instanced dungeons created on demand per party, and channels. The
+registry is where all four go — it is a type rather than a map precisely because
+those need a lock and a lifetime, and callers already go through a method.
+
+**Acceptance (e2e):** `TestWalkingIntoAWarpCrossesToTheOtherMap` — the level
+gate refuses and no crossing happens; levelled up, the same pad sends
+`EnterWorld` for the new map with a **new entity id**; the highlands' own grid
+and mobs arrive and nothing from the starter field follows; the row says the new
+map before anything else is asserted; then `kill -9`, restart, and the character
+is still on the map they warped to, at the coordinates they arrived at, exactly
+once. `make client-test` crosses the same warp with a real client and asserts
+the grid, terrain and navigation graph all belong to the new map.
 
 ### Phase 7 — Social: chat, party, guild, trade, private shops
 
@@ -477,7 +502,7 @@ Phase 1  Progression ────────────┼──> Phase 4  Eco
 Phase 2  Metin stones (done) ────┤                                           │
 Phase 3  Client feel (done) ─────┘                                           │
                                                                              │
-Phase 6  Zone lifecycle ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
+Phase 6  Lifecycle (warps) ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
                         └──> Phase 9  Content ──> Phase 10  Ops
 ```
 

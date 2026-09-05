@@ -12,7 +12,12 @@
 # exactly the surface that is drawn.
 extends Node3D
 
-const HEIGHT_PATH := "res://assets/maps/map01.height"
+# One asset per map, named the way mapgen writes them. A warp loads a different
+# one, so the path cannot be a constant.
+const HEIGHT_DIR := "res://assets/maps"
+
+static func height_path(map_id: int) -> String:
+	return "%s/map%02d.height" % [HEIGHT_DIR, map_id]
 
 # Mirrors HeightFileMagic / HeightFileVersion in server/cmd/mapgen/heightmap.go.
 # A stale asset must fail loudly: silently rendering the wrong terrain would put
@@ -26,6 +31,9 @@ const HEIGHT_HEADER_SIZE := 32
 # constant rather than the map size so an enormous map cannot melt the client.
 const MAX_SUBDIVISIONS := 511
 
+# Which map this terrain was loaded for. A warp builds a new Terrain; this is
+# what lets a test prove the old one was dropped rather than reused.
+var map_id_loaded := 0
 var width := 0
 var height := 0
 var tile_size := 1.0
@@ -45,18 +53,19 @@ var _ready_ok := false
 # server put us on. A false return is not fatal: World falls back to flat ground
 # and everything still plays, which is the right trade for a missing asset.
 func load_for(map_id: int, map_w: int, map_h: int, tile: float) -> bool:
-	var f := FileAccess.open(HEIGHT_PATH, FileAccess.READ)
+	var path := height_path(map_id)
+	var f := FileAccess.open(path, FileAccess.READ)
 	if f == null:
-		push_warning("Terrain: %s is missing -- run `make seed`. Falling back to flat ground." % HEIGHT_PATH)
+		push_warning("Terrain: %s is missing -- run `make seed`. Falling back to flat ground." % path)
 		return false
 
 	var raw := f.get_buffer(f.get_length())
 	f.close()
 	if raw.size() < HEIGHT_HEADER_SIZE:
-		push_warning("Terrain: %s is truncated (%d bytes)" % [HEIGHT_PATH, raw.size()])
+		push_warning("Terrain: %s is truncated (%d bytes)" % [path, raw.size()])
 		return false
 	if raw.slice(0, 6).get_string_from_ascii() != HEIGHT_MAGIC:
-		push_warning("Terrain: %s has the wrong magic" % HEIGHT_PATH)
+		push_warning("Terrain: %s has the wrong magic" % path)
 		return false
 
 	var head := StreamPeerBuffer.new()
@@ -65,9 +74,10 @@ func load_for(map_id: int, map_w: int, map_h: int, tile: float) -> bool:
 	var version := head.get_u16()
 	if version != HEIGHT_VERSION:
 		push_warning("Terrain: %s is version %d, this client expects %d -- run `make seed`"
-			% [HEIGHT_PATH, version, HEIGHT_VERSION])
+			% [path, version, HEIGHT_VERSION])
 		return false
 	var file_map_id := head.get_u16()
+	map_id_loaded = file_map_id
 	width = head.get_u16()
 	height = head.get_u16()
 	tile_size = head.get_float()
@@ -79,16 +89,16 @@ func load_for(map_id: int, map_w: int, map_h: int, tile: float) -> bool:
 	# drift. Drawing terrain for the wrong map is worse than drawing none.
 	if file_map_id != map_id or width != map_w or height != map_h:
 		push_warning("Terrain: %s is map %d at %dx%d but the server put us on map %d at %dx%d"
-			% [HEIGHT_PATH, file_map_id, width, height, map_id, map_w, map_h])
+			% [path, file_map_id, width, height, map_id, map_w, map_h])
 		return false
 	if not is_equal_approx(tile_size, tile):
-		push_warning("Terrain: %s has tile size %f, the server says %f" % [HEIGHT_PATH, tile_size, tile])
+		push_warning("Terrain: %s has tile size %f, the server says %f" % [path, tile_size, tile])
 		return false
 
 	var want := width * height * 4
 	if raw.size() - HEIGHT_HEADER_SIZE != want:
 		push_warning("Terrain: %s has %d sample bytes for a %dx%d map, want %d"
-			% [HEIGHT_PATH, raw.size() - HEIGHT_HEADER_SIZE, width, height, want])
+			% [path, raw.size() - HEIGHT_HEADER_SIZE, width, height, want])
 		return false
 
 	_heights = raw.slice(HEIGHT_HEADER_SIZE).to_float32_array()

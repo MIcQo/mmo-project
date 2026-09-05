@@ -106,8 +106,21 @@ type Entity struct {
 	// --- player progression (see stats.go) ---
 	st, ht, dx, iq int
 	statusPoints   int
-	exp            int64
-	sp, maxSP      int
+
+	// warping is set the moment a departure is queued and is never cleared: the
+	// entity is freed at the end of the tick. It exists so a player standing on
+	// a pad, sending ten movement packets a second, queues exactly one warp.
+	warping bool
+	// warpRefusedFor remembers which pad already told this player they are too
+	// low, so the refusal is sent once instead of ten times a second.
+	warpRefusedFor string
+	// warpSaved is set once the departure has written its snapshot against the
+	// destination map. removeEntity keys its "skip the logout save" on *this*,
+	// not on warping: a disconnect between queueing a warp and draining it must
+	// still save, at the origin, because the crossing never happened.
+	warpSaved bool
+	exp       int64
+	sp, maxSP int
 	// stats is the derived set; recomputeStats is its only writer.
 	stats Stats
 	// weaponVnum is the item behind Weapon, 0 when unarmed. Two weapons of one

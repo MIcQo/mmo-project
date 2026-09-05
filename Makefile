@@ -23,8 +23,8 @@ migrate:
 
 seed:
 	cd server && go run ./cmd/mapgen \
-		-out data/maps/map01.grid \
-		-height-out ../client/assets/maps/map01.height
+		-grid-dir data/maps \
+		-height-dir ../client/assets/maps
 
 gen:
 	cd tools/packetgen && go run . \

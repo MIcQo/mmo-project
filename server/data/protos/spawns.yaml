@@ -92,3 +92,37 @@
   count: 1
   respawn_sec: 20
   region: {min_x: 139, min_y: 145, max_x: 139, max_y: 145}
+
+# ---------------------------------------------------------------- map02, the highlands
+#
+# Kept off the arrival safezone at (64, 64) r=8 and off the return pad at
+# (64, 80): a player stepping through the warp gets a moment to look at where
+# they are before anything aggressive reaches them. Every region below is at
+# least 25 units from the landing point, which is past the 7-unit aggro range of
+# a Revenant with room to spare.
+#
+# All of them avoid the massif at (256, 240) r=46 and the lake band at y 380-404.
+- map_id: 2
+  mob_vnum: 1101
+  count: 9
+  respawn_sec: 25
+  region: {min_x: 110, min_y: 90, max_x: 175, max_y: 150}
+
+- map_id: 2
+  mob_vnum: 1101
+  count: 8
+  respawn_sec: 25
+  region: {min_x: 300, min_y: 60, max_x: 380, max_y: 120}
+
+- map_id: 2
+  mob_vnum: 1102
+  count: 5
+  respawn_sec: 35
+  region: {min_x: 120, min_y: 190, max_x: 175, max_y: 230}
+
+# The highlands stone, in the open ground west of the massif.
+- map_id: 2
+  mob_vnum: 2002
+  count: 1
+  respawn_sec: 120
+  region: {min_x: 150, min_y: 260, max_x: 150, max_y: 260}

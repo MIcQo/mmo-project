@@ -95,28 +95,23 @@ func main() {
 	writer := persist.New(pool)
 	writer.Start(writerCtx, criticalWorkers, lossyWorkers)
 
-	coll, err := world.LoadCollisionMap(filepath.Join(cfg.DataDir, "maps", "map01.grid"))
+	// Every map content names, loaded and validated together. The set of zones
+	// comes from spawns.yaml and warps.yaml rather than from a list here, so
+	// adding a field map is a content change.
+	zones, err := world.LoadRegistry(cfg.DataDir, data, writer, pool,
+		cfg.TickInterval(), zoneCapacity, cfg.GroundItemTTL)
 	if err != nil {
-		fatal("collision map (run `make seed` to generate it)", err)
+		fatal("zones", err)
 	}
-	slog.Info("map loaded",
-		"map", coll.MapID, "tiles", fmt.Sprintf("%dx%d", coll.Width, coll.Height),
-		"spawn", fmt.Sprintf("%.0f,%.0f", coll.SpawnX, coll.SpawnY))
-
-	zone := world.NewZone(DefaultMapID, coll, data, writer, pool, cfg.TickInterval(), zoneCapacity,
-		cfg.GroundItemTTL)
-	// Boot restores persisted ground drops and spawns mobs *before* the tick
-	// loop starts, so the world is complete the moment the first client can
-	// connect.
-	if err := zone.Boot(ctx); err != nil {
+	if !zones.Has(DefaultMapID) {
+		fatal("zones", fmt.Errorf("the default map %d is not among %v", DefaultMapID, zones.IDs()))
+	}
+	// Boot restores persisted ground drops and spawns mobs on every map *before*
+	// any tick loop starts, so no map is reachable half-loaded.
+	if err := zones.Boot(ctx); err != nil {
 		fatal("zone boot", err)
 	}
-	zones := map[int]*world.Zone{DefaultMapID: zone}
-	zoneDone := make(chan struct{})
-	go func() {
-		zone.Run(ctx)
-		close(zoneDone)
-	}()
+	zoneDone := zones.Run(ctx)
 
 	handler := game.NewServer(ctx, pool, rdb, data, zones, DefaultMapID,
 		cfg.LoginMaxFailures, cfg.LoginFailureWindow)
@@ -140,9 +135,10 @@ func main() {
 	metrics.Publish("session", func() any { return handler.Metrics() })
 	metrics.Publish("persist", func() any { return writer.Metrics() })
 	metrics.Publish("zones", func() any {
-		out := make([]world.Metrics, 0, len(zones))
-		for _, z := range zones {
-			out = append(out, z.Metrics())
+		ids := zones.IDs()
+		out := make([]world.Metrics, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, zones.Get(id).Metrics())
 		}
 		return out
 	})
@@ -158,15 +154,15 @@ func main() {
 		slog.Error("serve", "err", err)
 	}
 
-	// The zone's shutdown enqueues a progression snapshot for everyone still in
-	// the world. Wait for it, then let the workers drain before they are
+	// Every zone's shutdown enqueues a progression snapshot for everyone still
+	// in the world. Wait for it, then let the workers drain before they are
 	// stopped. Item writes never depend on this -- each was committed before it
 	// was announced -- but exp gained since the last level-up and the last few
 	// seconds of position do.
 	select {
 	case <-zoneDone:
 	case <-time.After(5 * time.Second):
-		slog.Warn("zone did not stop in time; final snapshots may be missing")
+		slog.Warn("zones did not all stop in time; final snapshots may be missing")
 	}
 	writer.Flush(5 * time.Second)
 	stopWriter()
