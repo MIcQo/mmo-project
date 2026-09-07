@@ -15,6 +15,12 @@ const (
 	OpRespawnReq            uint16 = 0x010A
 	OpAllocStatPoint        uint16 = 0x010B
 	OpPing                  uint16 = 0x0109
+	OpMoveItem              uint16 = 0x010C
+	OpUseItem               uint16 = 0x010D
+	OpNpcInteract           uint16 = 0x010E
+	OpShopBuy               uint16 = 0x010F
+	OpShopSell              uint16 = 0x0110
+	OpRefineItem            uint16 = 0x0111
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -39,6 +45,10 @@ const (
 	OpStatusUpdate          uint16 = 0x0217
 	OpServerError           uint16 = 0x0211
 	OpMapData               uint16 = 0x0218
+	OpGoldUpdate            uint16 = 0x0219
+	OpNpcDialog             uint16 = 0x021A
+	OpRefineResult          uint16 = 0x021B
+	OpItemRemove            uint16 = 0x021C
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -57,6 +67,12 @@ var clientOpcodes = map[uint16]bool{
 	OpRespawnReq:      true,
 	OpAllocStatPoint:  true,
 	OpPing:            true,
+	OpMoveItem:        true,
+	OpUseItem:         true,
+	OpNpcInteract:     true,
+	OpShopBuy:         true,
+	OpShopSell:        true,
+	OpRefineItem:      true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -74,6 +90,12 @@ var OpcodeName = map[uint16]string{
 	OpRespawnReq:            "RespawnReq",
 	OpAllocStatPoint:        "AllocStatPoint",
 	OpPing:                  "Ping",
+	OpMoveItem:              "MoveItem",
+	OpUseItem:               "UseItem",
+	OpNpcInteract:           "NpcInteract",
+	OpShopBuy:               "ShopBuy",
+	OpShopSell:              "ShopSell",
+	OpRefineItem:            "RefineItem",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -98,6 +120,10 @@ var OpcodeName = map[uint16]string{
 	OpStatusUpdate:          "StatusUpdate",
 	OpServerError:           "ServerError",
 	OpMapData:               "MapData",
+	OpGoldUpdate:            "GoldUpdate",
+	OpNpcDialog:             "NpcDialog",
+	OpRefineResult:          "RefineResult",
+	OpItemRemove:            "ItemRemove",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -136,6 +162,7 @@ const (
 	EntityKindMob    uint8 = 2
 	EntityKindGround uint8 = 3
 	EntityKindMetin  uint8 = 4
+	EntityKindNpc    uint8 = 5
 )
 
 // EntityKindName maps a EntityKind value to its schema name. Membership is the validity
@@ -145,6 +172,37 @@ var EntityKindName = map[uint8]string{
 	EntityKindMob:    "mob",
 	EntityKindGround: "ground",
 	EntityKindMetin:  "metin",
+	EntityKindNpc:    "npc",
+}
+
+// WindowType values. Used by: MoveItem.src_window, MoveItem.dst_window, UseItem.window, ShopSell.window, ItemAdd.window, ItemRemove.window, InvSlot.window.
+const (
+	WindowTypeInventory uint8 = 0
+	WindowTypeEquipment uint8 = 1
+	WindowTypeStorage   uint8 = 2
+)
+
+// WindowTypeName maps a WindowType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var WindowTypeName = map[uint8]string{
+	WindowTypeInventory: "inventory",
+	WindowTypeEquipment: "equipment",
+	WindowTypeStorage:   "storage",
+}
+
+// NpcType values. Used by: NpcDialog.dialog_type.
+const (
+	NpcTypeShop       uint8 = 0
+	NpcTypeBlacksmith uint8 = 1
+	NpcTypeStorage    uint8 = 2
+)
+
+// NpcTypeName maps a NpcType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var NpcTypeName = map[uint8]string{
+	NpcTypeShop:       "shop",
+	NpcTypeBlacksmith: "blacksmith",
+	NpcTypeStorage:    "storage",
 }
 
 // TileAttr values. Used by: (nothing yet).
@@ -196,27 +254,90 @@ func (v *CharSummary) decode(r *Reader) {
 }
 
 type InvSlot struct {
-	Slot       uint16
-	InstanceID uint64
-	Vnum       uint32
-	Count      uint32
-	Name       string
+	Window      uint8
+	Slot        uint16
+	InstanceID  uint64
+	Vnum        uint32
+	Count       uint32
+	Name        string
+	RefineLevel uint8
+	Height      uint8
+	Socket0     uint32
+	Socket1     uint32
+	Socket2     uint32
+	AttrType0   uint8
+	AttrVal0    int32
+	AttrType1   uint8
+	AttrVal1    int32
+	AttrType2   uint8
+	AttrVal2    int32
+	AttrType3   uint8
+	AttrVal3    int32
+	AttrType4   uint8
+	AttrVal4    int32
 }
 
 func (v *InvSlot) encode(w *Writer) {
+	w.U8(v.Window)
 	w.U16(v.Slot)
 	w.U64(v.InstanceID)
 	w.U32(v.Vnum)
 	w.U32(v.Count)
 	w.String(v.Name)
+	w.U8(v.RefineLevel)
+	w.U8(v.Height)
+	w.U32(v.Socket0)
+	w.U32(v.Socket1)
+	w.U32(v.Socket2)
+	w.U8(v.AttrType0)
+	w.I32(v.AttrVal0)
+	w.U8(v.AttrType1)
+	w.I32(v.AttrVal1)
+	w.U8(v.AttrType2)
+	w.I32(v.AttrVal2)
+	w.U8(v.AttrType3)
+	w.I32(v.AttrVal3)
+	w.U8(v.AttrType4)
+	w.I32(v.AttrVal4)
 }
 
 func (v *InvSlot) decode(r *Reader) {
+	v.Window = r.U8()
 	v.Slot = r.U16()
 	v.InstanceID = r.U64()
 	v.Vnum = r.U32()
 	v.Count = r.U32()
 	v.Name = r.String()
+	v.RefineLevel = r.U8()
+	v.Height = r.U8()
+	v.Socket0 = r.U32()
+	v.Socket1 = r.U32()
+	v.Socket2 = r.U32()
+	v.AttrType0 = r.U8()
+	v.AttrVal0 = r.I32()
+	v.AttrType1 = r.U8()
+	v.AttrVal1 = r.I32()
+	v.AttrType2 = r.U8()
+	v.AttrVal2 = r.I32()
+	v.AttrType3 = r.U8()
+	v.AttrVal3 = r.I32()
+	v.AttrType4 = r.U8()
+	v.AttrVal4 = r.I32()
+}
+
+type ShopItem struct {
+	Vnum  uint32
+	Price uint32
+}
+
+func (v *ShopItem) encode(w *Writer) {
+	w.U32(v.Vnum)
+	w.U32(v.Price)
+}
+
+func (v *ShopItem) decode(r *Reader) {
+	v.Vnum = r.U32()
+	v.Price = r.U32()
 }
 
 // CreateAccount is sent client to server.
@@ -410,6 +531,132 @@ func (p *Ping) Encode(w *Writer) {
 
 func (p *Ping) Decode(r *Reader) error {
 	p.ClientTime = r.U64()
+	return r.Err()
+}
+
+// MoveItem is sent client to server.
+type MoveItem struct {
+	SrcWindow uint8
+	SrcSlot   uint16
+	DstWindow uint8
+	DstSlot   uint16
+}
+
+func (p *MoveItem) Op() uint16 { return OpMoveItem }
+
+func (p *MoveItem) Encode(w *Writer) {
+	w.U8(p.SrcWindow)
+	w.U16(p.SrcSlot)
+	w.U8(p.DstWindow)
+	w.U16(p.DstSlot)
+}
+
+func (p *MoveItem) Decode(r *Reader) error {
+	p.SrcWindow = r.U8()
+	p.SrcSlot = r.U16()
+	p.DstWindow = r.U8()
+	p.DstSlot = r.U16()
+	return r.Err()
+}
+
+// UseItem is sent client to server.
+type UseItem struct {
+	Window uint8
+	Slot   uint16
+}
+
+func (p *UseItem) Op() uint16 { return OpUseItem }
+
+func (p *UseItem) Encode(w *Writer) {
+	w.U8(p.Window)
+	w.U16(p.Slot)
+}
+
+func (p *UseItem) Decode(r *Reader) error {
+	p.Window = r.U8()
+	p.Slot = r.U16()
+	return r.Err()
+}
+
+// NpcInteract is sent client to server.
+type NpcInteract struct {
+	NpcID uint32
+}
+
+func (p *NpcInteract) Op() uint16 { return OpNpcInteract }
+
+func (p *NpcInteract) Encode(w *Writer) {
+	w.U32(p.NpcID)
+}
+
+func (p *NpcInteract) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	return r.Err()
+}
+
+// ShopBuy is sent client to server.
+type ShopBuy struct {
+	NpcID uint32
+	Vnum  uint32
+	Count uint32
+}
+
+func (p *ShopBuy) Op() uint16 { return OpShopBuy }
+
+func (p *ShopBuy) Encode(w *Writer) {
+	w.U32(p.NpcID)
+	w.U32(p.Vnum)
+	w.U32(p.Count)
+}
+
+func (p *ShopBuy) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	p.Vnum = r.U32()
+	p.Count = r.U32()
+	return r.Err()
+}
+
+// ShopSell is sent client to server.
+type ShopSell struct {
+	NpcID  uint32
+	Window uint8
+	Slot   uint16
+	Count  uint32
+}
+
+func (p *ShopSell) Op() uint16 { return OpShopSell }
+
+func (p *ShopSell) Encode(w *Writer) {
+	w.U32(p.NpcID)
+	w.U8(p.Window)
+	w.U16(p.Slot)
+	w.U32(p.Count)
+}
+
+func (p *ShopSell) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	p.Window = r.U8()
+	p.Slot = r.U16()
+	p.Count = r.U32()
+	return r.Err()
+}
+
+// RefineItem is sent client to server.
+type RefineItem struct {
+	Slot      uint16
+	UseScroll bool
+}
+
+func (p *RefineItem) Op() uint16 { return OpRefineItem }
+
+func (p *RefineItem) Encode(w *Writer) {
+	w.U16(p.Slot)
+	w.Bool(p.UseScroll)
+}
+
+func (p *RefineItem) Decode(r *Reader) error {
+	p.Slot = r.U16()
+	p.UseScroll = r.Bool()
 	return r.Err()
 }
 
@@ -698,12 +945,14 @@ func (p *Die) Decode(r *Reader) error {
 
 // GroundItemSpawn is sent server to client.
 type GroundItemSpawn struct {
-	GroundID uint32
-	Vnum     uint32
-	Count    uint32
-	Name     string
-	X        float32
-	Y        float32
+	GroundID    uint32
+	Vnum        uint32
+	Count       uint32
+	Name        string
+	X           float32
+	Y           float32
+	RefineLevel uint8
+	IsGold      bool
 }
 
 func (p *GroundItemSpawn) Op() uint16 { return OpGroundItemSpawn }
@@ -715,6 +964,8 @@ func (p *GroundItemSpawn) Encode(w *Writer) {
 	w.String(p.Name)
 	w.F32(p.X)
 	w.F32(p.Y)
+	w.U8(p.RefineLevel)
+	w.Bool(p.IsGold)
 }
 
 func (p *GroundItemSpawn) Decode(r *Reader) error {
@@ -724,6 +975,8 @@ func (p *GroundItemSpawn) Decode(r *Reader) error {
 	p.Name = r.String()
 	p.X = r.F32()
 	p.Y = r.F32()
+	p.RefineLevel = r.U8()
+	p.IsGold = r.Bool()
 	return r.Err()
 }
 
@@ -769,29 +1022,77 @@ func (p *Inventory) Decode(r *Reader) error {
 
 // ItemAdd is sent server to client.
 type ItemAdd struct {
-	Slot       uint16
-	InstanceID uint64
-	Vnum       uint32
-	Count      uint32
-	Name       string
+	Window      uint8
+	Slot        uint16
+	InstanceID  uint64
+	Vnum        uint32
+	Count       uint32
+	Name        string
+	RefineLevel uint8
+	Height      uint8
+	Socket0     uint32
+	Socket1     uint32
+	Socket2     uint32
+	AttrType0   uint8
+	AttrVal0    int32
+	AttrType1   uint8
+	AttrVal1    int32
+	AttrType2   uint8
+	AttrVal2    int32
+	AttrType3   uint8
+	AttrVal3    int32
+	AttrType4   uint8
+	AttrVal4    int32
 }
 
 func (p *ItemAdd) Op() uint16 { return OpItemAdd }
 
 func (p *ItemAdd) Encode(w *Writer) {
+	w.U8(p.Window)
 	w.U16(p.Slot)
 	w.U64(p.InstanceID)
 	w.U32(p.Vnum)
 	w.U32(p.Count)
 	w.String(p.Name)
+	w.U8(p.RefineLevel)
+	w.U8(p.Height)
+	w.U32(p.Socket0)
+	w.U32(p.Socket1)
+	w.U32(p.Socket2)
+	w.U8(p.AttrType0)
+	w.I32(p.AttrVal0)
+	w.U8(p.AttrType1)
+	w.I32(p.AttrVal1)
+	w.U8(p.AttrType2)
+	w.I32(p.AttrVal2)
+	w.U8(p.AttrType3)
+	w.I32(p.AttrVal3)
+	w.U8(p.AttrType4)
+	w.I32(p.AttrVal4)
 }
 
 func (p *ItemAdd) Decode(r *Reader) error {
+	p.Window = r.U8()
 	p.Slot = r.U16()
 	p.InstanceID = r.U64()
 	p.Vnum = r.U32()
 	p.Count = r.U32()
 	p.Name = r.String()
+	p.RefineLevel = r.U8()
+	p.Height = r.U8()
+	p.Socket0 = r.U32()
+	p.Socket1 = r.U32()
+	p.Socket2 = r.U32()
+	p.AttrType0 = r.U8()
+	p.AttrVal0 = r.I32()
+	p.AttrType1 = r.U8()
+	p.AttrVal1 = r.I32()
+	p.AttrType2 = r.U8()
+	p.AttrVal2 = r.I32()
+	p.AttrType3 = r.U8()
+	p.AttrVal3 = r.I32()
+	p.AttrType4 = r.U8()
+	p.AttrVal4 = r.I32()
 	return r.Err()
 }
 
@@ -1017,6 +1318,96 @@ func (p *MapData) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// GoldUpdate is sent server to client.
+type GoldUpdate struct {
+	Gold uint64
+}
+
+func (p *GoldUpdate) Op() uint16 { return OpGoldUpdate }
+
+func (p *GoldUpdate) Encode(w *Writer) {
+	w.U64(p.Gold)
+}
+
+func (p *GoldUpdate) Decode(r *Reader) error {
+	p.Gold = r.U64()
+	return r.Err()
+}
+
+// NpcDialog is sent server to client.
+type NpcDialog struct {
+	NpcID      uint32
+	Name       string
+	DialogType uint8
+	ShopItems  []ShopItem
+}
+
+func (p *NpcDialog) Op() uint16 { return OpNpcDialog }
+
+func (p *NpcDialog) Encode(w *Writer) {
+	w.U32(p.NpcID)
+	w.String(p.Name)
+	w.U8(p.DialogType)
+	w.U16(uint16(len(p.ShopItems)))
+	for i := range p.ShopItems {
+		p.ShopItems[i].encode(w)
+	}
+}
+
+func (p *NpcDialog) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	p.Name = r.String()
+	p.DialogType = r.U8()
+	if n := r.Count(); n > 0 {
+		p.ShopItems = make([]ShopItem, n)
+		for i := 0; i < n; i++ {
+			p.ShopItems[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// RefineResult is sent server to client.
+type RefineResult struct {
+	OK        bool
+	Destroyed bool
+	NewLevel  uint8
+}
+
+func (p *RefineResult) Op() uint16 { return OpRefineResult }
+
+func (p *RefineResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.Bool(p.Destroyed)
+	w.U8(p.NewLevel)
+}
+
+func (p *RefineResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.Destroyed = r.Bool()
+	p.NewLevel = r.U8()
+	return r.Err()
+}
+
+// ItemRemove is sent server to client.
+type ItemRemove struct {
+	Window uint8
+	Slot   uint16
+}
+
+func (p *ItemRemove) Op() uint16 { return OpItemRemove }
+
+func (p *ItemRemove) Encode(w *Writer) {
+	w.U8(p.Window)
+	w.U16(p.Slot)
+}
+
+func (p *ItemRemove) Decode(r *Reader) error {
+	p.Window = r.U8()
+	p.Slot = r.U16()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -1042,6 +1433,18 @@ func NewByOpcode(op uint16) Packet {
 		return &AllocStatPoint{}
 	case OpPing:
 		return &Ping{}
+	case OpMoveItem:
+		return &MoveItem{}
+	case OpUseItem:
+		return &UseItem{}
+	case OpNpcInteract:
+		return &NpcInteract{}
+	case OpShopBuy:
+		return &ShopBuy{}
+	case OpShopSell:
+		return &ShopSell{}
+	case OpRefineItem:
+		return &RefineItem{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -1090,6 +1493,14 @@ func NewByOpcode(op uint16) Packet {
 		return &ServerError{}
 	case OpMapData:
 		return &MapData{}
+	case OpGoldUpdate:
+		return &GoldUpdate{}
+	case OpNpcDialog:
+		return &NpcDialog{}
+	case OpRefineResult:
+		return &RefineResult{}
+	case OpItemRemove:
+		return &ItemRemove{}
 	}
 	return nil
 }

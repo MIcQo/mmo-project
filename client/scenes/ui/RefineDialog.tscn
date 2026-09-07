@@ -1,0 +1,41 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/RefineDialog.gd" id="1_refine"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="RefineDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(220, 180)
+offset_right = 220.0
+offset_bottom = 180.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_refine")
+window_title = "Blacksmith Refinement"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="ItemLabel" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "No item selected"
+horizontal_alignment = 1
+
+[node name="ScrollCheck" type="CheckBox" parent="Body/Box"]
+layout_mode = 2
+text = "Use Blessing Scroll"
+focus_mode = 0
+
+[node name="UpgradeButton" type="Button" parent="Body/Box"]
+layout_mode = 2
+text = "Refine Item"
+focus_mode = 0
+
+[node name="StatusLabel" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Right-click an item in inventory to refine"
+autowrap_mode = 3
+horizontal_alignment = 1

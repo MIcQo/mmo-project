@@ -5,58 +5,185 @@
 # and for everyone watching. Values must match the WeaponType constants in
 # server/internal/world/weapon.go.
 
+- vnum: 1
+  name: Yang
+  type: gold
+  stackable: true
+  height: 1
+
 - vnum: 101
   name: Bone Fragment
   type: material
   stackable: true
+  height: 1
+  sell_price: 50
 
 - vnum: 102
   name: Rusty Dagger
   type: weapon
   weapon_type: dagger
+  equip_slot: weapon
+  height: 1
   stackable: false
   attack_min: 3
   attack_max: 6
+  buy_price: 1000
+  sell_price: 200
 
 - vnum: 103
   name: Small Health Potion
   type: potion
   stackable: true
+  height: 1
   heal: 50
+  buy_price: 100
+  sell_price: 20
 
 - vnum: 104
   name: Iron Sword
   type: weapon
   weapon_type: sword_1h
+  equip_slot: weapon
+  height: 2
   stackable: false
   attack_min: 5
   attack_max: 10
+  buy_price: 2000
+  sell_price: 400
 
 - vnum: 105
   name: Battle Axe
   type: weapon
   weapon_type: axe_2h
+  equip_slot: weapon
+  height: 3
   stackable: false
   attack_min: 8
   attack_max: 15
+  buy_price: 3000
+  sell_price: 600
 
 - vnum: 106
   name: Oak Staff
   type: weapon
   weapon_type: staff
+  equip_slot: weapon
+  height: 2
   stackable: false
   attack_min: 4
   attack_max: 12
+  buy_price: 2500
+  sell_price: 500
 
 - vnum: 107
   name: Hunting Crossbow
   type: weapon
   weapon_type: crossbow
+  equip_slot: weapon
+  height: 2
   stackable: false
   attack_min: 6
   attack_max: 11
+  buy_price: 2500
+  sell_price: 500
 
 - vnum: 201
   name: Cracked Skull
   type: material
   stackable: true
+  height: 1
+  sell_price: 100
+
+- vnum: 301
+  name: Leather Armor
+  type: armor
+  equip_slot: armor
+  height: 2
+  stackable: false
+  defense: 12
+  buy_price: 1500
+  sell_price: 300
+
+- vnum: 302
+  name: Traditional Helmet
+  type: helmet
+  equip_slot: helmet
+  height: 1
+  stackable: false
+  defense: 5
+  buy_price: 1000
+  sell_price: 200
+
+- vnum: 303
+  name: Wooden Shield
+  type: shield
+  equip_slot: shield
+  height: 1
+  stackable: false
+  defense: 6
+  buy_price: 1200
+  sell_price: 240
+
+- vnum: 304
+  name: Leather Shoes
+  type: shoes
+  equip_slot: shoes
+  height: 1
+  stackable: false
+  defense: 3
+  buy_price: 800
+  sell_price: 160
+
+- vnum: 305
+  name: Silver Necklace
+  type: necklace
+  equip_slot: necklace
+  height: 1
+  stackable: false
+  buy_price: 1000
+  sell_price: 200
+
+- vnum: 306
+  name: Silver Bracelet
+  type: bracelet
+  equip_slot: bracelet
+  height: 1
+  stackable: false
+  buy_price: 1000
+  sell_price: 200
+
+- vnum: 307
+  name: Silver Earrings
+  type: earring
+  equip_slot: earring
+  height: 1
+  stackable: false
+  buy_price: 1000
+  sell_price: 200
+
+- vnum: 308
+  name: Talisman of Fire
+  type: talisman
+  equip_slot: talisman
+  height: 1
+  stackable: false
+  buy_price: 2000
+  sell_price: 400
+
+- vnum: 309
+  name: Leather Gloves
+  type: gloves
+  equip_slot: gloves
+  height: 1
+  stackable: false
+  defense: 2
+  buy_price: 1000
+  sell_price: 200
+
+- vnum: 70001
+  name: Blessing Scroll
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 5000
+  sell_price: 1000

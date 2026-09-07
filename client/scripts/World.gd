@@ -23,6 +23,7 @@ const KIND_PLAYER := Packets.ENTITY_KIND_PLAYER
 const KIND_MOB := Packets.ENTITY_KIND_MOB
 const KIND_GROUND := Packets.ENTITY_KIND_GROUND
 const KIND_METIN := Packets.ENTITY_KIND_METIN
+const KIND_NPC := Packets.ENTITY_KIND_NPC
 
 const PICK_RADIUS_PX := 70.0
 # Mirrors world.PickupRange and world.PlayerAttackRange on the server. Used only
@@ -95,7 +96,9 @@ var _camera: Camera3D
 # into the other's tree.
 var _hud: CanvasLayer = null
 var _sfx: Node = null
-var _inventory := {}          # slot -> {name, count}
+var _inventory := {}          # slot -> item dict
+var _equipment := {}          # slot -> item dict
+var _gold: int = 0
 # The debug overlay starts hidden. It was on by default when the world was a
 # grey plane and a few labels; over terrain and a real HUD it is chrome in front
 # of the game. F1 still brings it back, tile grid and all.
@@ -153,6 +156,10 @@ func _ready() -> void:
 	Net.ground_item_removed.connect(_on_ground_item_removed)
 	Net.inventory_received.connect(_on_inventory)
 	Net.item_added.connect(_on_item_added)
+	Net.item_removed.connect(_on_item_removed)
+	Net.gold_updated.connect(_on_gold_updated)
+	Net.npc_dialog.connect(_on_npc_dialog)
+	Net.refine_result.connect(_on_refine_result)
 	Net.server_error.connect(_on_server_error)
 	Net.exp_gained.connect(_on_exp_gained)
 	Net.level_up.connect(_on_level_up)
@@ -874,6 +881,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _local != null:
 			_local.play_pickup()
 		return
+	if picked != null and picked.kind == KIND_NPC:
+		_set_target(picked.entity_id)
+		Net.send_npc_interact(picked.entity_id)
+		return
 	if picked != null and picked.entity_id != _local_id:
 		_set_target(picked.entity_id)
 		_mouse_attacking = _is_attackable_kind(picked.kind)
@@ -1071,17 +1082,119 @@ func _on_ground_item_removed(ground_id: int) -> void:
 
 func _on_inventory(slots: Array) -> void:
 	_inventory.clear()
+	_equipment.clear()
 	for s in slots:
-		_inventory[s.slot] = {"name": s.name, "count": s.count}
+		var item_data := {
+			"instance_id": s.instance_id,
+			"vnum": s.vnum,
+			"name": s.name,
+			"count": s.count,
+			"refine_level": s.refine_level,
+			"height": s.height,
+			"window": s.window,
+			"slot": s.slot,
+		}
+		if s.window == Packets.WINDOW_TYPE_EQUIPMENT:
+			_equipment[s.slot] = item_data
+		else:
+			_inventory[s.slot] = item_data
 	_refresh_inventory()
 
 
 func _on_item_added(pkt) -> void:
-	_inventory[pkt.slot] = {"name": pkt.name, "count": pkt.count}
+	var item_data := {
+		"instance_id": pkt.instance_id,
+		"vnum": pkt.vnum,
+		"name": pkt.name,
+		"count": pkt.count,
+		"refine_level": 0,
+		"height": 1,
+		"window": pkt.window if "window" in pkt else 0,
+		"slot": pkt.slot,
+	}
+	if item_data["window"] == Packets.WINDOW_TYPE_EQUIPMENT:
+		_equipment[pkt.slot] = item_data
+	else:
+		_inventory[pkt.slot] = item_data
 	_refresh_inventory()
 	if _sfx != null:
 		_sfx.play_pickup()
 	_log("Picked up %s x%d" % [pkt.name, pkt.count])
+
+
+func _on_item_removed(window: int, slot: int) -> void:
+	if window == Packets.WINDOW_TYPE_EQUIPMENT:
+		_equipment.erase(slot)
+	else:
+		_inventory.erase(slot)
+	_refresh_inventory()
+
+
+func _on_gold_updated(gold: int) -> void:
+	_gold = gold
+	if _hud != null:
+		_hud.set_gold(gold)
+
+
+func _on_npc_dialog(pkt) -> void:
+	if _hud == null:
+		return
+	if pkt.dialog_type == Packets.NPC_TYPE_SHOP:
+		_hud.open_shop(pkt.npc_id, pkt.name, pkt.shop_items)
+	elif pkt.dialog_type == Packets.NPC_TYPE_BLACKSMITH:
+		_hud.open_refine()
+
+
+func _on_refine_result(pkt) -> void:
+	if _hud != null:
+		_hud.on_refine_result(pkt.ok, pkt.destroyed, pkt.new_level)
+
+
+func _target_equip_slot(vnum: int) -> int:
+	if vnum in [101, 102, 104, 105, 106, 107]:
+		return 0 # Weapon
+	if vnum == 302:
+		return 1 # Helmet
+	if vnum == 301:
+		return 2 # Armour
+	if vnum == 305:
+		return 3 # Bracelet
+	if vnum == 303:
+		return 4 # Shield
+	if vnum == 306:
+		return 5 # Necklace
+	if vnum == 307:
+		return 6 # Earring
+	if vnum == 304:
+		return 7 # Shoes
+	if vnum == 308:
+		return 8 # Talisman
+	if vnum == 309:
+		return 9 # Gloves
+	return -1
+
+
+func _find_free_inventory_slot() -> int:
+	for slot in range(180):
+		if not _inventory.has(slot):
+			return slot
+	return -1
+
+
+func _on_equip_requested(slot: int) -> void:
+	var it = _inventory.get(slot)
+	if it == null:
+		return
+	var target_slot := _target_equip_slot(it.get("vnum", 0))
+	if target_slot >= 0:
+		Net.send_move_item(Packets.WINDOW_TYPE_INVENTORY, slot, Packets.WINDOW_TYPE_EQUIPMENT, target_slot)
+
+
+func _on_unequip_requested(equip_slot: int) -> void:
+	var free_slot := _find_free_inventory_slot()
+	if free_slot >= 0:
+		Net.send_move_item(Packets.WINDOW_TYPE_EQUIPMENT, equip_slot, Packets.WINDOW_TYPE_INVENTORY, free_slot)
+
 
 
 func _on_server_error(_code: int, message: String) -> void:
@@ -1166,6 +1279,23 @@ func _build_hud() -> void:
 	_hud.stat_allocated.connect(_send_alloc)
 	_hud.respawn_requested.connect(_send_respawn)
 	_hud.minimap_zoom.connect(_on_minimap_zoom)
+	_hud.shop_buy_requested.connect(func(npc_id: int, vnum: int, count: int):
+		Net.send_shop_buy(npc_id, vnum, count)
+	)
+	_hud.shop_sell_requested.connect(func(npc_id: int, window: int, slot: int, count: int):
+		Net.send_shop_sell(npc_id, window, slot, count)
+	)
+	_hud.refine_requested.connect(func(slot: int, use_scroll: bool):
+		Net.send_refine_item(slot, use_scroll)
+	)
+	_hud.unequip_requested.connect(_on_unequip_requested)
+	_hud.equip_requested.connect(_on_equip_requested)
+	_hud.use_item_requested.connect(func(slot: int):
+		Net.send_use_item(Packets.WINDOW_TYPE_INVENTORY, slot)
+	)
+	_hud.move_item_requested.connect(func(src: int, dst: int):
+		Net.send_move_item(Packets.WINDOW_TYPE_INVENTORY, src, Packets.WINDOW_TYPE_INVENTORY, dst)
+	)
 	_hud.set_debug_visible(_debug_visible)
 	_hud.set_server("map %d" % enter_packet.map_id)
 	_hud.set_identity("You")
@@ -1199,11 +1329,9 @@ func _log(line: String, channel: String = "Info") -> void:
 
 
 func _refresh_inventory() -> void:
-	# Handed the bag keyed by the server's slot number: the window lays the
-	# slots out in a grid, so it needs to know which slot each item is in rather
-	# than a list of rendered lines.
 	if _hud != null:
 		_hud.set_inventory(_inventory)
+		_hud.set_equipment(_equipment)
 
 
 func _update_target_label() -> void:

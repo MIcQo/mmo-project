@@ -146,7 +146,7 @@ func TestAcceptanceSpine(t *testing.T) {
 	}
 	drop := c1.Await("GroundItemSpawn after the mob died", func(p protocol.Packet) bool {
 		g, ok := p.(*protocol.GroundItemSpawn)
-		return ok && !preexisting[g.GroundID]
+		return ok && !preexisting[g.GroundID] && !g.IsGold
 	}).(*protocol.GroundItemSpawn)
 	t.Logf("mob dropped %s x%d at (%.1f, %.1f)", drop.Name, drop.Count, drop.X, drop.Y)
 
@@ -286,7 +286,7 @@ func TestConcurrentPickupOverTheWire(t *testing.T) {
 	drop := killer.c.Await("a fresh GroundItemSpawn within reach of both players",
 		func(p protocol.Packet) bool {
 			g, ok := p.(*protocol.GroundItemSpawn)
-			return ok && !preexisting[g.GroundID] &&
+			return ok && !preexisting[g.GroundID] && !g.IsGold &&
 				dist(g.X, g.Y, killer.x, killer.y) < reachable &&
 				dist(g.X, g.Y, other.x, other.y) < reachable
 		}).(*protocol.GroundItemSpawn)
@@ -725,7 +725,7 @@ func TestDropsExpireAndTheRowGoesWithThem(t *testing.T) {
 	}
 	drop := c.Await("a fresh GroundItemSpawn", func(pk protocol.Packet) bool {
 		g, ok := pk.(*protocol.GroundItemSpawn)
-		return ok && !preexisting[g.GroundID]
+		return ok && !preexisting[g.GroundID] && !g.IsGold
 	}).(*protocol.GroundItemSpawn)
 
 	// It is really on the ground and really in the database before anything
@@ -844,10 +844,14 @@ func TestMultipleDropsFromOneKillAreSeparateAndLootable(t *testing.T) {
 	for _, g := range fresh {
 		p.walkTo(t, g.X, g.Y)
 		c.Send(&protocol.Pickup{GroundID: g.GroundID})
-		c.Await("ItemAdd for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
-			it, ok := pk.(*protocol.ItemAdd)
-			return ok && it.Vnum == g.Vnum
-		})
+		if g.IsGold {
+			c.AwaitOp(protocol.OpGoldUpdate)
+		} else {
+			c.Await("ItemAdd for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
+				it, ok := pk.(*protocol.ItemAdd)
+				return ok && it.Vnum == g.Vnum
+			})
+		}
 		c.Await("GroundItemRemove for drop "+fmt.Sprint(g.GroundID), func(pk protocol.Packet) bool {
 			r, ok := pk.(*protocol.GroundItemRemove)
 			return ok && r.GroundID == g.GroundID

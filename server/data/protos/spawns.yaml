@@ -126,3 +126,34 @@
   count: 1
   respawn_sec: 120
   region: {min_x: 150, min_y: 260, max_x: 150, max_y: 260}
+
+# ---------------------------------------------------------------- NPCs in town safezone
+- map_id: 1
+  mob_vnum: 9001
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 124, min_y: 124, max_x: 124, max_y: 124}
+
+- map_id: 1
+  mob_vnum: 9002
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 124, min_y: 132, max_x: 124, max_y: 132}
+
+- map_id: 1
+  mob_vnum: 9003
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 132, min_y: 124, max_x: 132, max_y: 124}
+
+- map_id: 1
+  mob_vnum: 9004
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 132, min_y: 132, max_x: 132, max_y: 132}
+
+- map_id: 1
+  mob_vnum: 9005
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 128, min_y: 122, max_x: 128, max_y: 122}

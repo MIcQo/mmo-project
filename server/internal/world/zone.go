@@ -105,6 +105,46 @@ type CmdAllocStatPoint struct {
 	Stat   uint8
 }
 
+type CmdMoveItem struct {
+	ConnID    uint64
+	SrcWindow int
+	SrcSlot   int
+	DstWindow int
+	DstSlot   int
+}
+
+type CmdUseItem struct {
+	ConnID uint64
+	Window int
+	Slot   int
+}
+
+type CmdNpcInteract struct {
+	ConnID      uint64
+	NpcEntityID uint32
+}
+
+type CmdShopBuy struct {
+	ConnID      uint64
+	NpcEntityID uint32
+	ItemVnum    int
+	Count       int
+}
+
+type CmdShopSell struct {
+	ConnID      uint64
+	NpcEntityID uint32
+	Window      int
+	Slot        int
+	Count       int
+}
+
+type CmdRefineItem struct {
+	ConnID    uint64
+	Slot      int
+	UseScroll bool
+}
+
 func (CmdEnter) isCmd()          {}
 func (CmdLeave) isCmd()          {}
 func (CmdMove) isCmd()           {}
@@ -112,6 +152,12 @@ func (CmdAttack) isCmd()         {}
 func (CmdPickup) isCmd()         {}
 func (CmdRespawnReq) isCmd()     {}
 func (CmdAllocStatPoint) isCmd() {}
+func (CmdMoveItem) isCmd()       {}
+func (CmdUseItem) isCmd()        {}
+func (CmdNpcInteract) isCmd()    {}
+func (CmdShopBuy) isCmd()        {}
+func (CmdShopSell) isCmd()       {}
+func (CmdRefineItem) isCmd()     {}
 
 // ---------------------------------------------------------------- zone
 
@@ -310,7 +356,7 @@ func (z *Zone) Boot(ctx context.Context) error {
 	for _, g := range ground {
 		name := itemName(set, g.Vnum)
 		if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name,
-			g.X, g.Y, g.ExpiresAt); e == nil {
+			g.X, g.Y, g.ExpiresAt, g.IsGold); e == nil {
 			slog.Warn("zone: slab full while restoring ground items", "map", z.MapID)
 			break
 		}
@@ -451,6 +497,18 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onRespawnReq(c)
 	case CmdAllocStatPoint:
 		z.onAllocStatPoint(c)
+	case CmdMoveItem:
+		z.onMoveItem(c)
+	case CmdUseItem:
+		z.onUseItem(c)
+	case CmdNpcInteract:
+		z.onNpcInteract(c)
+	case CmdShopBuy:
+		z.onShopBuy(c)
+	case CmdShopSell:
+		z.onShopSell(c)
+	case CmdRefineItem:
+		z.onRefineItem(c)
 	}
 }
 
@@ -525,15 +583,39 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.pendingPickups = make(map[int64]bool)
 	e.lastSaveAt = time.Now()
 
+	e.gold = c.Char.Gold
 	set := z.data.Current()
 	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
 	for _, it := range c.Inv {
-		e.inventory = append(e.inventory, InventoryEntry{
-			InstanceID: it.InstanceID, Vnum: it.Vnum, Count: it.Count, Slot: it.Slot,
-		})
+		proto := set.Items[it.Vnum]
+		height := 1
+		if proto != nil && proto.Height > 0 {
+			height = proto.Height
+		}
+		entry := InventoryEntry{
+			InstanceID:  it.InstanceID,
+			Vnum:        it.Vnum,
+			Count:       it.Count,
+			Window:      it.Window,
+			Slot:        it.Slot,
+			RefineLevel: it.RefineLevel,
+			Sockets:     it.Sockets,
+			Attrs:       it.Attrs,
+			Height:      height,
+		}
+		if it.Window == db.WindowEquipment {
+			if it.Slot >= 0 && it.Slot < db.EquipmentSlots {
+				e.equipment[it.Slot] = &entry
+			}
+		} else if it.Window == db.WindowInventory {
+			e.inventory = append(e.inventory, entry)
+			e.MarkGrid(it.Slot, height, it.InstanceID)
+		}
 	}
-	if item := bestWeaponItem(set, e.inventory); item != nil {
-		e.Weapon, e.weaponVnum = ParseWeaponType(item.WeaponType), item.Vnum
+	if e.equipment[EquipSlotWeapon] != nil {
+		if weaponProto := set.Items[e.equipment[EquipSlotWeapon].Vnum]; weaponProto != nil {
+			e.Weapon, e.weaponVnum = ParseWeaponType(weaponProto.WeaponType), weaponProto.Vnum
+		}
 	} else {
 		e.Weapon, e.weaponVnum = WeaponUnarmed, 0
 	}
@@ -578,15 +660,37 @@ func (z *Zone) onEnter(c CmdEnter) {
 	// the world appears. The rows were read during character select.
 	slots := make([]protocol.InvSlot, 0, len(c.Inv))
 	for _, it := range c.Inv {
+		proto := set.Items[it.Vnum]
+		height := uint8(1)
+		if proto != nil && proto.Height > 0 {
+			height = uint8(proto.Height)
+		}
 		slots = append(slots, protocol.InvSlot{
-			Slot:       uint16(it.Slot),
-			InstanceID: uint64(it.InstanceID),
-			Vnum:       uint32(it.Vnum),
-			Count:      uint32(it.Count),
-			Name:       itemName(set, it.Vnum),
+			Window:      uint8(it.Window),
+			Slot:        uint16(it.Slot),
+			InstanceID:  uint64(it.InstanceID),
+			Vnum:        uint32(it.Vnum),
+			Count:       uint32(it.Count),
+			Name:        itemName(set, it.Vnum),
+			RefineLevel: uint8(it.RefineLevel),
+			Height:      height,
+			Socket0:     uint32(it.Sockets[0]),
+			Socket1:     uint32(it.Sockets[1]),
+			Socket2:     uint32(it.Sockets[2]),
+			AttrType0:   it.Attrs[0].Type,
+			AttrVal0:    it.Attrs[0].Value,
+			AttrType1:   it.Attrs[1].Type,
+			AttrVal1:    it.Attrs[1].Value,
+			AttrType2:   it.Attrs[2].Type,
+			AttrVal2:    it.Attrs[2].Value,
+			AttrType3:   it.Attrs[3].Type,
+			AttrVal3:    it.Attrs[3].Value,
+			AttrType4:   it.Attrs[4].Type,
+			AttrVal4:    it.Attrs[4].Value,
 		})
 	}
 	c.Conn.Send(&protocol.Inventory{Slots: slots})
+	c.Conn.Send(&protocol.GoldUpdate{Gold: uint64(e.gold)})
 
 	// The status window and SP. EnterWorld carries HP only; a client that has
 	// not received these yet shows dashes rather than guessing.
@@ -638,6 +742,22 @@ func (z *Zone) recomputeStats(e *Entity) {
 		}
 	}
 	e.stats = ComputeStats(cls, e.level, e.st, e.ht, e.dx, e.iq, set.Items[e.weaponVnum])
+	for _, eq := range e.equipment {
+		if eq == nil {
+			continue
+		}
+		proto := set.Items[eq.Vnum]
+		if proto == nil {
+			continue
+		}
+		if proto.Defense > 0 {
+			e.stats.Defense += proto.Defense + eq.RefineLevel*2
+		}
+		if proto.Type == "weapon" {
+			e.stats.AttackMin += eq.RefineLevel * 3
+			e.stats.AttackMax += eq.RefineLevel * 5
+		}
+	}
 	e.MaxHP = e.stats.MaxHP
 	e.maxSP = e.stats.MaxSP
 	if e.HP > e.MaxHP {
@@ -877,6 +997,7 @@ func spawnPacketFor(e *Entity) protocol.Packet {
 		return &protocol.GroundItemSpawn{
 			GroundID: uint32(e.ID), Vnum: uint32(e.Vnum),
 			Count: uint32(e.count), Name: e.Name, X: e.X, Y: e.Y,
+			IsGold: e.isGold,
 		}
 	}
 	return &protocol.Spawn{
@@ -974,6 +1095,7 @@ func (z *Zone) saveProgressTo(e *Entity, mapID int) {
 		Level: e.level, Exp: e.exp,
 		ST: e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
 		MaxHP: e.MaxHP, MaxSP: e.maxSP, HP: e.HP, SP: e.sp,
+		Gold: e.gold,
 	}, z.replies)
 	e.progressDirty = !ok
 }

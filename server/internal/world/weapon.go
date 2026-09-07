@@ -3,7 +3,7 @@ package world
 import (
 	"hash/fnv"
 
-	"mmo/server/internal/gamedata"
+	"mmo/server/internal/db"
 )
 
 // WeaponType selects which attack animation the client plays -- for the wielder
@@ -54,39 +54,55 @@ func PlayerAppearance(name string) uint32 {
 	return h.Sum32() % PlayerAppearanceCount
 }
 
-// bestWeaponItem picks what a character auto-equips: the highest-damage weapon
-// in their inventory, or nil when there is none. There is no equip UI at MVP --
-// looting a better weapon changes your attack numbers and animation, and
-// everyone around you sees the animation change.
-func bestWeaponItem(set *gamedata.Set, inv []InventoryEntry) *gamedata.Item {
-	var best *gamedata.Item
-	bestDamage := 0
-	for _, it := range inv {
-		proto, ok := set.Items[it.Vnum]
-		if !ok || proto.Type != "weapon" {
-			continue
-		}
-		if proto.AttackMax > bestDamage {
-			bestDamage = proto.AttackMax
-			best = proto
-		}
+const (
+	EquipSlotWeapon   = 0
+	EquipSlotHelmet   = 1
+	EquipSlotArmour   = 2
+	EquipSlotShield   = 3
+	EquipSlotNecklace = 4
+	EquipSlotEarring  = 5
+	EquipSlotBracelet = 6
+	EquipSlotShoes    = 7
+	EquipSlotTalisman = 8
+	EquipSlotGloves   = 9
+)
+
+func EquipSlotNameToIndex(name string) int {
+	switch name {
+	case "weapon":
+		return EquipSlotWeapon
+	case "helmet":
+		return EquipSlotHelmet
+	case "armor", "armour":
+		return EquipSlotArmour
+	case "shield":
+		return EquipSlotShield
+	case "necklace":
+		return EquipSlotNecklace
+	case "earring":
+		return EquipSlotEarring
+	case "bracelet":
+		return EquipSlotBracelet
+	case "shoes":
+		return EquipSlotShoes
+	case "talisman":
+		return EquipSlotTalisman
+	case "gloves":
+		return EquipSlotGloves
+	default:
+		return -1
 	}
-	return best
 }
 
-// bestWeapon is the animation set for bestWeaponItem.
-func bestWeapon(set *gamedata.Set, inv []InventoryEntry) WeaponType {
-	if it := bestWeaponItem(set, inv); it != nil {
-		return ParseWeaponType(it.WeaponType)
-	}
-	return WeaponUnarmed
-}
-
-// InventoryEntry is the slice of inventory state the zone keeps in memory --
-// only what auto-equip needs. The authoritative rows live in Postgres.
+// InventoryEntry is the item representation held in memory by the zone actor.
 type InventoryEntry struct {
-	InstanceID int64
-	Vnum       int
-	Count      int
-	Slot       int
+	InstanceID  int64
+	Vnum        int
+	Count       int
+	Window      int
+	Slot        int
+	RefineLevel int
+	Sockets     [3]int
+	Attrs       [5]db.ItemAttr
+	Height      int
 }

@@ -140,7 +140,7 @@ func TestBreakingAMetinSummonsAWaveAndDropsLoot(t *testing.T) {
 	// only once its Postgres transaction has landed.
 	drop := c.Await("a fresh GroundItemSpawn from the broken stone", func(pk protocol.Packet) bool {
 		g, ok := pk.(*protocol.GroundItemSpawn)
-		return ok && !preexisting[g.GroundID]
+		return ok && !preexisting[g.GroundID] && !g.IsGold
 	}).(*protocol.GroundItemSpawn)
 	t.Logf("the stone dropped %s (ground %d) at (%.1f, %.1f)",
 		drop.Name, drop.GroundID, drop.X, drop.Y)

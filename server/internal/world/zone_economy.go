@@ -1,0 +1,779 @@
+package world
+
+import (
+	"log/slog"
+
+	"mmo/server/internal/db"
+	"mmo/server/internal/persist"
+	"mmo/server/internal/protocol"
+)
+
+const NpcInteractionRange = 10.0
+
+// onMoveItem handles inventory item movement and equipment changes.
+func (z *Zone) onMoveItem(c CmdMoveItem) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	// Validate window bounds
+	if c.SrcWindow < 0 || c.SrcWindow > 2 || c.DstWindow < 0 || c.DstWindow > 2 {
+		z.refuse(player, 30, "invalid window")
+		return
+	}
+
+	// Validate slot bounds
+	if c.SrcWindow == db.WindowEquipment && (c.SrcSlot < 0 || c.SrcSlot >= db.EquipmentSlots) {
+		z.refuse(player, 31, "invalid equipment slot")
+		return
+	}
+	if c.DstWindow == db.WindowEquipment && (c.DstSlot < 0 || c.DstSlot >= db.EquipmentSlots) {
+		z.refuse(player, 32, "invalid equipment slot")
+		return
+	}
+	if c.SrcWindow == db.WindowInventory && (c.SrcSlot < 0 || c.SrcSlot >= db.TotalInventorySlots) {
+		z.refuse(player, 33, "invalid inventory slot")
+		return
+	}
+	if c.DstWindow == db.WindowInventory && (c.DstSlot < 0 || c.DstSlot >= db.TotalInventorySlots) {
+		z.refuse(player, 34, "invalid inventory slot")
+		return
+	}
+
+	set := z.data.Current()
+
+	// Locate source item
+	var srcItem *InventoryEntry
+	if c.SrcWindow == db.WindowEquipment {
+		srcItem = player.equipment[c.SrcSlot]
+	} else if c.SrcWindow == db.WindowInventory {
+		for i := range player.inventory {
+			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.SrcSlot {
+				srcItem = &player.inventory[i]
+				break
+			}
+		}
+	}
+	if srcItem == nil {
+		z.refuse(player, 35, "item not found")
+		return
+	}
+
+	srcProto := set.Items[srcItem.Vnum]
+	if srcProto == nil {
+		z.refuse(player, 36, "unknown item proto")
+		return
+	}
+
+	// If moving to equipment
+	if c.DstWindow == db.WindowEquipment {
+		expectedSlot := EquipSlotNameToIndex(srcProto.EquipSlot)
+		if expectedSlot < 0 || expectedSlot != c.DstSlot {
+			z.refuse(player, 37, "item cannot be equipped in that slot")
+			return
+		}
+		// If destination already has an item, check if it can fit into srcSlot
+		if player.equipment[c.DstSlot] != nil && c.SrcWindow == db.WindowInventory {
+			dstEq := player.equipment[c.DstSlot]
+			dstProto := set.Items[dstEq.Vnum]
+			dstHeight := 1
+			if dstProto != nil && dstProto.Height > 0 {
+				dstHeight = dstProto.Height
+			}
+			if !player.CanFitItem(c.SrcSlot, dstHeight, srcItem.InstanceID) {
+				z.refuse(player, 39, "swapped item does not fit in inventory")
+				return
+			}
+		}
+	} else if c.DstWindow == db.WindowInventory {
+		// Moving into inventory
+		if c.SrcWindow == db.WindowInventory && c.SrcSlot == c.DstSlot {
+			return // no-op
+		}
+		// Check fit
+		if !player.CanFitItem(c.DstSlot, srcItem.Height, srcItem.InstanceID) {
+			z.refuse(player, 40, "item does not fit in that slot")
+			return
+		}
+	}
+
+	// Validated: persist the move
+	z.wr.MoveItem(player.charID, player.connID, c.SrcWindow, c.SrcSlot, c.DstWindow, c.DstSlot, z.replies)
+}
+
+func (z *Zone) onMoveCommitted(r persist.MoveResult) {
+	playerID, playerOnline := z.byConn[r.ConnID]
+	if !playerOnline {
+		return
+	}
+	player := z.slab.Get(playerID)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	if r.Err != nil {
+		slog.Warn("zone: move item failed", "char", player.charID, "err", r.Err)
+		z.refuse(player, 41, "move failed")
+		z.resendInventory(player)
+		return
+	}
+
+	set := z.data.Current()
+
+	// Locate source item
+	var srcItem *InventoryEntry
+	srcIdx := -1
+	if r.SrcWindow == db.WindowEquipment {
+		srcItem = player.equipment[r.SrcSlot]
+	} else if r.SrcWindow == db.WindowInventory {
+		for i := range player.inventory {
+			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.SrcSlot {
+				srcItem = &player.inventory[i]
+				srcIdx = i
+				break
+			}
+		}
+	}
+
+	// Locate dest item (if swap)
+	var dstItem *InventoryEntry
+	if r.DstWindow == db.WindowEquipment {
+		dstItem = player.equipment[r.DstSlot]
+	} else if r.DstWindow == db.WindowInventory {
+		for i := range player.inventory {
+			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.DstSlot {
+				dstItem = &player.inventory[i]
+				break
+			}
+		}
+	}
+
+	if srcItem == nil {
+		z.resendInventory(player)
+		return
+	}
+
+	// Clear old grid cells
+	if r.SrcWindow == db.WindowInventory {
+		player.ClearGrid(r.SrcSlot, srcItem.Height)
+	}
+	if r.DstWindow == db.WindowInventory && dstItem != nil {
+		player.ClearGrid(r.DstSlot, dstItem.Height)
+	}
+
+	// Apply swap / move
+	if r.SrcWindow == db.WindowEquipment && r.DstWindow == db.WindowInventory {
+		player.equipment[r.SrcSlot] = nil
+		entryCopy := *srcItem
+		entryCopy.Window = db.WindowInventory
+		entryCopy.Slot = r.DstSlot
+		player.inventory = append(player.inventory, entryCopy)
+		player.MarkGrid(r.DstSlot, entryCopy.Height, entryCopy.InstanceID)
+	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowEquipment {
+		entryCopy := *srcItem
+		if srcIdx >= 0 {
+			player.inventory = append(player.inventory[:srcIdx], player.inventory[srcIdx+1:]...)
+		}
+		entryCopy.Window = db.WindowEquipment
+		entryCopy.Slot = r.DstSlot
+		if dstItem != nil {
+			dstCopy := *dstItem
+			dstCopy.Window = db.WindowInventory
+			dstCopy.Slot = r.SrcSlot
+			player.inventory = append(player.inventory, dstCopy)
+			player.MarkGrid(r.SrcSlot, dstCopy.Height, dstCopy.InstanceID)
+		}
+		player.equipment[r.DstSlot] = &entryCopy
+	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowInventory {
+		srcItem.Slot = r.DstSlot
+		player.MarkGrid(r.DstSlot, srcItem.Height, srcItem.InstanceID)
+		if dstItem != nil {
+			dstItem.Slot = r.SrcSlot
+			player.MarkGrid(r.SrcSlot, dstItem.Height, dstItem.InstanceID)
+		}
+	}
+
+	if r.SrcWindow == db.WindowEquipment || r.DstWindow == db.WindowEquipment {
+		z.refreshWeapon(player)
+		z.recomputeStats(player)
+		z.sendStatus(player)
+	}
+
+	// Refresh inventory packets to ensure client synchronization
+	z.resendInventory(player)
+	_ = set
+}
+
+func (z *Zone) resendInventory(player *Entity) {
+	if player.conn == nil {
+		return
+	}
+	set := z.data.Current()
+	slots := make([]protocol.InvSlot, 0, len(player.inventory)+len(player.equipment))
+	for _, it := range player.inventory {
+		slots = append(slots, protocol.InvSlot{
+			Window:      uint8(it.Window),
+			Slot:        uint16(it.Slot),
+			InstanceID:  uint64(it.InstanceID),
+			Vnum:        uint32(it.Vnum),
+			Count:       uint32(it.Count),
+			Name:        itemName(set, it.Vnum),
+			RefineLevel: uint8(it.RefineLevel),
+			Height:      uint8(it.Height),
+			Socket0:     uint32(it.Sockets[0]),
+			Socket1:     uint32(it.Sockets[1]),
+			Socket2:     uint32(it.Sockets[2]),
+			AttrType0:   it.Attrs[0].Type,
+			AttrVal0:    it.Attrs[0].Value,
+			AttrType1:   it.Attrs[1].Type,
+			AttrVal1:    it.Attrs[1].Value,
+			AttrType2:   it.Attrs[2].Type,
+			AttrVal2:    it.Attrs[2].Value,
+			AttrType3:   it.Attrs[3].Type,
+			AttrVal3:    it.Attrs[3].Value,
+			AttrType4:   it.Attrs[4].Type,
+			AttrVal4:    it.Attrs[4].Value,
+		})
+	}
+	for _, eq := range player.equipment {
+		if eq == nil {
+			continue
+		}
+		slots = append(slots, protocol.InvSlot{
+			Window:      uint8(eq.Window),
+			Slot:        uint16(eq.Slot),
+			InstanceID:  uint64(eq.InstanceID),
+			Vnum:        uint32(eq.Vnum),
+			Count:       uint32(eq.Count),
+			Name:        itemName(set, eq.Vnum),
+			RefineLevel: uint8(eq.RefineLevel),
+			Height:      uint8(eq.Height),
+			Socket0:     uint32(eq.Sockets[0]),
+			Socket1:     uint32(eq.Sockets[1]),
+			Socket2:     uint32(eq.Sockets[2]),
+			AttrType0:   eq.Attrs[0].Type,
+			AttrVal0:    eq.Attrs[0].Value,
+			AttrType1:   eq.Attrs[1].Type,
+			AttrVal1:    eq.Attrs[1].Value,
+			AttrType2:   eq.Attrs[2].Type,
+			AttrVal2:    eq.Attrs[2].Value,
+			AttrType3:   eq.Attrs[3].Type,
+			AttrVal3:    eq.Attrs[3].Value,
+			AttrType4:   eq.Attrs[4].Type,
+			AttrVal4:    eq.Attrs[4].Value,
+		})
+	}
+	player.conn.Send(&protocol.Inventory{Slots: slots})
+}
+
+// onUseItem handles consumable usage like healing potions.
+func (z *Zone) onUseItem(c CmdUseItem) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer || player.HP <= 0 {
+		return
+	}
+
+	set := z.data.Current()
+	var it *InventoryEntry
+	var itIdx int = -1
+	for i := range player.inventory {
+		if player.inventory[i].Window == c.Window && player.inventory[i].Slot == c.Slot {
+			it = &player.inventory[i]
+			itIdx = i
+			break
+		}
+	}
+	if it == nil {
+		return
+	}
+
+	proto := set.Items[it.Vnum]
+	if proto == nil || proto.Type != "potion" {
+		return
+	}
+
+	if proto.Heal > 0 {
+		player.HP += proto.Heal
+		if player.HP > player.MaxHP {
+			player.HP = player.MaxHP
+		}
+		z.broadcastAround(player, vitalsPacketFor(player), 0)
+	}
+
+	// Consume 1 count
+	if it.Count > 1 {
+		it.Count--
+		z.wr.ShopSell(player.charID, player.connID, c.Window, c.Slot, 1, 0, z.replies)
+		if player.conn != nil {
+			player.conn.Send(&protocol.ItemAdd{
+				Window:     uint8(c.Window),
+				Slot:       uint16(c.Slot),
+				InstanceID: uint64(it.InstanceID),
+				Vnum:       uint32(it.Vnum),
+				Count:      uint32(it.Count),
+				Name:       proto.Name,
+				Height:     uint8(it.Height),
+			})
+		}
+	} else {
+		player.ClearGrid(c.Slot, it.Height)
+		if itIdx >= 0 {
+			player.inventory = append(player.inventory[:itIdx], player.inventory[itIdx+1:]...)
+		}
+		z.wr.ShopSell(player.charID, player.connID, c.Window, c.Slot, 1, 0, z.replies)
+		if player.conn != nil {
+			player.conn.Send(&protocol.ItemRemove{
+				Window: uint8(c.Window),
+				Slot:   uint16(c.Slot),
+			})
+		}
+	}
+}
+
+// onNpcInteract opens shop or interaction dialogs.
+func (z *Zone) onNpcInteract(c CmdNpcInteract) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	npc := z.slab.Get(EntityID(c.NpcEntityID))
+	if npc == nil || npc.Kind != KindNPC {
+		z.refuse(player, 50, "npc not found")
+		return
+	}
+
+	if dist2D(player.X, player.Y, npc.X, npc.Y) > NpcInteractionRange {
+		z.refuse(player, 51, "too far away from NPC")
+		return
+	}
+
+	set := z.data.Current()
+	proto := set.NPCs[npc.Vnum]
+	if proto == nil {
+		z.refuse(player, 52, "unknown npc")
+		return
+	}
+
+	dialogType := protocol.NpcTypeShop
+	switch proto.Type {
+	case "shop":
+		dialogType = protocol.NpcTypeShop
+	case "blacksmith":
+		dialogType = protocol.NpcTypeBlacksmith
+	case "storage":
+		dialogType = protocol.NpcTypeStorage
+	}
+
+	var shopItems []protocol.ShopItem
+	if dialogType == protocol.NpcTypeShop {
+		for _, si := range proto.ShopItems {
+			shopItems = append(shopItems, protocol.ShopItem{
+				Vnum:  uint32(si.Vnum),
+				Price: uint32(si.Price),
+			})
+		}
+	}
+
+	if player.conn != nil {
+		player.conn.Send(&protocol.NpcDialog{
+			NpcID:      uint32(npc.ID),
+			Name:       proto.Name,
+			DialogType: uint8(dialogType),
+			ShopItems:  shopItems,
+		})
+	}
+}
+
+// onShopBuy purchases an item from an NPC shop.
+func (z *Zone) onShopBuy(c CmdShopBuy) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	npc := z.slab.Get(EntityID(c.NpcEntityID))
+	if npc == nil || npc.Kind != KindNPC {
+		z.refuse(player, 60, "npc not found")
+		return
+	}
+	if dist2D(player.X, player.Y, npc.X, npc.Y) > NpcInteractionRange {
+		z.refuse(player, 61, "too far away from NPC")
+		return
+	}
+
+	if c.Count <= 0 {
+		c.Count = 1
+	}
+
+	set := z.data.Current()
+	proto := set.Items[c.ItemVnum]
+	if proto == nil || proto.BuyPrice <= 0 {
+		z.refuse(player, 62, "item cannot be bought")
+		return
+	}
+
+	totalCost := int64(proto.BuyPrice) * int64(c.Count)
+	if player.gold < totalCost {
+		z.refuse(player, 63, "not enough Yang")
+		return
+	}
+
+	height := 1
+	if proto.Height > 0 {
+		height = proto.Height
+	}
+
+	targetSlot, fit := player.FindFreeSlot(height)
+	if !fit {
+		z.refuse(player, 64, "inventory is full")
+		return
+	}
+
+	z.wr.ShopBuy(player.charID, player.connID, c.ItemVnum, c.Count, totalCost, targetSlot, z.replies)
+}
+
+func (z *Zone) onShopBuyCommitted(r persist.ShopBuyResult) {
+	playerID, playerOnline := z.byConn[r.ConnID]
+	if !playerOnline {
+		return
+	}
+	player := z.slab.Get(playerID)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	if r.Err != nil {
+		slog.Warn("zone: shop buy failed", "char", player.charID, "err", r.Err)
+		z.refuse(player, 65, "purchase failed")
+		return
+	}
+
+	player.gold = r.RemainGold
+	set := z.data.Current()
+	proto := set.Items[r.Item.Vnum]
+	height := 1
+	if proto != nil && proto.Height > 0 {
+		height = proto.Height
+	}
+
+	entry := InventoryEntry{
+		InstanceID:  r.Item.InstanceID,
+		Vnum:        r.Item.Vnum,
+		Count:       r.Item.Count,
+		Window:      r.Item.Window,
+		Slot:        r.Item.Slot,
+		RefineLevel: r.Item.RefineLevel,
+		Height:      height,
+	}
+	player.inventory = append(player.inventory, entry)
+	player.MarkGrid(r.Item.Slot, height, r.Item.InstanceID)
+
+	if player.conn != nil {
+		player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
+		player.conn.Send(&protocol.ItemAdd{
+			Window:      uint8(r.Item.Window),
+			Slot:        uint16(r.Item.Slot),
+			InstanceID:  uint64(r.Item.InstanceID),
+			Vnum:        uint32(r.Item.Vnum),
+			Count:       uint32(r.Item.Count),
+			Name:        itemName(set, r.Item.Vnum),
+			RefineLevel: uint8(r.Item.RefineLevel),
+			Height:      uint8(height),
+		})
+	}
+}
+
+// onShopSell sells an item to an NPC shop.
+func (z *Zone) onShopSell(c CmdShopSell) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	npc := z.slab.Get(EntityID(c.NpcEntityID))
+	if npc == nil || npc.Kind != KindNPC {
+		z.refuse(player, 70, "npc not found")
+		return
+	}
+	if dist2D(player.X, player.Y, npc.X, npc.Y) > NpcInteractionRange {
+		z.refuse(player, 71, "too far away from NPC")
+		return
+	}
+
+	set := z.data.Current()
+	var it *InventoryEntry
+	for i := range player.inventory {
+		if player.inventory[i].Window == c.Window && player.inventory[i].Slot == c.Slot {
+			it = &player.inventory[i]
+			break
+		}
+	}
+	if it == nil {
+		z.refuse(player, 72, "item not found")
+		return
+	}
+
+	proto := set.Items[it.Vnum]
+	if proto == nil || proto.SellPrice <= 0 {
+		z.refuse(player, 73, "item cannot be sold")
+		return
+	}
+
+	if c.Count <= 0 || c.Count > it.Count {
+		c.Count = it.Count
+	}
+
+	goldGained := int64(proto.SellPrice) * int64(c.Count)
+	z.wr.ShopSell(player.charID, player.connID, c.Window, c.Slot, c.Count, goldGained, z.replies)
+}
+
+func (z *Zone) onShopSellCommitted(r persist.ShopSellResult) {
+	playerID, playerOnline := z.byConn[r.ConnID]
+	if !playerOnline {
+		return
+	}
+	player := z.slab.Get(playerID)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	if r.Err != nil {
+		slog.Warn("zone: shop sell failed", "char", player.charID, "err", r.Err)
+		z.refuse(player, 74, "sale failed")
+		return
+	}
+
+	player.gold = r.NewGold
+
+	// Update inventory mirror
+	for i := range player.inventory {
+		if player.inventory[i].Window == r.Window && player.inventory[i].Slot == r.Slot {
+			if player.inventory[i].Count > r.Count {
+				player.inventory[i].Count -= r.Count
+			} else {
+				player.ClearGrid(r.Slot, player.inventory[i].Height)
+				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
+			}
+			break
+		}
+	}
+
+	if player.conn != nil {
+		player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
+		player.conn.Send(&protocol.ItemRemove{
+			Window: uint8(r.Window),
+			Slot:   uint16(r.Slot),
+		})
+	}
+}
+
+// onRefineItem attempts to upgrade an item at the Blacksmith.
+func (z *Zone) onRefineItem(c CmdRefineItem) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	set := z.data.Current()
+
+	// Verify player is near Blacksmith
+	nearBlacksmith := false
+	z.slab.Each(func(e *Entity) {
+		if e.Kind == KindNPC {
+			if npcProto := set.NPCs[e.Vnum]; npcProto != nil && npcProto.Type == "blacksmith" {
+				if dist2D(player.X, player.Y, e.X, e.Y) <= NpcInteractionRange {
+					nearBlacksmith = true
+				}
+			}
+		}
+	})
+	if !nearBlacksmith {
+		z.refuse(player, 85, "must be near Blacksmith to upgrade")
+		return
+	}
+
+	// Locate item
+	var it *InventoryEntry
+	for i := range player.inventory {
+		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.Slot {
+			it = &player.inventory[i]
+			break
+		}
+	}
+	if it == nil {
+		z.refuse(player, 80, "item not found")
+		return
+	}
+
+	if it.RefineLevel >= 9 {
+		z.refuse(player, 81, "item cannot be upgraded further")
+		return
+	}
+
+	yangCost := 1000 * (it.RefineLevel + 1)
+	if player.gold < int64(yangCost) {
+		z.refuse(player, 82, "insufficient Yang for upgrade")
+		return
+	}
+
+	var matVnums, matCounts []int
+	successRate := 100
+	switch it.RefineLevel {
+	case 0:
+		successRate = 80
+	case 1:
+		successRate = 70
+	case 2:
+		successRate = 60
+	case 3:
+		successRate = 50
+	case 4:
+		successRate = 40
+	case 5:
+		successRate = 30
+	case 6:
+		matVnums = []int{101}
+		matCounts = []int{1}
+		successRate = 25
+	case 7:
+		matVnums = []int{101, 201}
+		matCounts = []int{2, 1}
+		successRate = 20
+	case 8:
+		matVnums = []int{101, 201}
+		matCounts = []int{3, 2}
+		successRate = 15
+	}
+
+	// Verify materials
+	for idx, mv := range matVnums {
+		cnt := matCounts[idx]
+		have := 0
+		for _, invIt := range player.inventory {
+			if invIt.Window == db.WindowInventory && invIt.Vnum == mv {
+				have += invIt.Count
+			}
+		}
+		if have < cnt {
+			z.refuse(player, 83, "insufficient upgrade materials")
+			return
+		}
+	}
+
+	useScroll := false
+	if c.UseScroll {
+		// Check for Blessing Scroll (70001)
+		for _, invIt := range player.inventory {
+			if invIt.Window == db.WindowInventory && invIt.Vnum == 70001 && invIt.Count > 0 {
+				useScroll = true
+				matVnums = append(matVnums, 70001)
+				matCounts = append(matCounts, 1)
+				break
+			}
+		}
+	}
+
+	success := z.rng.IntN(100) < successRate
+	z.wr.RefineItem(player.charID, player.connID, c.Slot, yangCost, matVnums, matCounts, success, useScroll, z.replies)
+}
+
+func (z *Zone) onRefineCommitted(r persist.RefineResult) {
+	playerID, playerOnline := z.byConn[r.ConnID]
+	if !playerOnline {
+		return
+	}
+	player := z.slab.Get(playerID)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	if r.Err != nil {
+		slog.Warn("zone: refine failed", "char", player.charID, "err", r.Err)
+		if player.conn != nil {
+			player.conn.Send(&protocol.ServerError{Code: 84, Message: "refine failed: " + r.Err.Error()})
+		}
+		return
+	}
+
+	player.gold = r.Outcome.NewGold
+	if player.conn != nil {
+		player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
+	}
+
+	set := z.data.Current()
+
+	if r.Outcome.Destroyed {
+		// Remove from inventory mirror
+		for i := range player.inventory {
+			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.Slot {
+				player.ClearGrid(r.Slot, player.inventory[i].Height)
+				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
+				break
+			}
+		}
+		if player.conn != nil {
+			player.conn.Send(&protocol.ItemRemove{
+				Window: uint8(db.WindowInventory),
+				Slot:   uint16(r.Slot),
+			})
+			player.conn.Send(&protocol.RefineResult{
+				OK:        false,
+				Destroyed: true,
+				NewLevel:  0,
+			})
+		}
+	} else {
+		for i := range player.inventory {
+			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.Slot {
+				player.inventory[i].RefineLevel = r.Outcome.NewLevel
+				if player.conn != nil {
+					player.conn.Send(&protocol.ItemAdd{
+						Window:      uint8(db.WindowInventory),
+						Slot:        uint16(r.Slot),
+						InstanceID:  uint64(player.inventory[i].InstanceID),
+						Vnum:        uint32(player.inventory[i].Vnum),
+						Count:       uint32(player.inventory[i].Count),
+						Name:        itemName(set, player.inventory[i].Vnum),
+						RefineLevel: uint8(r.Outcome.NewLevel),
+						Height:      uint8(player.inventory[i].Height),
+					})
+					player.conn.Send(&protocol.RefineResult{
+						OK:        r.Outcome.Ok,
+						Destroyed: false,
+						NewLevel:  uint8(r.Outcome.NewLevel),
+					})
+				}
+				break
+			}
+		}
+	}
+
+	// Always sync inventory materials that were deducted
+	z.resendInventory(player)
+}

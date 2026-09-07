@@ -40,7 +40,20 @@ enums:
       {name: player, value: 1},
       {name: mob, value: 2},
       {name: ground, value: 3},
-      {name: metin, value: 4}]}
+      {name: metin, value: 4},
+      {name: npc, value: 5}]}
+
+  # WindowType: inventory (0), equipment (1), storage/safebox (2)
+  - {name: WindowType, values: [
+      {name: inventory, value: 0},
+      {name: equipment, value: 1},
+      {name: storage, value: 2}]}
+
+  # NpcType: shop (0), blacksmith (1), storage (2)
+  - {name: NpcType, values: [
+      {name: shop, value: 0},
+      {name: blacksmith, value: 1},
+      {name: storage, value: 2}]}
 
   # The attribute bits in one tile of the collision grid MapData ships, mirroring
   # world.AttrBlocked / AttrWater / AttrSafezone. Unlike the enums above this is
@@ -65,13 +78,31 @@ structs:
     - {name: max_hp, type: i32}
 
   InvSlot:
+    - {name: window, type: u8, enum: WindowType}
     - {name: slot, type: u16}
     - {name: instance_id, type: u64}
     - {name: vnum, type: u32}
     - {name: count, type: u32}
-    # The display name travels with the packet so the client needs no copy of
-    # items.yaml -- content stays in one place, on the server.
     - {name: name, type: string}
+    - {name: refine_level, type: u8}
+    - {name: height, type: u8}
+    - {name: socket0, type: u32}
+    - {name: socket1, type: u32}
+    - {name: socket2, type: u32}
+    - {name: attr_type0, type: u8}
+    - {name: attr_val0, type: i32}
+    - {name: attr_type1, type: u8}
+    - {name: attr_val1, type: i32}
+    - {name: attr_type2, type: u8}
+    - {name: attr_val2, type: i32}
+    - {name: attr_type3, type: u8}
+    - {name: attr_val3, type: i32}
+    - {name: attr_type4, type: u8}
+    - {name: attr_val4, type: i32}
+
+  ShopItem:
+    - {name: vnum, type: u32}
+    - {name: price, type: u32}
 
 packets:
   # ---------------- client -> server ----------------
@@ -121,6 +152,34 @@ packets:
 
   - {name: Ping, opcode: 0x0109, dir: c2s, fields: [
       {name: client_time, type: u64}]}
+
+  - {name: MoveItem, opcode: 0x010C, dir: c2s, fields: [
+      {name: src_window, type: u8, enum: WindowType},
+      {name: src_slot, type: u16},
+      {name: dst_window, type: u8, enum: WindowType},
+      {name: dst_slot, type: u16}]}
+
+  - {name: UseItem, opcode: 0x010D, dir: c2s, fields: [
+      {name: window, type: u8, enum: WindowType},
+      {name: slot, type: u16}]}
+
+  - {name: NpcInteract, opcode: 0x010E, dir: c2s, fields: [
+      {name: npc_id, type: u32}]}
+
+  - {name: ShopBuy, opcode: 0x010F, dir: c2s, fields: [
+      {name: npc_id, type: u32},
+      {name: vnum, type: u32},
+      {name: count, type: u32}]}
+
+  - {name: ShopSell, opcode: 0x0110, dir: c2s, fields: [
+      {name: npc_id, type: u32},
+      {name: window, type: u8, enum: WindowType},
+      {name: slot, type: u16},
+      {name: count, type: u32}]}
+
+  - {name: RefineItem, opcode: 0x0111, dir: c2s, fields: [
+      {name: slot, type: u16},
+      {name: use_scroll, type: bool}]}
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -210,7 +269,9 @@ packets:
       {name: count, type: u32},
       {name: name, type: string},
       {name: x, type: f32},
-      {name: y, type: f32}]}
+      {name: y, type: f32},
+      {name: refine_level, type: u8},
+      {name: is_gold, type: bool}]}
 
   - {name: GroundItemRemove, opcode: 0x020D, dir: s2c, fields: [
       {name: ground_id, type: u32}]}
@@ -219,11 +280,27 @@ packets:
       {name: slots, array: InvSlot}]}
 
   - {name: ItemAdd, opcode: 0x020F, dir: s2c, fields: [
+      {name: window, type: u8, enum: WindowType},
       {name: slot, type: u16},
       {name: instance_id, type: u64},
       {name: vnum, type: u32},
       {name: count, type: u32},
-      {name: name, type: string}]}
+      {name: name, type: string},
+      {name: refine_level, type: u8},
+      {name: height, type: u8},
+      {name: socket0, type: u32},
+      {name: socket1, type: u32},
+      {name: socket2, type: u32},
+      {name: attr_type0, type: u8},
+      {name: attr_val0, type: i32},
+      {name: attr_type1, type: u8},
+      {name: attr_val1, type: i32},
+      {name: attr_type2, type: u8},
+      {name: attr_val2, type: i32},
+      {name: attr_type3, type: u8},
+      {name: attr_val3, type: i32},
+      {name: attr_type4, type: u8},
+      {name: attr_val4, type: i32}]}
 
   - {name: Pong, opcode: 0x0210, dir: s2c, fields: [
       {name: client_time, type: u64},
@@ -306,3 +383,25 @@ packets:
       {name: chunk_count, type: u16},
       {name: total_len, type: u32},
       {name: data, type: bytes}]}
+
+  # Sent to player when their Yang balance changes (loot, shop buy/sell, refinement fee).
+  - {name: GoldUpdate, opcode: 0x0219, dir: s2c, fields: [
+      {name: gold, type: u64}]}
+
+  # Opens an NPC interaction window (shop or dialog).
+  - {name: NpcDialog, opcode: 0x021A, dir: s2c, fields: [
+      {name: npc_id, type: u32},
+      {name: name, type: string},
+      {name: dialog_type, type: u8, enum: NpcType},
+      {name: shop_items, array: ShopItem}]}
+
+  # Result of a Blacksmith refine attempt.
+  - {name: RefineResult, opcode: 0x021B, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: destroyed, type: bool},
+      {name: new_level, type: u8}]}
+
+  # Removes an item from a window and slot.
+  - {name: ItemRemove, opcode: 0x021C, dir: s2c, fields: [
+      {name: window, type: u8, enum: WindowType},
+      {name: slot, type: u16}]}

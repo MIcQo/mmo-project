@@ -20,6 +20,7 @@ const KIND_PLAYER := Packets.ENTITY_KIND_PLAYER
 const KIND_MOB := Packets.ENTITY_KIND_MOB
 const KIND_GROUND := Packets.ENTITY_KIND_GROUND
 const KIND_METIN := Packets.ENTITY_KIND_METIN
+const KIND_NPC := Packets.ENTITY_KIND_NPC
 
 # Weapon type values, mirroring world.WeaponType on the server.
 const WEAPON_UNARMED := 0
@@ -77,6 +78,15 @@ const MOB_MODELS := {
 	1101: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1102: "res://assets/models/mobs/Skeleton_Warrior.glb",
 }
+
+const NPC_MODELS := {
+	9001: "res://assets/models/characters/Rogue.glb",
+	9002: "res://assets/models/characters/Knight.glb",
+	9003: "res://assets/models/characters/Mage.glb",
+	9004: "res://assets/models/characters/Barbarian.glb",
+	9005: "res://assets/models/characters/Warrior_M.glb",
+}
+const NPC_FALLBACK_MODEL := "res://assets/models/characters/Barbarian.glb"
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 
 # Mob proto vnum -> body scale. Aggressive mobs attack on sight, so a player has
@@ -363,6 +373,8 @@ func _model_scale() -> float:
 func _model_path() -> String:
 	if kind == KIND_MOB:
 		return MOB_MODELS.get(appearance, MOB_FALLBACK_MODEL)
+	if kind == KIND_NPC:
+		return NPC_MODELS.get(appearance, NPC_FALLBACK_MODEL)
 	return PLAYER_MODELS[appearance % PLAYER_MODELS.size()]
 
 
@@ -772,6 +784,10 @@ func _refresh_label() -> void:
 	if kind == KIND_GROUND:
 		_label.text = entity_name
 		_label.modulate = Color(1.0, 0.9, 0.4)
+		return
+	if kind == KIND_NPC:
+		_label.text = entity_name
+		_label.modulate = Color(0.3, 0.85, 1.0)
 		return
 
 	_label.text = "%s\n%d/%d" % [entity_name, hp, max_hp]

@@ -14,6 +14,12 @@ const OP_PICKUP := 0x0108
 const OP_RESPAWN_REQ := 0x010A
 const OP_ALLOC_STAT_POINT := 0x010B
 const OP_PING := 0x0109
+const OP_MOVE_ITEM := 0x010C
+const OP_USE_ITEM := 0x010D
+const OP_NPC_INTERACT := 0x010E
+const OP_SHOP_BUY := 0x010F
+const OP_SHOP_SELL := 0x0110
+const OP_REFINE_ITEM := 0x0111
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -38,6 +44,10 @@ const OP_VITALS_UPDATE := 0x0216
 const OP_STATUS_UPDATE := 0x0217
 const OP_SERVER_ERROR := 0x0211
 const OP_MAP_DATA := 0x0218
+const OP_GOLD_UPDATE := 0x0219
+const OP_NPC_DIALOG := 0x021A
+const OP_REFINE_RESULT := 0x021B
+const OP_ITEM_REMOVE := 0x021C
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -51,6 +61,12 @@ const OPCODE_NAME := {
 	0x010A: "RespawnReq",
 	0x010B: "AllocStatPoint",
 	0x0109: "Ping",
+	0x010C: "MoveItem",
+	0x010D: "UseItem",
+	0x010E: "NpcInteract",
+	0x010F: "ShopBuy",
+	0x0110: "ShopSell",
+	0x0111: "RefineItem",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -75,6 +91,10 @@ const OPCODE_NAME := {
 	0x0217: "StatusUpdate",
 	0x0211: "ServerError",
 	0x0218: "MapData",
+	0x0219: "GoldUpdate",
+	0x021A: "NpcDialog",
+	0x021B: "RefineResult",
+	0x021C: "ItemRemove",
 }
 
 # RespawnType
@@ -92,6 +112,17 @@ const ENTITY_KIND_PLAYER := 1
 const ENTITY_KIND_MOB := 2
 const ENTITY_KIND_GROUND := 3
 const ENTITY_KIND_METIN := 4
+const ENTITY_KIND_NPC := 5
+
+# WindowType
+const WINDOW_TYPE_INVENTORY := 0
+const WINDOW_TYPE_EQUIPMENT := 1
+const WINDOW_TYPE_STORAGE := 2
+
+# NpcType
+const NPC_TYPE_SHOP := 0
+const NPC_TYPE_BLACKSMITH := 1
+const NPC_TYPE_STORAGE := 2
 
 # TileAttr
 const TILE_ATTR_BLOCKED := 1
@@ -157,25 +188,85 @@ class CharSummary extends RefCounted:
 		max_hp = r.get_32()
 
 class InvSlot extends RefCounted:
+	var window: int = 0
 	var slot: int = 0
 	var instance_id: int = 0
 	var vnum: int = 0
 	var count: int = 0
 	var name: String = ""
+	var refine_level: int = 0
+	var height: int = 0
+	var socket0: int = 0
+	var socket1: int = 0
+	var socket2: int = 0
+	var attr_type0: int = 0
+	var attr_val0: int = 0
+	var attr_type1: int = 0
+	var attr_val1: int = 0
+	var attr_type2: int = 0
+	var attr_val2: int = 0
+	var attr_type3: int = 0
+	var attr_val3: int = 0
+	var attr_type4: int = 0
+	var attr_val4: int = 0
 
 	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(window)
 		w.put_u16(slot)
 		w.put_u64(instance_id)
 		w.put_u32(vnum)
 		w.put_u32(count)
 		Packets._put_string(w, name)
+		w.put_u8(refine_level)
+		w.put_u8(height)
+		w.put_u32(socket0)
+		w.put_u32(socket1)
+		w.put_u32(socket2)
+		w.put_u8(attr_type0)
+		w.put_32(attr_val0)
+		w.put_u8(attr_type1)
+		w.put_32(attr_val1)
+		w.put_u8(attr_type2)
+		w.put_32(attr_val2)
+		w.put_u8(attr_type3)
+		w.put_32(attr_val3)
+		w.put_u8(attr_type4)
+		w.put_32(attr_val4)
 
 	func decode(r: StreamPeerBuffer) -> void:
+		window = r.get_u8()
 		slot = r.get_u16()
 		instance_id = r.get_u64()
 		vnum = r.get_u32()
 		count = r.get_u32()
 		name = Packets._get_string(r)
+		refine_level = r.get_u8()
+		height = r.get_u8()
+		socket0 = r.get_u32()
+		socket1 = r.get_u32()
+		socket2 = r.get_u32()
+		attr_type0 = r.get_u8()
+		attr_val0 = r.get_32()
+		attr_type1 = r.get_u8()
+		attr_val1 = r.get_32()
+		attr_type2 = r.get_u8()
+		attr_val2 = r.get_32()
+		attr_type3 = r.get_u8()
+		attr_val3 = r.get_32()
+		attr_type4 = r.get_u8()
+		attr_val4 = r.get_32()
+
+class ShopItem extends RefCounted:
+	var vnum: int = 0
+	var price: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(vnum)
+		w.put_u32(price)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		vnum = r.get_u32()
+		price = r.get_u32()
 
 class CreateAccount extends RefCounted:
 	const OPCODE := 0x0101
@@ -340,6 +431,114 @@ class Ping extends RefCounted:
 
 	func decode(r: StreamPeerBuffer) -> void:
 		client_time = r.get_u64()
+
+class MoveItem extends RefCounted:
+	const OPCODE := 0x010C
+	var src_window: int = 0
+	var src_slot: int = 0
+	var dst_window: int = 0
+	var dst_slot: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(src_window)
+		w.put_u16(src_slot)
+		w.put_u8(dst_window)
+		w.put_u16(dst_slot)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		src_window = r.get_u8()
+		src_slot = r.get_u16()
+		dst_window = r.get_u8()
+		dst_slot = r.get_u16()
+
+class UseItem extends RefCounted:
+	const OPCODE := 0x010D
+	var window: int = 0
+	var slot: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(window)
+		w.put_u16(slot)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		window = r.get_u8()
+		slot = r.get_u16()
+
+class NpcInteract extends RefCounted:
+	const OPCODE := 0x010E
+	var npc_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+
+class ShopBuy extends RefCounted:
+	const OPCODE := 0x010F
+	var npc_id: int = 0
+	var vnum: int = 0
+	var count: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+		w.put_u32(vnum)
+		w.put_u32(count)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+		vnum = r.get_u32()
+		count = r.get_u32()
+
+class ShopSell extends RefCounted:
+	const OPCODE := 0x0110
+	var npc_id: int = 0
+	var window: int = 0
+	var slot: int = 0
+	var count: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+		w.put_u8(window)
+		w.put_u16(slot)
+		w.put_u32(count)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+		window = r.get_u8()
+		slot = r.get_u16()
+		count = r.get_u32()
+
+class RefineItem extends RefCounted:
+	const OPCODE := 0x0111
+	var slot: int = 0
+	var use_scroll: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(slot)
+		w.put_u8(1 if use_scroll else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		slot = r.get_u16()
+		use_scroll = r.get_u8() != 0
 
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
@@ -598,6 +797,8 @@ class GroundItemSpawn extends RefCounted:
 	var name: String = ""
 	var x: float = 0.0
 	var y: float = 0.0
+	var refine_level: int = 0
+	var is_gold: bool = false
 
 	func opcode() -> int:
 		return OPCODE
@@ -609,6 +810,8 @@ class GroundItemSpawn extends RefCounted:
 		Packets._put_string(w, name)
 		w.put_float(x)
 		w.put_float(y)
+		w.put_u8(refine_level)
+		w.put_u8(1 if is_gold else 0)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		ground_id = r.get_u32()
@@ -617,6 +820,8 @@ class GroundItemSpawn extends RefCounted:
 		name = Packets._get_string(r)
 		x = r.get_float()
 		y = r.get_float()
+		refine_level = r.get_u8()
+		is_gold = r.get_u8() != 0
 
 class GroundItemRemove extends RefCounted:
 	const OPCODE := 0x020D
@@ -653,28 +858,76 @@ class Inventory extends RefCounted:
 
 class ItemAdd extends RefCounted:
 	const OPCODE := 0x020F
+	var window: int = 0
 	var slot: int = 0
 	var instance_id: int = 0
 	var vnum: int = 0
 	var count: int = 0
 	var name: String = ""
+	var refine_level: int = 0
+	var height: int = 0
+	var socket0: int = 0
+	var socket1: int = 0
+	var socket2: int = 0
+	var attr_type0: int = 0
+	var attr_val0: int = 0
+	var attr_type1: int = 0
+	var attr_val1: int = 0
+	var attr_type2: int = 0
+	var attr_val2: int = 0
+	var attr_type3: int = 0
+	var attr_val3: int = 0
+	var attr_type4: int = 0
+	var attr_val4: int = 0
 
 	func opcode() -> int:
 		return OPCODE
 
 	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(window)
 		w.put_u16(slot)
 		w.put_u64(instance_id)
 		w.put_u32(vnum)
 		w.put_u32(count)
 		Packets._put_string(w, name)
+		w.put_u8(refine_level)
+		w.put_u8(height)
+		w.put_u32(socket0)
+		w.put_u32(socket1)
+		w.put_u32(socket2)
+		w.put_u8(attr_type0)
+		w.put_32(attr_val0)
+		w.put_u8(attr_type1)
+		w.put_32(attr_val1)
+		w.put_u8(attr_type2)
+		w.put_32(attr_val2)
+		w.put_u8(attr_type3)
+		w.put_32(attr_val3)
+		w.put_u8(attr_type4)
+		w.put_32(attr_val4)
 
 	func decode(r: StreamPeerBuffer) -> void:
+		window = r.get_u8()
 		slot = r.get_u16()
 		instance_id = r.get_u64()
 		vnum = r.get_u32()
 		count = r.get_u32()
 		name = Packets._get_string(r)
+		refine_level = r.get_u8()
+		height = r.get_u8()
+		socket0 = r.get_u32()
+		socket1 = r.get_u32()
+		socket2 = r.get_u32()
+		attr_type0 = r.get_u8()
+		attr_val0 = r.get_32()
+		attr_type1 = r.get_u8()
+		attr_val1 = r.get_32()
+		attr_type2 = r.get_u8()
+		attr_val2 = r.get_32()
+		attr_type3 = r.get_u8()
+		attr_val3 = r.get_32()
+		attr_type4 = r.get_u8()
+		attr_val4 = r.get_32()
 
 class Pong extends RefCounted:
 	const OPCODE := 0x0210
@@ -871,6 +1124,83 @@ class MapData extends RefCounted:
 		total_len = r.get_u32()
 		data = Packets._get_bytes(r)
 
+class GoldUpdate extends RefCounted:
+	const OPCODE := 0x0219
+	var gold: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(gold)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		gold = r.get_u64()
+
+class NpcDialog extends RefCounted:
+	const OPCODE := 0x021A
+	var npc_id: int = 0
+	var name: String = ""
+	var dialog_type: int = 0
+	var shop_items: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+		Packets._put_string(w, name)
+		w.put_u8(dialog_type)
+		w.put_u16(shop_items.size())
+		for item in shop_items:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+		name = Packets._get_string(r)
+		dialog_type = r.get_u8()
+		var n_shop_items := r.get_u16()
+		shop_items = []
+		for _i in range(n_shop_items):
+			var item := Packets.ShopItem.new()
+			item.decode(r)
+			shop_items.append(item)
+
+class RefineResult extends RefCounted:
+	const OPCODE := 0x021B
+	var ok: bool = false
+	var destroyed: bool = false
+	var new_level: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		w.put_u8(1 if destroyed else 0)
+		w.put_u8(new_level)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		destroyed = r.get_u8() != 0
+		new_level = r.get_u8()
+
+class ItemRemove extends RefCounted:
+	const OPCODE := 0x021C
+	var window: int = 0
+	var slot: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(window)
+		w.put_u16(slot)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		window = r.get_u8()
+		slot = r.get_u16()
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -894,6 +1224,18 @@ static func new_by_opcode(op: int):
 		return Packets.AllocStatPoint.new()
 	elif op == 0x0109:
 		return Packets.Ping.new()
+	elif op == 0x010C:
+		return Packets.MoveItem.new()
+	elif op == 0x010D:
+		return Packets.UseItem.new()
+	elif op == 0x010E:
+		return Packets.NpcInteract.new()
+	elif op == 0x010F:
+		return Packets.ShopBuy.new()
+	elif op == 0x0110:
+		return Packets.ShopSell.new()
+	elif op == 0x0111:
+		return Packets.RefineItem.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -942,4 +1284,12 @@ static func new_by_opcode(op: int):
 		return Packets.ServerError.new()
 	elif op == 0x0218:
 		return Packets.MapData.new()
+	elif op == 0x0219:
+		return Packets.GoldUpdate.new()
+	elif op == 0x021A:
+		return Packets.NpcDialog.new()
+	elif op == 0x021B:
+		return Packets.RefineResult.new()
+	elif op == 0x021C:
+		return Packets.ItemRemove.new()
 	return null

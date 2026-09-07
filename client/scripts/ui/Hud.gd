@@ -27,10 +27,19 @@ const EquipmentWindowScene := preload("res://scenes/ui/EquipmentWindow.tscn")
 const RespawnDialogScene := preload("res://scenes/ui/RespawnDialog.tscn")
 const BigMapScene := preload("res://scenes/ui/BigMap.tscn")
 const ChatLogScene := preload("res://scenes/ui/ChatLog.tscn")
+const ShopDialogScene := preload("res://scenes/ui/ShopDialog.tscn")
+const RefineDialogScene := preload("res://scenes/ui/RefineDialog.tscn")
 
 signal stat_allocated(stat: int)
 signal respawn_requested(type: int)
 signal minimap_zoom(delta: int)
+signal shop_buy_requested(npc_id: int, vnum: int, count: int)
+signal shop_sell_requested(npc_id: int, window: int, slot: int, count: int)
+signal refine_requested(slot: int, use_scroll: bool)
+signal unequip_requested(slot_index: int)
+signal equip_requested(slot_index: int)
+signal use_item_requested(slot_index: int)
+signal move_item_requested(src_slot: int, dst_slot: int)
 
 @onready var _root: Control = $Root
 @onready var _windows: Control = $Root/Windows
@@ -54,6 +63,8 @@ signal minimap_zoom(delta: int)
 var _character_window: GameWindow = null
 var _inventory_window: GameWindow = null
 var _equipment_window: GameWindow = null
+var _shop_dialog: GameWindow = null
+var _refine_dialog: GameWindow = null
 var _big_map: GameWindow = null
 var _chat: GameWindow = null
 var _respawn_dialog: Control = null
@@ -104,7 +115,18 @@ func _ready() -> void:
 	_character_window = _add_window(CharacterWindowScene)
 	_character_window.stat_allocated.connect(func(stat: int): stat_allocated.emit(stat))
 	_inventory_window = _add_window(InventoryWindowScene)
+	_inventory_window.item_right_clicked.connect(_on_inventory_item_right_clicked)
+	_inventory_window.item_moved.connect(func(src: int, dst: int): move_item_requested.emit(src, dst))
 	_equipment_window = _add_window(EquipmentWindowScene)
+	_equipment_window.unequip_requested.connect(func(slot: int): unequip_requested.emit(slot))
+	_shop_dialog = _add_window(ShopDialogScene)
+	_shop_dialog.buy_requested.connect(func(npc_id: int, vnum: int, count: int):
+		shop_buy_requested.emit(npc_id, vnum, count)
+	)
+	_refine_dialog = _add_window(RefineDialogScene)
+	_refine_dialog.refine_requested.connect(func(slot: int, use_scroll: bool):
+		refine_requested.emit(slot, use_scroll)
+	)
 	_big_map = _add_window(BigMapScene)
 	_chat = _add_window(ChatLogScene)
 	# Chat is the one window the reference leaves open by default.
@@ -289,6 +311,45 @@ func set_inventory(items: Dictionary) -> void:
 func set_weapon(weapon_name: String) -> void:
 	if _equipment_window != null:
 		_equipment_window.set_weapon(weapon_name)
+
+
+func set_equipment(equipment: Dictionary) -> void:
+	if _equipment_window != null:
+		_equipment_window.set_equipment(equipment)
+
+
+func set_gold(gold: int) -> void:
+	if _inventory_window != null:
+		_inventory_window.set_currency("Yang", gold)
+
+
+func open_shop(id: int, shop_name: String, items: Array) -> void:
+	if _shop_dialog != null:
+		_shop_dialog.open_shop(id, shop_name, items)
+
+
+func open_refine() -> void:
+	if _refine_dialog != null:
+		_refine_dialog.open_refine()
+
+
+func on_refine_result(ok: bool, destroyed: bool, new_level: int) -> void:
+	if _refine_dialog != null:
+		_refine_dialog.on_refine_result(ok, destroyed, new_level)
+
+
+func _on_inventory_item_right_clicked(slot: int, item: Dictionary) -> void:
+	if _refine_dialog != null and _refine_dialog.visible:
+		_refine_dialog.select_item_to_refine(slot, item)
+		return
+	if _shop_dialog != null and _shop_dialog.visible:
+		shop_sell_requested.emit(_shop_dialog.npc_id, 0, slot, item.get("count", 1))
+		return
+	var vnum: int = item.get("vnum", 0)
+	if vnum == 103:
+		use_item_requested.emit(slot)
+		return
+	equip_requested.emit(slot)
 
 
 func set_debug(text: String) -> void:

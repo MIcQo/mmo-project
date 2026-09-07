@@ -1,0 +1,25 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/ShopDialog.gd" id="1_shop"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="ShopDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(200, 260)
+offset_right = 200.0
+offset_bottom = 260.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_shop")
+window_title = "Shop"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Grid" type="GridContainer" parent="Body/Box"]
+layout_mode = 2
+columns = 1
+theme_override_constants/v_separation = 2

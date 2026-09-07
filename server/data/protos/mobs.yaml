@@ -27,6 +27,8 @@
   exp: 12
   weapon_type: unarmed
   drop_table: skeleton_minion
+  yang_min: 10
+  yang_max: 30
 
 - vnum: 1002
   name: Skeleton Warrior
@@ -43,6 +45,8 @@
   exp: 30
   weapon_type: sword_1h
   drop_table: skeleton_warrior
+  yang_min: 25
+  yang_max: 60
 
 - vnum: 1003
   name: Skeleton Rogue
@@ -59,6 +63,8 @@
   exp: 25
   weapon_type: dagger
   drop_table: skeleton_warrior
+  yang_min: 20
+  yang_max: 50
 
 # The first mob a fresh character meets, and the introduction to chase-and-melee:
 # normal rank, so it ignores you until you swing at it. chase_range must stay
@@ -78,6 +84,8 @@
   exp: 10
   weapon_type: staff
   drop_table: skeleton_acolyte
+  yang_min: 5
+  yang_max: 20
 
 # Aggressive rank. Hunts anything that walks into its 8-unit aggro range, which
 # is what makes the cursed field south of town a place you have to be careful
@@ -98,6 +106,8 @@
   exp: 35
   weapon_type: axe_2h
   drop_table: cursed_skeleton
+  yang_min: 30
+  yang_max: 70
 
 # The one boss on map 1. Tuned so it cannot be stood in front of: it out-damages
 # the ~9 HP/s a level-1 player regenerates, and player attacks land 3 unarmed
@@ -122,6 +132,8 @@
   exp: 500
   weapon_type: axe_2h
   drop_table: bonelord
+  yang_min: 200
+  yang_max: 500
 
 # Passive, weak, and always drops. The e2e test kills this one, and matches on
 # its name -- renaming it means updating server/test/e2e_test.go too.
@@ -144,6 +156,8 @@
   exp: 100
   weapon_type: unarmed
   drop_table: always_drops
+  yang_min: 50
+  yang_max: 100
 
 # ---------------------------------------------------------------- metin stones
 
@@ -176,6 +190,8 @@
   exp: 800
   weapon_type: unarmed
   drop_table: metin_sorrow
+  yang_min: 500
+  yang_max: 1200
   # Later waves are bigger: the fight gets harder as the stone gets closer to
   # breaking, which is the whole shape of the mechanic.
   waves:
@@ -213,6 +229,8 @@
   exp: 50
   weapon_type: unarmed
   drop_table: always_drops
+  yang_min: 100
+  yang_max: 200
   # Two rungs, and the second one is not decoration. A melee swing is an arc, so
   # a player breaking the stone is also cutting down whatever is standing next to
   # them: the first summon is dead long before the stone is. The 10% rung puts a
@@ -250,6 +268,8 @@
   exp: 90
   weapon_type: sword_1h
   drop_table: highland_revenant
+  yang_min: 80
+  yang_max: 180
 
 - vnum: 1102
   name: Highland Marauder
@@ -266,6 +286,8 @@
   exp: 150
   weapon_type: axe_2h
   drop_table: highland_revenant
+  yang_min: 100
+  yang_max: 220
 
 # The highlands' own metin stone. Its waves are Revenants rather than Minions,
 # so breaking one is a real fight rather than the tutorial version.
@@ -285,6 +307,8 @@
   exp: 400
   weapon_type: unarmed
   drop_table: metin_sorrow
+  yang_min: 800
+  yang_max: 1800
   waves:
     - {at_hp_pct: 80, mob_vnum: 1101, count: 1}
     - {at_hp_pct: 55, mob_vnum: 1101, count: 2}

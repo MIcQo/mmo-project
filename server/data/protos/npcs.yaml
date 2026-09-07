@@ -1,0 +1,36 @@
+# Non-player character definitions. Stationary entities in town.
+# Types: shop, blacksmith, storage
+
+- vnum: 9001
+  name: Weapon Dealer
+  type: shop
+  shop_items:
+    - {vnum: 102, price: 1000}  # Rusty Dagger
+    - {vnum: 104, price: 2000}  # Iron Sword
+    - {vnum: 105, price: 3000}  # Battle Axe
+    - {vnum: 106, price: 2500}  # Oak Staff
+    - {vnum: 107, price: 2500}  # Hunting Crossbow
+
+- vnum: 9002
+  name: Armour Dealer
+  type: shop
+  shop_items:
+    - {vnum: 301, price: 1500}  # Leather Armor
+    - {vnum: 302, price: 1000}  # Traditional Helmet
+    - {vnum: 303, price: 1200}  # Wooden Shield
+    - {vnum: 304, price: 800}   # Leather Shoes
+
+- vnum: 9003
+  name: General Store
+  type: shop
+  shop_items:
+    - {vnum: 103, price: 100}   # Small Health Potion
+    - {vnum: 70001, price: 5000} # Blessing Scroll
+
+- vnum: 9004
+  name: Blacksmith
+  type: blacksmith
+
+- vnum: 9005
+  name: Storage Keeper
+  type: storage
