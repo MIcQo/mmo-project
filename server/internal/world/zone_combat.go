@@ -40,6 +40,19 @@ func (z *Zone) tick() {
 				z.broadcastAround(e, &protocol.SetInvisible{ID: uint32(e.ID), Invisible: false}, 0)
 			}
 
+			if len(e.activeBuffs) > 0 {
+				buffExpired := false
+				for k, b := range e.activeBuffs {
+					if !b.ExpiresAt.IsZero() && now.After(b.ExpiresAt) {
+						delete(e.activeBuffs, k)
+						buffExpired = true
+					}
+				}
+				if buffExpired {
+					z.recomputeStats(e)
+				}
+			}
+
 			z.tickRegen(e, dt)
 
 			if now.Sub(e.lastSaveAt) >= CheckpointInterval {
@@ -79,24 +92,48 @@ func (z *Zone) tick() {
 }
 
 func (z *Zone) tickRegen(e *Entity, dt float32) {
-	if e.HP <= 0 || e.HP >= e.MaxHP {
-		e.hpRegenAccum = 0 // reset timer when full or dead
+	if e.HP <= 0 {
+		e.hpRegenAccum = 0
+		e.spRegenAccum = 0
 		return
 	}
 
-	// Metin2 style: chunky regeneration every 3 seconds
-	e.hpRegenAccum += dt
-	if e.hpRegenAccum >= 3.0 {
-		e.hpRegenAccum -= 3.0
+	hpChanged := false
+	spChanged := false
 
-		// Restore roughly 1.5% of Max HP + a flat 15 base
-		amount := 15 + int(float32(e.MaxHP)*0.015)
-
-		e.HP += amount
-		if e.HP > e.MaxHP {
-			e.HP = e.MaxHP
+	if e.HP < e.MaxHP {
+		e.hpRegenAccum += dt
+		if e.hpRegenAccum >= 3.0 {
+			e.hpRegenAccum -= 3.0
+			amount := 15 + int(float32(e.MaxHP)*0.015)
+			e.HP += amount
+			if e.HP > e.MaxHP {
+				e.HP = e.MaxHP
+			}
+			hpChanged = true
 		}
+	} else {
+		e.hpRegenAccum = 0
+	}
 
+	if e.Kind == KindPlayer {
+		if e.sp < e.maxSP {
+			e.spRegenAccum += dt
+			if e.spRegenAccum >= 3.0 {
+				e.spRegenAccum -= 3.0
+				amount := 15 + int(float32(e.maxSP)*0.02)
+				e.sp += amount
+				if e.sp > e.maxSP {
+					e.sp = e.maxSP
+				}
+				spChanged = true
+			}
+		} else {
+			e.spRegenAccum = 0
+		}
+	}
+
+	if hpChanged || spChanged {
 		z.broadcastAround(e, vitalsPacketFor(e), 0)
 	}
 }
@@ -902,6 +939,9 @@ func (z *Zone) awardExp(p *Entity, amount int64) {
 		p.exp -= set.ExpToNext(p.level)
 		p.level++
 		p.statusPoints += set.StatusPointsPerLevel
+		if p.level >= 5 {
+			p.skillPoints++
+		}
 		levelled = true
 	}
 	if levelled {
@@ -914,6 +954,13 @@ func (z *Zone) awardExp(p *Entity, amount int64) {
 		// many rows a single kill crossed.
 		z.broadcastAround(p, &protocol.LevelUp{ID: uint32(p.ID), Level: uint16(p.level)}, 0)
 		z.broadcastAround(p, vitalsPacketFor(p), 0)
+		if p.conn != nil {
+			p.conn.Send(&protocol.SkillList{
+				Job:         uint8(p.job),
+				SkillPoints: uint16(p.skillPoints),
+				Skills:      p.skillInfos(),
+			})
+		}
 		z.saveProgress(p)
 		slog.Info("level up", "map", z.MapID, "char", p.Name, "level", p.level)
 	}
@@ -1059,6 +1106,18 @@ func (z *Zone) handleReply(res persist.Result) {
 		z.onShopSellCommitted(r)
 	case persist.RefineResult:
 		z.onRefineCommitted(r)
+	case persist.AllocSkillPointResult:
+		if r.Err != nil {
+			slog.Warn("zone: alloc skill point persist failed", "char_id", r.CharID, "err", r.Err)
+		}
+	case persist.SetJobResult:
+		if r.Err != nil {
+			slog.Warn("zone: set job persist failed", "char_id", r.CharID, "err", r.Err)
+		}
+	case persist.SaveSkillResult:
+		if r.Err != nil {
+			slog.Warn("zone: save skill persist failed", "char_id", r.CharID, "err", r.Err)
+		}
 	}
 }
 
@@ -1371,4 +1430,282 @@ func (z *Zone) spawnFromSlot(slotIdx int) {
 	slot.mob = e.ID
 
 	z.broadcastAround(e, spawnPacketFor(e), 0)
+}
+
+// ---------------------------------------------------------------- skills (Phase 5)
+
+// targetsInRadius finds all damageable entities within radius of (cx, cy).
+// GuaranteedVisionRadius (8.0) bounds this query per Invariant 3.
+func (z *Zone) targetsInRadius(cx, cy, radius float32, exclude EntityID) []EntityID {
+	if radius > gamedata.MaxSkillRadius {
+		radius = gamedata.MaxSkillRadius
+	}
+	cell := z.grid.CellAt(cx, cy)
+	z.cellsA = z.grid.Neighbourhood(cell, z.cellsA)
+	r2 := radius * radius
+
+	var victims []EntityID
+	z.grid.ForEach(z.cellsA, func(id EntityID) {
+		if id == exclude {
+			return
+		}
+		target := z.slab.Get(id)
+		if target == nil || target.HP <= 0 {
+			return
+		}
+		if target.Kind != KindMob && target.Kind != KindMetin {
+			return
+		}
+		if z.coll.IsSafezone(target.X, target.Y) {
+			return
+		}
+		dx := target.X - cx
+		dy := target.Y - cy
+		if dx*dx+dy*dy <= r2 {
+			victims = append(victims, id)
+		}
+	})
+	return victims
+}
+
+func (z *Zone) applySkillDamageToVictims(attacker *Entity, victims []EntityID, proto *gamedata.Skill, skillLevel, statVal int) {
+	set := z.data.Current()
+	skillBaseDmg := proto.CalcDamage(skillLevel, statVal)
+	for _, vid := range victims {
+		target := z.slab.Get(vid)
+		if target == nil || target.HP <= 0 {
+			continue
+		}
+		def := 0
+		if mobProto, ok := set.Mobs[target.Vnum]; ok {
+			def = mobProto.Defense
+		}
+		spread := attacker.stats.AttackMax - attacker.stats.AttackMin
+		bonus := 0
+		if spread > 0 {
+			bonus = z.rng.IntN(spread + 1)
+		}
+		dmg := skillBaseDmg + attacker.stats.AttackMin + bonus - def
+		if dmg < 1 {
+			dmg = 1
+		}
+		z.applyDamage(attacker, target, dmg)
+	}
+}
+
+func (z *Zone) onSelectJob(c CmdSelectJob) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer {
+		return
+	}
+	if p.level < 5 || p.job != 0 {
+		return
+	}
+	playerClass := int(ClassOf(p.Vnum))
+	job := int(c.Job)
+	if job < 1 || job > gamedata.ClassCount*2 || (job-1)/2 != playerClass {
+		return
+	}
+
+	p.job = job
+	skills := z.data.Current().SkillsForJob(job)
+	var vnums []int
+	for _, sk := range skills {
+		vnums = append(vnums, sk.Vnum)
+		if _, exists := p.skills[sk.Vnum]; !exists {
+			p.skills[sk.Vnum] = &SkillEntry{Vnum: sk.Vnum, Level: 0, Mastery: 0}
+		}
+	}
+
+	z.wr.SetCharacterJob(p.charID, p.connID, p.job, vnums, z.replies)
+	if p.conn != nil {
+		p.conn.Send(&protocol.SkillList{
+			Job:         uint8(p.job),
+			SkillPoints: uint16(p.skillPoints),
+			Skills:      p.skillInfos(),
+		})
+	}
+}
+
+func (z *Zone) onAllocSkillPoint(c CmdAllocSkillPoint) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer {
+		return
+	}
+	if p.skillPoints <= 0 {
+		return
+	}
+	sk, ok := p.skills[int(c.SkillVnum)]
+	if !ok {
+		return
+	}
+	if sk.Mastery > 0 || sk.Level >= 20 {
+		return
+	}
+
+	p.skillPoints--
+	newLevel := sk.Level + 1
+	newMastery := sk.Mastery
+	if newLevel >= 20 {
+		newMastery = 1
+		newLevel = 1
+	}
+	sk.Level = newLevel
+	sk.Mastery = newMastery
+
+	z.wr.AllocSkillPoint(p.charID, p.connID, int(c.SkillVnum), newLevel, newMastery, z.replies)
+	if p.conn != nil {
+		p.conn.Send(&protocol.SkillUpdate{
+			SkillPoints: uint16(p.skillPoints),
+			SkillVnum:   c.SkillVnum,
+			Level:       uint8(newLevel),
+			Mastery:     uint8(newMastery),
+		})
+	}
+}
+
+func (z *Zone) onSkillUse(c CmdSkillUse) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer || p.HP <= 0 {
+		return
+	}
+	if z.coll.IsSafezone(p.X, p.Y) {
+		return
+	}
+
+	skEntry, ok := p.skills[int(c.SkillVnum)]
+	if !ok || (skEntry.Level == 0 && skEntry.Mastery == 0) {
+		return
+	}
+	proto := z.data.Current().Skill(int(c.SkillVnum))
+	if proto == nil {
+		return
+	}
+
+	now := time.Now()
+	if exp, onCD := p.cooldowns[int(c.SkillVnum)]; onCD && now.Before(exp) {
+		return
+	}
+
+	spCost := proto.SPCost(skEntry.Level)
+	if p.sp < spCost {
+		return
+	}
+
+	p.sp -= spCost
+	z.broadcastAround(p, vitalsPacketFor(p), 0)
+
+	p.cooldowns[int(c.SkillVnum)] = now.Add(time.Duration(proto.CooldownMs) * time.Millisecond)
+	if p.conn != nil {
+		p.conn.Send(&protocol.CooldownSet{
+			SkillVnum:  c.SkillVnum,
+			CooldownMs: uint32(proto.CooldownMs),
+		})
+	}
+
+	if !p.invisibleUntil.IsZero() {
+		p.invisibleUntil = time.Time{}
+		z.broadcastAround(p, &protocol.SetInvisible{ID: uint32(p.ID), Invisible: false}, 0)
+	}
+
+	statVal := p.st
+	switch proto.StatScaling {
+	case "ht":
+		statVal = p.ht
+	case "dx":
+		statVal = p.dx
+	case "iq":
+		statVal = p.iq
+	}
+
+	switch proto.Type {
+	case "buff":
+		val := proto.BuffValue + skEntry.Level*2
+		if proto.BuffStat == "heal" {
+			p.HP += val
+			if p.HP > p.MaxHP {
+				p.HP = p.MaxHP
+			}
+			z.broadcastAround(p, vitalsPacketFor(p), 0)
+		} else {
+			p.activeBuffs[proto.BuffStat] = ActiveBuff{
+				SkillVnum: proto.Vnum,
+				Stat:      proto.BuffStat,
+				Value:     val,
+				ExpiresAt: now.Add(time.Duration(proto.BuffDurationSec) * time.Second),
+			}
+			z.recomputeStats(p)
+		}
+		z.broadcastAround(p, &protocol.SkillEffect{
+			AttackerID: uint32(p.ID),
+			SkillVnum:  c.SkillVnum,
+			TargetID:   uint32(p.ID),
+			X:          p.X,
+			Y:          p.Y,
+		}, 0)
+
+	case "self_aoe":
+		radius := proto.Radius
+		victims := z.targetsInRadius(p.X, p.Y, radius, p.ID)
+		z.broadcastAround(p, &protocol.SkillEffect{
+			AttackerID: uint32(p.ID),
+			SkillVnum:  c.SkillVnum,
+			TargetID:   0,
+			X:          p.X,
+			Y:          p.Y,
+		}, 0)
+		z.applySkillDamageToVictims(p, victims, proto, skEntry.Level, statVal)
+
+	case "target":
+		target := z.slab.Get(EntityID(c.TargetID))
+		if target == nil || target.HP <= 0 {
+			return
+		}
+		if dist2D(p.X, p.Y, target.X, target.Y) > proto.Range {
+			return
+		}
+		if z.coll.IsSafezone(target.X, target.Y) {
+			return
+		}
+		z.broadcastAround(p, &protocol.SkillEffect{
+			AttackerID: uint32(p.ID),
+			SkillVnum:  c.SkillVnum,
+			TargetID:   c.TargetID,
+			X:          target.X,
+			Y:          target.Y,
+		}, 0)
+		if proto.Radius > 0 {
+			victims := z.targetsInRadius(target.X, target.Y, proto.Radius, p.ID)
+			z.applySkillDamageToVictims(p, victims, proto, skEntry.Level, statVal)
+		} else {
+			z.applySkillDamageToVictims(p, []EntityID{target.ID}, proto, skEntry.Level, statVal)
+		}
+
+	case "aoe":
+		if dist2D(p.X, p.Y, c.X, c.Y) > proto.Range {
+			return
+		}
+		radius := proto.Radius
+		victims := z.targetsInRadius(c.X, c.Y, radius, p.ID)
+		z.broadcastAround(p, &protocol.SkillEffect{
+			AttackerID: uint32(p.ID),
+			SkillVnum:  c.SkillVnum,
+			TargetID:   0,
+			X:          c.X,
+			Y:          c.Y,
+		}, 0)
+		z.applySkillDamageToVictims(p, victims, proto, skEntry.Level, statVal)
+	}
 }

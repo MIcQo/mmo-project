@@ -42,6 +42,10 @@ signal item_removed(window: int, slot: int)
 signal gold_updated(gold: int)
 signal npc_dialog(pkt)
 signal refine_result(pkt)
+signal skill_list_received(job: int, skill_points: int, skills: Array)
+signal skill_updated(skill_points: int, skill_vnum: int, level: int, mastery: int)
+signal skill_effect_received(pkt)
+signal cooldown_set(skill_vnum: int, cooldown_ms: int)
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
@@ -320,6 +324,14 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			npc_dialog.emit(pkt)
 		Packets.OP_REFINE_RESULT:
 			refine_result.emit(pkt)
+		Packets.OP_SKILL_LIST:
+			skill_list_received.emit(pkt.job, pkt.skill_points, pkt.skills)
+		Packets.OP_SKILL_UPDATE:
+			skill_updated.emit(pkt.skill_points, pkt.skill_vnum, pkt.level, pkt.mastery)
+		Packets.OP_SKILL_EFFECT:
+			skill_effect_received.emit(pkt)
+		Packets.OP_COOLDOWN_SET:
+			cooldown_set.emit(pkt.skill_vnum, pkt.cooldown_ms)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -448,3 +460,25 @@ func send_refine_item(slot: int, use_scroll: bool) -> void:
 	pkt.slot = slot
 	pkt.use_scroll = use_scroll
 	send(pkt)
+
+
+func send_select_job(job: int) -> void:
+	var pkt := Packets.SelectJob.new()
+	pkt.job = job
+	send(pkt)
+
+
+func send_alloc_skill_point(skill_vnum: int) -> void:
+	var pkt := Packets.AllocSkillPoint.new()
+	pkt.skill_vnum = skill_vnum
+	send(pkt)
+
+
+func send_skill_use(skill_vnum: int, target_id: int, x: float = 0.0, y: float = 0.0) -> void:
+	var pkt := Packets.SkillUse.new()
+	pkt.skill_vnum = skill_vnum
+	pkt.target_id = target_id
+	pkt.x = x
+	pkt.y = y
+	send(pkt)
+

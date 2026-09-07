@@ -213,6 +213,24 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 			Slot:      int(pkt.Slot),
 			UseScroll: pkt.UseScroll,
 		})
+	case *protocol.SelectJob:
+		s.forward(c, sess, world.CmdSelectJob{
+			ConnID: c.ID,
+			Job:    pkt.Job,
+		})
+	case *protocol.AllocSkillPoint:
+		s.forward(c, sess, world.CmdAllocSkillPoint{
+			ConnID:    c.ID,
+			SkillVnum: pkt.SkillVnum,
+		})
+	case *protocol.SkillUse:
+		s.forward(c, sess, world.CmdSkillUse{
+			ConnID:    c.ID,
+			SkillVnum: pkt.SkillVnum,
+			TargetID:  pkt.TargetID,
+			X:         pkt.X,
+			Y:         pkt.Y,
+		})
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
@@ -439,12 +457,19 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		return
 	}
 
+	skills, err := db.LoadCharacterSkills(s.ctx, s.pool, ch.ID)
+	if err != nil {
+		slog.Error("load skills", "char", ch.ID, "err", err)
+		c.Send(&protocol.ServerError{Code: 15, Message: "server error"})
+		return
+	}
+
 	sess.phase = phaseInWorld
 	sess.charID = ch.ID
 	sess.mapID.Store(int64(ch.MapID))
 	_ = s.cache.MarkOnline(s.ctx, ch.ID)
 
-	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv}) {
+	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills}) {
 		sess.phase = phaseAuthenticated
 		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
 	}

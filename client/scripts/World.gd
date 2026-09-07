@@ -110,6 +110,9 @@ var _log_lines: Array[String] = []
 var _status = null
 var _sp := 0
 var _max_sp := 0
+var _job := 0
+var _skill_points := 0
+var _skills: Array = []
 
 # How often the minimap redraws. It crops and stamps an Image, which is cheap
 # but not free, and a minimap that updates at 12 Hz is indistinguishable from
@@ -165,6 +168,10 @@ func _ready() -> void:
 	Net.level_up.connect(_on_level_up)
 	Net.entity_vitals.connect(_on_entity_vitals)
 	Net.status_updated.connect(_on_status_updated)
+	Net.skill_list_received.connect(_on_skill_list)
+	Net.skill_updated.connect(_on_skill_updated)
+	Net.skill_effect_received.connect(_on_skill_effect)
+	Net.cooldown_set.connect(_on_cooldown_set)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -858,6 +865,12 @@ func _nearest_attackable(max_range: float) -> int:
 func _unhandled_input(event: InputEvent) -> void:
 	if _rig.handle_input(event):
 		return
+	if event is InputEventKey and event.pressed and not event.echo:
+		var ek := event as InputEventKey
+		if ek.keycode >= KEY_1 and ek.keycode <= KEY_4:
+			if _hud != null:
+				_hud.trigger_quickslot(ek.keycode - KEY_1)
+			return
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
@@ -1296,6 +1309,13 @@ func _build_hud() -> void:
 	_hud.move_item_requested.connect(func(src: int, dst: int):
 		Net.send_move_item(Packets.WINDOW_TYPE_INVENTORY, src, Packets.WINDOW_TYPE_INVENTORY, dst)
 	)
+	_hud.skill_allocated.connect(func(vnum: int):
+		Net.send_alloc_skill_point(vnum)
+	)
+	_hud.job_selected.connect(func(job: int):
+		Net.send_select_job(job)
+	)
+	_hud.skill_use_requested.connect(_on_hud_skill_use_requested)
 	_hud.set_debug_visible(_debug_visible)
 	_hud.set_server("map %d" % enter_packet.map_id)
 	_hud.set_identity("You")
@@ -1354,6 +1374,64 @@ func _refresh_status() -> void:
 		max_hp = _local.max_hp
 	_hud.set_vitals(hp, max_hp, _sp, _max_sp)
 	_hud.set_status(_status)
+	_update_hud_skills()
+
+
+func _on_skill_list(job: int, skill_points: int, skills: Array) -> void:
+	_job = job
+	_skill_points = skill_points
+	_skills = skills
+	_update_hud_skills()
+
+
+func _on_skill_updated(skill_points: int, skill_vnum: int, level: int, mastery: int) -> void:
+	_skill_points = skill_points
+	for sk in _skills:
+		if sk.vnum == skill_vnum:
+			sk.level = level
+			sk.mastery = mastery
+			break
+	if _hud != null:
+		_hud.update_skill(skill_points, skill_vnum, level, mastery)
+
+
+func _on_skill_effect(pkt) -> void:
+	var attacker = _entities.get(pkt.attacker_id)
+	if pkt.attacker_id == _local_id:
+		attacker = _local
+	if attacker != null:
+		attacker.play_attack()
+	if _sfx != null:
+		_sfx.play_hit()
+
+
+func _on_cooldown_set(skill_vnum: int, duration_ms: int) -> void:
+	if _hud != null:
+		_hud.set_skill_cooldown(skill_vnum, duration_ms)
+
+
+func _update_hud_skills() -> void:
+	if _hud == null:
+		return
+	var player_level := 1
+	if _status != null:
+		player_level = _status.level
+	var player_class := 0
+	if enter_packet != null:
+		player_class = int(enter_packet.vnum) / 2
+	_hud.set_skills(_job, _skill_points, _skills, player_level, player_class)
+
+
+func _on_hud_skill_use_requested(vnum: int) -> void:
+	var target_x := _predicted.x
+	var target_y := _predicted.y
+	if _target_id != 0 and _entities.has(_target_id):
+		var target_ent = _entities[_target_id]
+		target_x = target_ent.position.x
+		target_y = target_ent.position.z
+	Net.send_skill_use(vnum, _target_id, target_x, target_y)
+	if _local != null:
+		_local.play_attack()
 
 
 func _show_respawn_ui() -> void:

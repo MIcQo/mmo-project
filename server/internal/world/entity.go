@@ -6,6 +6,7 @@ import (
 
 	"mmo/server/internal/db"
 	"mmo/server/internal/net"
+	"mmo/server/internal/protocol"
 )
 
 // EntityKind discriminates the four things that occupy space in a zone.
@@ -148,6 +149,14 @@ type Entity struct {
 	lastSaveAt     time.Time
 	invisibleUntil time.Time
 
+	// --- skills (Phase 5) ---
+	job          int
+	skillPoints  int
+	skills       map[int]*SkillEntry
+	cooldowns    map[int]time.Time
+	activeBuffs  map[string]ActiveBuff
+	spRegenAccum float32
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32
@@ -189,6 +198,37 @@ type Entity struct {
 	npcType int
 }
 
+// SkillEntry tracks a character's mastery and level for a single skill.
+type SkillEntry struct {
+	Vnum       int
+	Level      int
+	Mastery    int
+	LastReadAt *time.Time
+}
+
+// ActiveBuff tracks a temporary attribute or effect bonus applied by a skill.
+type ActiveBuff struct {
+	SkillVnum int
+	Stat      string
+	Value     int
+	ExpiresAt time.Time
+}
+
+func (e *Entity) skillInfos() []protocol.SkillInfo {
+	if len(e.skills) == 0 {
+		return nil
+	}
+	out := make([]protocol.SkillInfo, 0, len(e.skills))
+	for _, sk := range e.skills {
+		out = append(out, protocol.SkillInfo{
+			Vnum:    uint32(sk.Vnum),
+			Level:   uint8(sk.Level),
+			Mastery: uint8(sk.Mastery),
+		})
+	}
+	return out
+}
+
 // progressState is the live progression an evicted entity hands to the entity
 // that replaces it on a reconnect. See Zone.onEnter for why the row is not
 // re-read instead.
@@ -198,13 +238,22 @@ type progressState struct {
 	exp                                 int64
 	hp, sp                              int
 	version                             int64
+	job                                 int
+	skillPoints                         int
+	skills                              map[int]*SkillEntry
 }
 
 func (e *Entity) progress() progressState {
+	skCopy := make(map[int]*SkillEntry, len(e.skills))
+	for k, v := range e.skills {
+		entry := *v
+		skCopy[k] = &entry
+	}
 	return progressState{
 		x: e.X, y: e.Y, level: e.level, st: e.st, ht: e.ht, dx: e.dx, iq: e.iq,
 		statusPoints: e.statusPoints, exp: e.exp, hp: e.HP, sp: e.sp,
-		version: e.progressVersion,
+		version: e.progressVersion, job: e.job, skillPoints: e.skillPoints,
+		skills: skCopy,
 	}
 }
 

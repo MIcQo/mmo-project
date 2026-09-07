@@ -17,6 +17,9 @@
 extends GameWindow
 
 signal stat_allocated(stat: int)
+signal skill_allocated(vnum: int)
+signal job_selected(job: int)
+signal skill_use_requested(vnum: int)
 
 # Left column of the status block: the four status points, in the original's
 # order. Right column: what each one bought.
@@ -35,10 +38,31 @@ const ATTRIBUTES := [
 
 const TABS := ["Status", "Abilities", "Emotions", "Missions"]
 
+const JOB_NAMES := {
+	1: "Body Warrior",
+	2: "Mental Warrior",
+	3: "Blade Assassin",
+	4: "Archery Assassin",
+	5: "Weapon Sura",
+	6: "Magic Sura",
+	7: "Dragon Shaman",
+	8: "Lightning Shaman",
+}
+
+const SKILL_NAMES := {
+	1: "Three-Way Cut", 2: "Sword Spin", 3: "Berserk", 4: "Aura of the Sword", 5: "Dash",
+	16: "Bash", 17: "Sword Strike", 18: "Strong Body", 19: "Stump", 20: "Tiger Mountain",
+	31: "Ambush", 32: "Fast Attack", 33: "Rolling Dagger", 34: "Stealth", 35: "Poisonous Cloud",
+	46: "Repetitive Shot", 47: "Arrow Shower", 48: "Fire Arrow", 49: "Feather Walk", 50: "Poison Arrow",
+	61: "Finger Strike", 62: "Dragon Swirl", 63: "Enchanted Blade", 64: "Fear", 65: "Enchanted Armor",
+	76: "Dark Strike", 77: "Flame Strike", 78: "Flame Ghost", 79: "Dark Protection", 80: "Spirit Strike",
+	91: "Flying Talisman", 92: "Shooting Dragon", 93: "Dragon's Roar", 94: "Blessing", 95: "Reflect",
+	106: "Lightning Throw", 107: "Lightning Claw", 108: "Lightning Shot", 109: "Cure", 110: "Swiftness",
+}
+
 # What each empty tab is waiting for. Shown faintly rather than left blank, so
 # an empty tab reads as unbuilt rather than as broken.
 const TAB_NOTES := {
-	"Abilities": "Skills are Phase 5.",
 	"Emotions": "Emotions are not scheduled.",
 	"Missions": "Quests are Phase 9.",
 }
@@ -51,6 +75,7 @@ const LABEL_EXP := Color(0.86, 0.30, 0.24)
 @onready var _pages: Control = $Body/Box/Pages
 @onready var _stats: GridContainer = $Body/Box/Pages/Status/Stats
 @onready var _attributes: GridContainer = $Body/Box/Pages/Status/Attributes
+@onready var _abilities: VBoxContainer = $Body/Box/Pages/Abilities
 @onready var _tabs: HBoxContainer = $Body/Box/Tabs
 
 var _progress_values := {}
@@ -60,6 +85,12 @@ var _paired := {}
 var _attribute_values := {}
 var _tab_buttons := {}
 var _current_tab := "Status"
+
+var _job := 0
+var _skill_points := 0
+var _skills: Array = []
+var _player_level := 1
+var _player_class := 0
 
 
 func _window_ready() -> void:
@@ -230,3 +261,120 @@ func set_status(pkt) -> void:
 	_attribute_values["Magic Damage"].text = "-"
 	_attribute_values["Magic Defence"].text = "-"
 	_attribute_values["Evading"].text = "-"
+
+
+func set_skills(job: int, skill_points: int, skills: Array, player_level: int, player_class: int) -> void:
+	_job = job
+	_skill_points = skill_points
+	_skills = skills
+	_player_level = player_level
+	_player_class = player_class
+	_render_abilities()
+
+
+func update_skill(skill_points: int, skill_vnum: int, level: int, mastery: int) -> void:
+	_skill_points = skill_points
+	for sk in _skills:
+		if sk.vnum == skill_vnum:
+			sk.level = level
+			sk.mastery = mastery
+			break
+	_render_abilities()
+
+
+func _render_abilities() -> void:
+	if _abilities == null:
+		return
+	for child in _abilities.get_children():
+		child.queue_free()
+
+	if _job == 0:
+		var title := Label.new()
+		title.add_theme_font_size_override("font_size", 10)
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_abilities.add_child(title)
+
+		if _player_level < 5:
+			title.text = "Specialization unlocks at Lv 5"
+			title.modulate = Color(1, 1, 1, 0.5)
+		else:
+			title.text = "Select Class Tree:"
+			var job1 := _player_class * 2 + 1
+			var job2 := _player_class * 2 + 2
+
+			var b1 := Button.new()
+			b1.text = JOB_NAMES.get(job1, "Tree 1")
+			b1.focus_mode = Control.FOCUS_NONE
+			b1.pressed.connect(func(): job_selected.emit(job1))
+			_abilities.add_child(b1)
+
+			var b2 := Button.new()
+			b2.text = JOB_NAMES.get(job2, "Tree 2")
+			b2.focus_mode = Control.FOCUS_NONE
+			b2.pressed.connect(func(): job_selected.emit(job2))
+			_abilities.add_child(b2)
+		return
+
+	# Header: Job Name and Points
+	var head := HBoxContainer.new()
+	var job_label := Label.new()
+	job_label.text = JOB_NAMES.get(_job, "Specialist")
+	job_label.add_theme_font_size_override("font_size", 9)
+	job_label.add_theme_color_override("font_color", LABEL_LEVEL)
+	job_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(job_label)
+
+	var pts_label := Label.new()
+	pts_label.text = "Pts: %d" % _skill_points
+	pts_label.add_theme_font_size_override("font_size", 9)
+	head.add_child(pts_label)
+	_abilities.add_child(head)
+
+	# Skill List
+	var scroll := ScrollContainer.new()
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var list := VBoxContainer.new()
+	list.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	list.add_theme_constant_override("separation", 2)
+	scroll.add_child(list)
+	_abilities.add_child(scroll)
+
+	for sk in _skills:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 2)
+
+		var name_label := Label.new()
+		name_label.text = SKILL_NAMES.get(sk.vnum, "Skill %d" % sk.vnum)
+		name_label.add_theme_font_size_override("font_size", 8)
+		name_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		row.add_child(name_label)
+
+		var lvl_str := ""
+		if sk.mastery > 0:
+			lvl_str = "M%d" % sk.level
+		else:
+			lvl_str = "%d" % sk.level
+		var lvl_box := _boxed(lvl_str, 20)
+		row.add_child(lvl_box)
+
+		var plus := Button.new()
+		plus.text = "+"
+		plus.disabled = _skill_points <= 0 or sk.mastery > 0 or sk.level >= 20
+		plus.focus_mode = Control.FOCUS_NONE
+		plus.custom_minimum_size = Vector2(14, 13)
+		plus.add_theme_font_size_override("font_size", 8)
+		plus.pressed.connect(func(): skill_allocated.emit(sk.vnum))
+		row.add_child(plus)
+
+		var use_btn := Button.new()
+		use_btn.text = ">"
+		use_btn.tooltip_text = "Cast skill"
+		use_btn.disabled = sk.level == 0 and sk.mastery == 0
+		use_btn.focus_mode = Control.FOCUS_NONE
+		use_btn.custom_minimum_size = Vector2(14, 13)
+		use_btn.add_theme_font_size_override("font_size", 8)
+		use_btn.pressed.connect(func(): skill_use_requested.emit(sk.vnum))
+		row.add_child(use_btn)
+
+		list.add_child(row)

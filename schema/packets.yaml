@@ -104,6 +104,11 @@ structs:
     - {name: vnum, type: u32}
     - {name: price, type: u32}
 
+  SkillInfo:
+    - {name: vnum, type: u32}
+    - {name: level, type: u8}
+    - {name: mastery, type: u8}
+
 packets:
   # ---------------- client -> server ----------------
   - {name: CreateAccount, opcode: 0x0101, dir: c2s, fields: [
@@ -180,6 +185,19 @@ packets:
   - {name: RefineItem, opcode: 0x0111, dir: c2s, fields: [
       {name: slot, type: u16},
       {name: use_scroll, type: bool}]}
+
+  # Phase 5: Skills
+  - {name: SelectJob, opcode: 0x0112, dir: c2s, fields: [
+      {name: job, type: u8}]}
+
+  - {name: AllocSkillPoint, opcode: 0x0113, dir: c2s, fields: [
+      {name: skill_vnum, type: u32}]}
+
+  - {name: SkillUse, opcode: 0x0114, dir: c2s, fields: [
+      {name: skill_vnum, type: u32},
+      {name: target_id, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32}]}
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -405,3 +423,26 @@ packets:
   - {name: ItemRemove, opcode: 0x021C, dir: s2c, fields: [
       {name: window, type: u8, enum: WindowType},
       {name: slot, type: u16}]}
+
+  # Phase 5: Skills
+  - {name: SkillList, opcode: 0x021D, dir: s2c, fields: [
+      {name: job, type: u8},
+      {name: skill_points, type: u16},
+      {name: skills, array: SkillInfo}]}
+
+  - {name: SkillUpdate, opcode: 0x021E, dir: s2c, fields: [
+      {name: skill_points, type: u16},
+      {name: skill_vnum, type: u32},
+      {name: level, type: u8},
+      {name: mastery, type: u8}]}
+
+  - {name: SkillEffect, opcode: 0x021F, dir: s2c, fields: [
+      {name: attacker_id, type: u32},
+      {name: skill_vnum, type: u32},
+      {name: target_id, type: u32},
+      {name: x, type: f32},
+      {name: y, type: f32}]}
+
+  - {name: CooldownSet, opcode: 0x0220, dir: s2c, fields: [
+      {name: skill_vnum, type: u32},
+      {name: cooldown_ms, type: u32}]}

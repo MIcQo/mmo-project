@@ -20,6 +20,9 @@ const OP_NPC_INTERACT := 0x010E
 const OP_SHOP_BUY := 0x010F
 const OP_SHOP_SELL := 0x0110
 const OP_REFINE_ITEM := 0x0111
+const OP_SELECT_JOB := 0x0112
+const OP_ALLOC_SKILL_POINT := 0x0113
+const OP_SKILL_USE := 0x0114
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -48,6 +51,10 @@ const OP_GOLD_UPDATE := 0x0219
 const OP_NPC_DIALOG := 0x021A
 const OP_REFINE_RESULT := 0x021B
 const OP_ITEM_REMOVE := 0x021C
+const OP_SKILL_LIST := 0x021D
+const OP_SKILL_UPDATE := 0x021E
+const OP_SKILL_EFFECT := 0x021F
+const OP_COOLDOWN_SET := 0x0220
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -67,6 +74,9 @@ const OPCODE_NAME := {
 	0x010F: "ShopBuy",
 	0x0110: "ShopSell",
 	0x0111: "RefineItem",
+	0x0112: "SelectJob",
+	0x0113: "AllocSkillPoint",
+	0x0114: "SkillUse",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -95,6 +105,10 @@ const OPCODE_NAME := {
 	0x021A: "NpcDialog",
 	0x021B: "RefineResult",
 	0x021C: "ItemRemove",
+	0x021D: "SkillList",
+	0x021E: "SkillUpdate",
+	0x021F: "SkillEffect",
+	0x0220: "CooldownSet",
 }
 
 # RespawnType
@@ -267,6 +281,21 @@ class ShopItem extends RefCounted:
 	func decode(r: StreamPeerBuffer) -> void:
 		vnum = r.get_u32()
 		price = r.get_u32()
+
+class SkillInfo extends RefCounted:
+	var vnum: int = 0
+	var level: int = 0
+	var mastery: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(vnum)
+		w.put_u8(level)
+		w.put_u8(mastery)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		vnum = r.get_u32()
+		level = r.get_u8()
+		mastery = r.get_u8()
 
 class CreateAccount extends RefCounted:
 	const OPCODE := 0x0101
@@ -539,6 +568,54 @@ class RefineItem extends RefCounted:
 	func decode(r: StreamPeerBuffer) -> void:
 		slot = r.get_u16()
 		use_scroll = r.get_u8() != 0
+
+class SelectJob extends RefCounted:
+	const OPCODE := 0x0112
+	var job: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(job)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		job = r.get_u8()
+
+class AllocSkillPoint extends RefCounted:
+	const OPCODE := 0x0113
+	var skill_vnum: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(skill_vnum)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		skill_vnum = r.get_u32()
+
+class SkillUse extends RefCounted:
+	const OPCODE := 0x0114
+	var skill_vnum: int = 0
+	var target_id: int = 0
+	var x: float = 0.0
+	var y: float = 0.0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(skill_vnum)
+		w.put_u32(target_id)
+		w.put_float(x)
+		w.put_float(y)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		skill_vnum = r.get_u32()
+		target_id = r.get_u32()
+		x = r.get_float()
+		y = r.get_float()
 
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
@@ -1201,6 +1278,95 @@ class ItemRemove extends RefCounted:
 		window = r.get_u8()
 		slot = r.get_u16()
 
+class SkillList extends RefCounted:
+	const OPCODE := 0x021D
+	var job: int = 0
+	var skill_points: int = 0
+	var skills: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(job)
+		w.put_u16(skill_points)
+		w.put_u16(skills.size())
+		for item in skills:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		job = r.get_u8()
+		skill_points = r.get_u16()
+		var n_skills := r.get_u16()
+		skills = []
+		for _i in range(n_skills):
+			var item := Packets.SkillInfo.new()
+			item.decode(r)
+			skills.append(item)
+
+class SkillUpdate extends RefCounted:
+	const OPCODE := 0x021E
+	var skill_points: int = 0
+	var skill_vnum: int = 0
+	var level: int = 0
+	var mastery: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(skill_points)
+		w.put_u32(skill_vnum)
+		w.put_u8(level)
+		w.put_u8(mastery)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		skill_points = r.get_u16()
+		skill_vnum = r.get_u32()
+		level = r.get_u8()
+		mastery = r.get_u8()
+
+class SkillEffect extends RefCounted:
+	const OPCODE := 0x021F
+	var attacker_id: int = 0
+	var skill_vnum: int = 0
+	var target_id: int = 0
+	var x: float = 0.0
+	var y: float = 0.0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(attacker_id)
+		w.put_u32(skill_vnum)
+		w.put_u32(target_id)
+		w.put_float(x)
+		w.put_float(y)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		attacker_id = r.get_u32()
+		skill_vnum = r.get_u32()
+		target_id = r.get_u32()
+		x = r.get_float()
+		y = r.get_float()
+
+class CooldownSet extends RefCounted:
+	const OPCODE := 0x0220
+	var skill_vnum: int = 0
+	var cooldown_ms: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(skill_vnum)
+		w.put_u32(cooldown_ms)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		skill_vnum = r.get_u32()
+		cooldown_ms = r.get_u32()
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -1236,6 +1402,12 @@ static func new_by_opcode(op: int):
 		return Packets.ShopSell.new()
 	elif op == 0x0111:
 		return Packets.RefineItem.new()
+	elif op == 0x0112:
+		return Packets.SelectJob.new()
+	elif op == 0x0113:
+		return Packets.AllocSkillPoint.new()
+	elif op == 0x0114:
+		return Packets.SkillUse.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -1292,4 +1464,12 @@ static func new_by_opcode(op: int):
 		return Packets.RefineResult.new()
 	elif op == 0x021C:
 		return Packets.ItemRemove.new()
+	elif op == 0x021D:
+		return Packets.SkillList.new()
+	elif op == 0x021E:
+		return Packets.SkillUpdate.new()
+	elif op == 0x021F:
+		return Packets.SkillEffect.new()
+	elif op == 0x0220:
+		return Packets.CooldownSet.new()
 	return null

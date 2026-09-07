@@ -191,6 +191,11 @@ func (z *Zone) addPlayer(x, y float32) *Entity {
 	cls := z.data.Current().ClassByID(int(ClassWarrior))
 	e.level = 1
 	e.st, e.ht, e.dx, e.iq = cls.ST, cls.HT, cls.DX, cls.IQ
+	e.skills = make(map[int]*SkillEntry)
+	e.cooldowns = make(map[int]time.Time)
+	e.activeBuffs = make(map[string]ActiveBuff)
+	e.connID = uint64(e.ID)
+	z.byConn[e.connID] = e.ID
 	z.recomputeStats(e)
 	e.HP, e.sp = e.MaxHP, e.maxSP
 	e.cellIdx = z.grid.CellAt(x, y)
@@ -447,6 +452,11 @@ func TestMirroredConstantsAgree(t *testing.T) {
 		t.Fatalf("gamedata.MaxAggroRange is %v but GuaranteedVisionRadius is %d; "+
 			"proximity aggro would be unreliable at the difference",
 			gamedata.MaxAggroRange, GuaranteedVisionRadius)
+	}
+	if gamedata.MaxSkillRadius != float32(GuaranteedVisionRadius) {
+		t.Fatalf("gamedata.MaxSkillRadius is %v but GuaranteedVisionRadius is %d; "+
+			"AoE skills would be unreliable at the difference",
+			gamedata.MaxSkillRadius, GuaranteedVisionRadius)
 	}
 	// A class is appearance / 2, so the model count must be exactly twice the
 	// class count or some appearance resolves to a class that has no row.
@@ -1624,5 +1634,115 @@ func TestBreakingAMetinAwardsItsExp(t *testing.T) {
 	if player.exp != before+int64(proto.Exp) {
 		t.Fatalf("breaking a %d-exp stone moved exp from %d to %d",
 			proto.Exp, before, player.exp)
+	}
+}
+
+func TestSkillRadiusHitsInsideOnly(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.job = 1                                    // Body Warrior
+	player.skills[2] = &SkillEntry{Vnum: 2, Level: 1} // Sword Spin (self_aoe, radius 3.5m)
+	player.sp = 50
+	player.maxSP = 50
+
+	// Mob A at (22, 20) -> distance 2.0 (inside 3.5m)
+	mobA := z.addEntity(KindMob, 1001, 22, 20, 1000)
+	// Mob B at (25, 20) -> distance 5.0 (outside 3.5m)
+	mobB := z.addEntity(KindMob, 1001, 25, 20, 1000)
+
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 2,
+	})
+
+	if mobA.HP >= 1000 {
+		t.Fatalf("mob A inside radius did not take damage: HP=%d", mobA.HP)
+	}
+	if mobB.HP != 1000 {
+		t.Fatalf("mob B outside radius took damage: HP=%d", mobB.HP)
+	}
+}
+
+func TestSkillCooldownRefusesImmediateRecast(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.job = 1
+	player.skills[2] = &SkillEntry{Vnum: 2, Level: 1}
+	player.sp = 100
+	player.maxSP = 100
+
+	mob := z.addEntity(KindMob, 1001, 22, 20, 1000)
+
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 2,
+	})
+	hpAfterFirst := mob.HP
+	if hpAfterFirst >= 1000 {
+		t.Fatalf("first cast did not deal damage: HP=%d", mob.HP)
+	}
+
+	// Immediate second cast must be refused by cooldown
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 2,
+	})
+	if mob.HP != hpAfterFirst {
+		t.Fatalf("second cast during cooldown dealt damage: HP changed from %d to %d", hpAfterFirst, mob.HP)
+	}
+}
+
+func TestSkillSPConsumptionAndChunkyRegen(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.job = 1
+	player.skills[2] = &SkillEntry{Vnum: 2, Level: 1}
+	player.sp = 100
+	player.maxSP = 100
+
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 2,
+	})
+	if player.sp >= 100 {
+		t.Fatalf("skill use did not consume SP: sp=%d", player.sp)
+	}
+	spAfterCast := player.sp
+
+	// Insufficient SP refuses cast
+	player.sp = 0
+	delete(player.cooldowns, 2)
+	mob := z.addEntity(KindMob, 1001, 22, 20, 1000)
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 2,
+	})
+	if mob.HP != 1000 {
+		t.Fatalf("skill cast with 0 SP dealt damage")
+	}
+
+	// Chunky regen after 3s
+	player.sp = spAfterCast
+	z.tickRegen(player, 3.0)
+	if player.sp <= spAfterCast {
+		t.Fatalf("SP did not regenerate after 3s: before=%d after=%d", spAfterCast, player.sp)
+	}
+}
+
+func TestSelfBuffSkillIncreasesStats(t *testing.T) {
+	z := newTestZone(t)
+	player := z.addPlayer(20, 20)
+	player.job = 1
+	player.skills[4] = &SkillEntry{Vnum: 4, Level: 1} // Aura of the Sword (buff, att_grade)
+	player.sp = 100
+	player.maxSP = 100
+	baseAtk := player.stats.AttackMax
+
+	z.onSkillUse(CmdSkillUse{
+		ConnID:    player.connID,
+		SkillVnum: 4,
+	})
+	if player.stats.AttackMax <= baseAtk {
+		t.Fatalf("Aura of the Sword did not increase Attack Damage: base=%d withBuff=%d", baseAtk, player.stats.AttackMax)
 	}
 }

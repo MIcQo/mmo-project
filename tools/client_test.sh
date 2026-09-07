@@ -98,7 +98,7 @@ if [ -z "$CHAR_ID" ]; then
 	echo "client-test: character $CHARNAME was never created -- pass 1 did not reach the world" >&2
 	exit 1
 fi
-psql_do -c "INSERT INTO item_instances (vnum, count, owner_char_id, slot) VALUES ($WEAPON_VNUM, 1, $CHAR_ID, 0)" >/dev/null
+psql_do -c "INSERT INTO item_instances (vnum, count, owner_char_id, \"window\", slot) VALUES ($WEAPON_VNUM, 1, $CHAR_ID, 1, 0)" >/dev/null
 
 # And move the character well away from the spawn safezone before pass 2. The
 # town is map content and must be built in the same place for everybody; it was

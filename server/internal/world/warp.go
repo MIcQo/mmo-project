@@ -165,6 +165,8 @@ func (z *Zone) characterSnapshot(e *Entity, mapID int) db.Character {
 		StatusPoints:    e.statusPoints,
 		SP:              e.sp,
 		MaxSP:           e.maxSP,
+		Job:             e.job,
+		SkillPoints:     e.skillPoints,
 		ProgressVersion: e.progressVersion,
 	}
 }
