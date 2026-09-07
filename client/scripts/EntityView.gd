@@ -138,6 +138,7 @@ const ANIM_DEATH := "Death_A"
 const ANIM_PICKUP := "PickUp"
 
 const DEATH_LINGER := 1.6
+const SPEECH_DURATION := 5.0
 
 # Metin stone dimensions and colour. The shatter is a tween over the same mesh
 # plus a handful of debris cubes -- a stone has no rig, so ANIM_DEATH means
@@ -172,6 +173,7 @@ var _anim: AnimationPlayer
 var _weapon_holder: BoneAttachment3D
 var _weapon_node: Node3D
 var _target_ring: MeshInstance3D
+var _speech_label: Label3D
 
 var _moving := false
 var _dying := false
@@ -514,6 +516,30 @@ func set_invisible(invisible: bool) -> void:
 	# For simplicity, we just toggle visibility of the entire node.
 	# The server will clear this state when the timer expires or the player moves/attacks.
 	self.visible = not invisible
+
+
+func show_speech_bubble(text: String) -> void:
+	if kind == KIND_GROUND or kind == KIND_METIN:
+		return
+	var display := text.substr(0, 60) + ("..." if text.length() > 60 else "")
+	if _speech_label == null:
+		_speech_label = Label3D.new()
+		_speech_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		_speech_label.no_depth_test = true
+		_speech_label.font_size = 28
+		_speech_label.pixel_size = 0.004
+		_speech_label.outline_size = 10
+		_speech_label.position.y = _label_height() + 0.35
+		_speech_label.modulate = Color(1.0, 1.0, 1.0)
+		add_child(_speech_label)
+	_speech_label.text = display
+	_speech_label.visible = true
+	if not is_inside_tree():
+		return
+	var timer := get_tree().create_timer(SPEECH_DURATION)
+	timer.timeout.connect(func():
+		if is_instance_valid(_speech_label):
+			_speech_label.visible = false)
 
 
 func play_attack() -> void:

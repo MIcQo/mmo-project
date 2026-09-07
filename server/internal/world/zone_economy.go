@@ -350,7 +350,23 @@ func (z *Zone) onNpcInteract(c CmdNpcInteract) {
 		return
 	}
 
-	npc := z.slab.Get(EntityID(c.NpcEntityID))
+	target := z.slab.Get(EntityID(c.NpcEntityID))
+	if target != nil && target.Kind == KindPlayer && target.isPrivateShop {
+		if dist2D(player.X, player.Y, target.X, target.Y) > NpcInteractionRange {
+			z.refuse(player, 51, "too far away from shop")
+			return
+		}
+		if player.conn != nil {
+			player.conn.Send(&protocol.PrivateShopDialog{
+				StallID: uint32(target.ID),
+				Title:   target.shopTitle,
+				Items:   target.shopItems,
+			})
+		}
+		return
+	}
+
+	npc := target
 	if npc == nil || npc.Kind != KindNPC {
 		z.refuse(player, 50, "npc not found")
 		return

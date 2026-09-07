@@ -1,0 +1,87 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/TradeDialog.gd" id="1_trade"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="TradeDialog" type="Control"]
+custom_minimum_size = Vector2(360, 260)
+offset_right = 360.0
+offset_bottom = 260.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_trade")
+window_title = "Trade"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Header" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Trading with ..."
+horizontal_alignment = 1
+
+[node name="Columns" type="HBoxContainer" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 8
+
+[node name="MyOffer" type="VBoxContainer" parent="Body/Box/Columns"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="MyLabel" type="Label" parent="Body/Box/Columns/MyOffer"]
+layout_mode = 2
+text = "My Offer"
+horizontal_alignment = 1
+
+[node name="MyItems" type="VBoxContainer" parent="Body/Box/Columns/MyOffer"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="MyGold" type="Label" parent="Body/Box/Columns/MyOffer"]
+layout_mode = 2
+text = "Gold: 0"
+
+[node name="TheirOffer" type="VBoxContainer" parent="Body/Box/Columns"]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="TheirLabel" type="Label" parent="Body/Box/Columns/TheirOffer"]
+layout_mode = 2
+text = "Their Offer"
+horizontal_alignment = 1
+
+[node name="TheirItems" type="VBoxContainer" parent="Body/Box/Columns/TheirOffer"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="TheirGold" type="Label" parent="Body/Box/Columns/TheirOffer"]
+layout_mode = 2
+text = "Gold: 0"
+
+[node name="Buttons" type="HBoxContainer" parent="Body/Box"]
+layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 12
+
+[node name="Lock" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Lock"
+custom_minimum_size = Vector2(70, 28)
+
+[node name="Accept" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Accept"
+custom_minimum_size = Vector2(70, 28)
+
+[node name="Cancel" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Cancel"
+custom_minimum_size = Vector2(70, 28)
+

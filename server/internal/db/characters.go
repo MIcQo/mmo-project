@@ -238,3 +238,14 @@ func UpdateCharacterGold(ctx context.Context, pool *pgxpool.Pool, charID int64, 
 	}
 	return newGold, err
 }
+
+// GetCharacterByName fetches a character row by case-insensitive name.
+func GetCharacterByName(ctx context.Context, pool *pgxpool.Pool, name string) (Character, error) {
+	c, err := scanCharacter(pool.QueryRow(ctx, `
+		SELECT `+characterColumns+`
+		FROM characters WHERE lower(name) = lower($1)`, name))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Character{}, ErrNotFound
+	}
+	return c, err
+}

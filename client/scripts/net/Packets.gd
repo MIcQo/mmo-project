@@ -26,6 +26,26 @@ const OP_SKILL_USE := 0x0114
 const OP_CHANGE_CHANNEL := 0x0115
 const OP_TELEPORT_SELECT := 0x0116
 const OP_DUNGEON_ENTER := 0x0117
+const OP_CHAT_MESSAGE := 0x0118
+const OP_PARTY_INVITE := 0x0119
+const OP_PARTY_INVITE_RESPONSE := 0x011A
+const OP_PARTY_LEAVE := 0x011B
+const OP_PARTY_KICK := 0x011C
+const OP_TRADE_REQUEST := 0x011D
+const OP_TRADE_RESPONSE := 0x011E
+const OP_TRADE_OFFER_ITEM := 0x011F
+const OP_TRADE_SET_GOLD := 0x0120
+const OP_TRADE_LOCK := 0x0121
+const OP_TRADE_ACCEPT := 0x0122
+const OP_TRADE_CANCEL := 0x0123
+const OP_GUILD_CREATE := 0x0124
+const OP_GUILD_INVITE := 0x0125
+const OP_GUILD_INVITE_RESPONSE := 0x0126
+const OP_GUILD_LEAVE := 0x0127
+const OP_GUILD_KICK := 0x0128
+const OP_OPEN_PRIVATE_SHOP := 0x0129
+const OP_BUY_PRIVATE_SHOP_ITEM := 0x012A
+const OP_CLOSE_PRIVATE_SHOP := 0x012B
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -60,6 +80,20 @@ const OP_SKILL_EFFECT := 0x021F
 const OP_COOLDOWN_SET := 0x0220
 const OP_CHANGE_CHANNEL_RESULT := 0x0221
 const OP_DUNGEON_ENTER_RESULT := 0x0222
+const OP_CHAT_BROADCAST := 0x0223
+const OP_PARTY_INVITE_REQ := 0x0224
+const OP_PARTY_UPDATE := 0x0225
+const OP_TRADE_REQUEST_NOTICE := 0x0226
+const OP_TRADE_START := 0x0227
+const OP_TRADE_UPDATE := 0x0228
+const OP_TRADE_LOCK_NOTICE := 0x0229
+const OP_TRADE_ACCEPT_NOTICE := 0x022A
+const OP_TRADE_RESULT := 0x022B
+const OP_GUILD_CREATE_RESULT := 0x022C
+const OP_GUILD_INVITE_NOTICE := 0x022D
+const OP_GUILD_INFO := 0x022E
+const OP_OPEN_PRIVATE_SHOP_RESULT := 0x022F
+const OP_PRIVATE_SHOP_DIALOG := 0x0230
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -85,6 +119,26 @@ const OPCODE_NAME := {
 	0x0115: "ChangeChannel",
 	0x0116: "TeleportSelect",
 	0x0117: "DungeonEnter",
+	0x0118: "ChatMessage",
+	0x0119: "PartyInvite",
+	0x011A: "PartyInviteResponse",
+	0x011B: "PartyLeave",
+	0x011C: "PartyKick",
+	0x011D: "TradeRequest",
+	0x011E: "TradeResponse",
+	0x011F: "TradeOfferItem",
+	0x0120: "TradeSetGold",
+	0x0121: "TradeLock",
+	0x0122: "TradeAccept",
+	0x0123: "TradeCancel",
+	0x0124: "GuildCreate",
+	0x0125: "GuildInvite",
+	0x0126: "GuildInviteResponse",
+	0x0127: "GuildLeave",
+	0x0128: "GuildKick",
+	0x0129: "OpenPrivateShop",
+	0x012A: "BuyPrivateShopItem",
+	0x012B: "ClosePrivateShop",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -119,6 +173,20 @@ const OPCODE_NAME := {
 	0x0220: "CooldownSet",
 	0x0221: "ChangeChannelResult",
 	0x0222: "DungeonEnterResult",
+	0x0223: "ChatBroadcast",
+	0x0224: "PartyInviteReq",
+	0x0225: "PartyUpdate",
+	0x0226: "TradeRequestNotice",
+	0x0227: "TradeStart",
+	0x0228: "TradeUpdate",
+	0x0229: "TradeLockNotice",
+	0x022A: "TradeAcceptNotice",
+	0x022B: "TradeResult",
+	0x022C: "GuildCreateResult",
+	0x022D: "GuildInviteNotice",
+	0x022E: "GuildInfo",
+	0x022F: "OpenPrivateShopResult",
+	0x0230: "PrivateShopDialog",
 }
 
 # RespawnType
@@ -153,6 +221,22 @@ const NPC_TYPE_TELEPORTER := 3
 const TILE_ATTR_BLOCKED := 1
 const TILE_ATTR_WATER := 2
 const TILE_ATTR_SAFEZONE := 4
+
+# ChatType
+const CHAT_TYPE_NORMAL := 0
+const CHAT_TYPE_SHOUT := 1
+const CHAT_TYPE_WHISPER := 2
+const CHAT_TYPE_PARTY := 3
+const CHAT_TYPE_GUILD := 4
+const CHAT_TYPE_NOTICE := 5
+
+# TradeResultCode
+const TRADE_RESULT_CODE_SUCCESS := 0
+const TRADE_RESULT_CODE_CANCELLED := 1
+const TRADE_RESULT_CODE_INVENTORY_FULL := 2
+const TRADE_RESULT_CODE_INSUFFICIENT_GOLD := 3
+const TRADE_RESULT_CODE_DISTANCE_TOO_FAR := 4
+const TRADE_RESULT_CODE_TRADE_ERROR := 5
 
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
@@ -211,6 +295,27 @@ class CharSummary extends RefCounted:
 		y = r.get_float()
 		hp = r.get_32()
 		max_hp = r.get_32()
+
+class GuildMemberInfo extends RefCounted:
+	var char_id: int = 0
+	var name: String = ""
+	var level: int = 0
+	var is_online: bool = false
+	var rank: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(char_id)
+		Packets._put_string(w, name)
+		w.put_u16(level)
+		w.put_u8(1 if is_online else 0)
+		w.put_u8(rank)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		char_id = r.get_u64()
+		name = Packets._get_string(r)
+		level = r.get_u16()
+		is_online = r.get_u8() != 0
+		rank = r.get_u8()
 
 class InvSlot extends RefCounted:
 	var window: int = 0
@@ -281,6 +386,57 @@ class InvSlot extends RefCounted:
 		attr_type4 = r.get_u8()
 		attr_val4 = r.get_32()
 
+class PartyMemberInfo extends RefCounted:
+	var char_id: int = 0
+	var name: String = ""
+	var level: int = 0
+	var hp: int = 0
+	var max_hp: int = 0
+	var map_id: int = 0
+	var is_leader: bool = false
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(char_id)
+		Packets._put_string(w, name)
+		w.put_u16(level)
+		w.put_32(hp)
+		w.put_32(max_hp)
+		w.put_u16(map_id)
+		w.put_u8(1 if is_leader else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		char_id = r.get_u64()
+		name = Packets._get_string(r)
+		level = r.get_u16()
+		hp = r.get_32()
+		max_hp = r.get_32()
+		map_id = r.get_u16()
+		is_leader = r.get_u8() != 0
+
+class PrivateShopItem extends RefCounted:
+	var slot: int = 0
+	var inv_slot: int = 0
+	var vnum: int = 0
+	var count: int = 0
+	var price: int = 0
+	var name: String = ""
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(slot)
+		w.put_u16(inv_slot)
+		w.put_u32(vnum)
+		w.put_u32(count)
+		w.put_u64(price)
+		Packets._put_string(w, name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		slot = r.get_u8()
+		inv_slot = r.get_u16()
+		vnum = r.get_u32()
+		count = r.get_u32()
+		price = r.get_u64()
+		name = Packets._get_string(r)
+
 class ShopItem extends RefCounted:
 	var vnum: int = 0
 	var price: int = 0
@@ -331,6 +487,27 @@ class TeleportDestination extends RefCounted:
 		target_y = r.get_float()
 		min_level = r.get_u16()
 		price = r.get_u32()
+
+class TradeSlotInfo extends RefCounted:
+	var slot: int = 0
+	var vnum: int = 0
+	var count: int = 0
+	var name: String = ""
+	var refine_level: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(slot)
+		w.put_u32(vnum)
+		w.put_u32(count)
+		Packets._put_string(w, name)
+		w.put_u8(refine_level)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		slot = r.get_u8()
+		vnum = r.get_u32()
+		count = r.get_u32()
+		name = Packets._get_string(r)
+		refine_level = r.get_u8()
 
 class CreateAccount extends RefCounted:
 	const OPCODE := 0x0101
@@ -693,6 +870,300 @@ class DungeonEnter extends RefCounted:
 
 	func decode(r: StreamPeerBuffer) -> void:
 		dungeon_vnum = r.get_u32()
+
+class ChatMessage extends RefCounted:
+	const OPCODE := 0x0118
+	var type: int = 0
+	var target_name: String = ""
+	var message: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(type)
+		Packets._put_string(w, target_name)
+		Packets._put_string(w, message)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		type = r.get_u8()
+		target_name = Packets._get_string(r)
+		message = Packets._get_string(r)
+
+class PartyInvite extends RefCounted:
+	const OPCODE := 0x0119
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class PartyInviteResponse extends RefCounted:
+	const OPCODE := 0x011A
+	var inviter_id: int = 0
+	var accept: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(inviter_id)
+		w.put_u8(1 if accept else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		inviter_id = r.get_u64()
+		accept = r.get_u8() != 0
+
+class PartyLeave extends RefCounted:
+	const OPCODE := 0x011B
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
+class PartyKick extends RefCounted:
+	const OPCODE := 0x011C
+	var target_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(target_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_id = r.get_u64()
+
+class TradeRequest extends RefCounted:
+	const OPCODE := 0x011D
+	var target_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(target_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_id = r.get_u32()
+
+class TradeResponse extends RefCounted:
+	const OPCODE := 0x011E
+	var requester_id: int = 0
+	var accept: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(requester_id)
+		w.put_u8(1 if accept else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		requester_id = r.get_u32()
+		accept = r.get_u8() != 0
+
+class TradeOfferItem extends RefCounted:
+	const OPCODE := 0x011F
+	var trade_slot: int = 0
+	var inv_slot: int = 0
+	var count: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(trade_slot)
+		w.put_u16(inv_slot)
+		w.put_u32(count)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		trade_slot = r.get_u8()
+		inv_slot = r.get_u16()
+		count = r.get_u32()
+
+class TradeSetGold extends RefCounted:
+	const OPCODE := 0x0120
+	var gold: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(gold)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		gold = r.get_u64()
+
+class TradeLock extends RefCounted:
+	const OPCODE := 0x0121
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
+class TradeAccept extends RefCounted:
+	const OPCODE := 0x0122
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
+class TradeCancel extends RefCounted:
+	const OPCODE := 0x0123
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
+class GuildCreate extends RefCounted:
+	const OPCODE := 0x0124
+	var name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		name = Packets._get_string(r)
+
+class GuildInvite extends RefCounted:
+	const OPCODE := 0x0125
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class GuildInviteResponse extends RefCounted:
+	const OPCODE := 0x0126
+	var guild_id: int = 0
+	var accept: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(guild_id)
+		w.put_u8(1 if accept else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		guild_id = r.get_u64()
+		accept = r.get_u8() != 0
+
+class GuildLeave extends RefCounted:
+	const OPCODE := 0x0127
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
+class GuildKick extends RefCounted:
+	const OPCODE := 0x0128
+	var target_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(target_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_id = r.get_u64()
+
+class OpenPrivateShop extends RefCounted:
+	const OPCODE := 0x0129
+	var title: String = ""
+	var items: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, title)
+		w.put_u16(items.size())
+		for item in items:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		title = Packets._get_string(r)
+		var n_items := r.get_u16()
+		items = []
+		for _i in range(n_items):
+			var item := Packets.PrivateShopItem.new()
+			item.decode(r)
+			items.append(item)
+
+class BuyPrivateShopItem extends RefCounted:
+	const OPCODE := 0x012A
+	var stall_id: int = 0
+	var slot: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(stall_id)
+		w.put_u8(slot)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		stall_id = r.get_u32()
+		slot = r.get_u8()
+
+class ClosePrivateShop extends RefCounted:
+	const OPCODE := 0x012B
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
 
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
@@ -1495,6 +1966,282 @@ class DungeonEnterResult extends RefCounted:
 		instance_id = r.get_u32()
 		reason = Packets._get_string(r)
 
+class ChatBroadcast extends RefCounted:
+	const OPCODE := 0x0223
+	var type: int = 0
+	var sender_id: int = 0
+	var sender_name: String = ""
+	var message: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(type)
+		w.put_u32(sender_id)
+		Packets._put_string(w, sender_name)
+		Packets._put_string(w, message)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		type = r.get_u8()
+		sender_id = r.get_u32()
+		sender_name = Packets._get_string(r)
+		message = Packets._get_string(r)
+
+class PartyInviteReq extends RefCounted:
+	const OPCODE := 0x0224
+	var inviter_id: int = 0
+	var inviter_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(inviter_id)
+		Packets._put_string(w, inviter_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		inviter_id = r.get_u64()
+		inviter_name = Packets._get_string(r)
+
+class PartyUpdate extends RefCounted:
+	const OPCODE := 0x0225
+	var leader_id: int = 0
+	var members: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(leader_id)
+		w.put_u16(members.size())
+		for item in members:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		leader_id = r.get_u64()
+		var n_members := r.get_u16()
+		members = []
+		for _i in range(n_members):
+			var item := Packets.PartyMemberInfo.new()
+			item.decode(r)
+			members.append(item)
+
+class TradeRequestNotice extends RefCounted:
+	const OPCODE := 0x0226
+	var requester_id: int = 0
+	var requester_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(requester_id)
+		Packets._put_string(w, requester_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		requester_id = r.get_u32()
+		requester_name = Packets._get_string(r)
+
+class TradeStart extends RefCounted:
+	const OPCODE := 0x0227
+	var partner_id: int = 0
+	var partner_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(partner_id)
+		Packets._put_string(w, partner_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		partner_id = r.get_u32()
+		partner_name = Packets._get_string(r)
+
+class TradeUpdate extends RefCounted:
+	const OPCODE := 0x0228
+	var is_partner: bool = false
+	var gold: int = 0
+	var items: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if is_partner else 0)
+		w.put_u64(gold)
+		w.put_u16(items.size())
+		for item in items:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		is_partner = r.get_u8() != 0
+		gold = r.get_u64()
+		var n_items := r.get_u16()
+		items = []
+		for _i in range(n_items):
+			var item := Packets.TradeSlotInfo.new()
+			item.decode(r)
+			items.append(item)
+
+class TradeLockNotice extends RefCounted:
+	const OPCODE := 0x0229
+	var is_partner: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if is_partner else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		is_partner = r.get_u8() != 0
+
+class TradeAcceptNotice extends RefCounted:
+	const OPCODE := 0x022A
+	var is_partner: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if is_partner else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		is_partner = r.get_u8() != 0
+
+class TradeResult extends RefCounted:
+	const OPCODE := 0x022B
+	var code: int = 0
+	var message: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(code)
+		Packets._put_string(w, message)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		code = r.get_u8()
+		message = Packets._get_string(r)
+
+class GuildCreateResult extends RefCounted:
+	const OPCODE := 0x022C
+	var ok: bool = false
+	var reason: String = ""
+	var guild_id: int = 0
+	var guild_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		Packets._put_string(w, reason)
+		w.put_u64(guild_id)
+		Packets._put_string(w, guild_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		reason = Packets._get_string(r)
+		guild_id = r.get_u64()
+		guild_name = Packets._get_string(r)
+
+class GuildInviteNotice extends RefCounted:
+	const OPCODE := 0x022D
+	var guild_id: int = 0
+	var guild_name: String = ""
+	var inviter_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(guild_id)
+		Packets._put_string(w, guild_name)
+		Packets._put_string(w, inviter_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		guild_id = r.get_u64()
+		guild_name = Packets._get_string(r)
+		inviter_name = Packets._get_string(r)
+
+class GuildInfo extends RefCounted:
+	const OPCODE := 0x022E
+	var guild_id: int = 0
+	var name: String = ""
+	var level: int = 0
+	var master_id: int = 0
+	var members: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(guild_id)
+		Packets._put_string(w, name)
+		w.put_u8(level)
+		w.put_u64(master_id)
+		w.put_u16(members.size())
+		for item in members:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		guild_id = r.get_u64()
+		name = Packets._get_string(r)
+		level = r.get_u8()
+		master_id = r.get_u64()
+		var n_members := r.get_u16()
+		members = []
+		for _i in range(n_members):
+			var item := Packets.GuildMemberInfo.new()
+			item.decode(r)
+			members.append(item)
+
+class OpenPrivateShopResult extends RefCounted:
+	const OPCODE := 0x022F
+	var ok: bool = false
+	var reason: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		Packets._put_string(w, reason)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		reason = Packets._get_string(r)
+
+class PrivateShopDialog extends RefCounted:
+	const OPCODE := 0x0230
+	var stall_id: int = 0
+	var title: String = ""
+	var items: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(stall_id)
+		Packets._put_string(w, title)
+		w.put_u16(items.size())
+		for item in items:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		stall_id = r.get_u32()
+		title = Packets._get_string(r)
+		var n_items := r.get_u16()
+		items = []
+		for _i in range(n_items):
+			var item := Packets.PrivateShopItem.new()
+			item.decode(r)
+			items.append(item)
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -1542,6 +2289,46 @@ static func new_by_opcode(op: int):
 		return Packets.TeleportSelect.new()
 	elif op == 0x0117:
 		return Packets.DungeonEnter.new()
+	elif op == 0x0118:
+		return Packets.ChatMessage.new()
+	elif op == 0x0119:
+		return Packets.PartyInvite.new()
+	elif op == 0x011A:
+		return Packets.PartyInviteResponse.new()
+	elif op == 0x011B:
+		return Packets.PartyLeave.new()
+	elif op == 0x011C:
+		return Packets.PartyKick.new()
+	elif op == 0x011D:
+		return Packets.TradeRequest.new()
+	elif op == 0x011E:
+		return Packets.TradeResponse.new()
+	elif op == 0x011F:
+		return Packets.TradeOfferItem.new()
+	elif op == 0x0120:
+		return Packets.TradeSetGold.new()
+	elif op == 0x0121:
+		return Packets.TradeLock.new()
+	elif op == 0x0122:
+		return Packets.TradeAccept.new()
+	elif op == 0x0123:
+		return Packets.TradeCancel.new()
+	elif op == 0x0124:
+		return Packets.GuildCreate.new()
+	elif op == 0x0125:
+		return Packets.GuildInvite.new()
+	elif op == 0x0126:
+		return Packets.GuildInviteResponse.new()
+	elif op == 0x0127:
+		return Packets.GuildLeave.new()
+	elif op == 0x0128:
+		return Packets.GuildKick.new()
+	elif op == 0x0129:
+		return Packets.OpenPrivateShop.new()
+	elif op == 0x012A:
+		return Packets.BuyPrivateShopItem.new()
+	elif op == 0x012B:
+		return Packets.ClosePrivateShop.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -1610,4 +2397,32 @@ static func new_by_opcode(op: int):
 		return Packets.ChangeChannelResult.new()
 	elif op == 0x0222:
 		return Packets.DungeonEnterResult.new()
+	elif op == 0x0223:
+		return Packets.ChatBroadcast.new()
+	elif op == 0x0224:
+		return Packets.PartyInviteReq.new()
+	elif op == 0x0225:
+		return Packets.PartyUpdate.new()
+	elif op == 0x0226:
+		return Packets.TradeRequestNotice.new()
+	elif op == 0x0227:
+		return Packets.TradeStart.new()
+	elif op == 0x0228:
+		return Packets.TradeUpdate.new()
+	elif op == 0x0229:
+		return Packets.TradeLockNotice.new()
+	elif op == 0x022A:
+		return Packets.TradeAcceptNotice.new()
+	elif op == 0x022B:
+		return Packets.TradeResult.new()
+	elif op == 0x022C:
+		return Packets.GuildCreateResult.new()
+	elif op == 0x022D:
+		return Packets.GuildInviteNotice.new()
+	elif op == 0x022E:
+		return Packets.GuildInfo.new()
+	elif op == 0x022F:
+		return Packets.OpenPrivateShopResult.new()
+	elif op == 0x0230:
+		return Packets.PrivateShopDialog.new()
 	return null

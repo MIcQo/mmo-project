@@ -174,6 +174,20 @@ func _ready() -> void:
 	Net.cooldown_set.connect(_on_cooldown_set)
 	Net.channel_changed.connect(_on_channel_changed)
 	Net.dungeon_entered.connect(_on_dungeon_entered)
+	Net.chat_received.connect(_on_chat_received)
+	Net.party_invite_received.connect(_on_party_invite_received)
+	Net.party_updated.connect(_on_party_updated)
+	Net.trade_request_received.connect(_on_trade_request_received)
+	Net.trade_started.connect(_on_trade_started)
+	Net.trade_updated.connect(_on_trade_updated)
+	Net.trade_lock_notified.connect(_on_trade_lock_notified)
+	Net.trade_accept_notified.connect(_on_trade_accept_notified)
+	Net.trade_result_received.connect(_on_trade_result)
+	Net.guild_create_result_received.connect(_on_guild_create_result)
+	Net.guild_invite_received.connect(_on_guild_invite_received)
+	Net.guild_info_received.connect(_on_guild_info_received)
+	Net.open_private_shop_result.connect(_on_open_private_shop_result)
+	Net.private_shop_dialog.connect(_on_private_shop_dialog)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -869,6 +883,11 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ek := event as InputEventKey
+		if ek.keycode == KEY_ENTER or ek.keycode == KEY_KP_ENTER:
+			if _hud != null:
+				_hud.focus_chat()
+				get_viewport().set_input_as_handled()
+				return
 		if ek.keycode >= KEY_1 and ek.keycode <= KEY_4:
 			if _hud != null:
 				_hud.trigger_quickslot(ek.keycode - KEY_1)
@@ -1230,6 +1249,91 @@ func _on_dungeon_entered(ok: bool, instance_id: int, reason: String) -> void:
 		_log("Dungeon enter failed: " + reason, "Server")
 	else:
 		_log("Entered dungeon instance #%d" % instance_id, "Info")
+
+
+# ---------------------------------------------------------------- Phase 7: social events
+
+func _on_chat_received(type: int, sender_id: int, sender_name: String, message: String) -> void:
+	if _hud != null and _hud.chat() != null:
+		_hud.chat().on_chat_received(type, sender_id, sender_name, message)
+	if type == Packets.CHAT_TYPE_NORMAL:
+		var target_view = _entities.get(sender_id)
+		if sender_id == _local_id and _local != null:
+			target_view = _local
+		if target_view != null and target_view.has_method("show_speech_bubble"):
+			target_view.show_speech_bubble(message)
+
+
+func _on_party_invite_received(inviter_id: int, inviter_name: String) -> void:
+	_log("Party invite from %s." % inviter_name, "Info")
+	Net.send_party_invite_response(inviter_id, true)
+
+
+func _on_party_updated(leader_id: int, members: Array) -> void:
+	if _hud != null:
+		_hud.update_party(leader_id, members)
+
+
+func _on_trade_request_received(requester_id: int, requester_name: String) -> void:
+	_log("Trade request from %s." % requester_name, "Info")
+	Net.send_trade_response(requester_id, true)
+
+
+func _on_trade_started(_partner_id: int, partner_name: String) -> void:
+	if _hud != null:
+		_hud.start_trade(partner_name)
+
+
+func _on_trade_updated(is_partner: bool, gold: int, items: Array) -> void:
+	if _hud != null:
+		_hud.update_trade_offer(is_partner, gold, items)
+
+
+func _on_trade_lock_notified(is_partner: bool) -> void:
+	if _hud != null:
+		_hud.on_trade_lock(is_partner)
+
+
+func _on_trade_accept_notified(is_partner: bool) -> void:
+	if _hud != null:
+		_hud.on_trade_accept(is_partner)
+
+
+func _on_trade_result(_code: int, message: String) -> void:
+	if _hud != null:
+		_hud.on_trade_result(_code, message)
+	if not message.is_empty():
+		_log("Trade: " + message, "Info")
+
+
+func _on_guild_create_result(ok: bool, reason: String, _guild_id: int, guild_name: String) -> void:
+	if ok:
+		_log("Guild '%s' created!" % guild_name, "Info")
+	else:
+		_log("Guild create failed: " + reason, "Server")
+
+
+func _on_guild_invite_received(guild_id: int, guild_name: String, inviter_name: String) -> void:
+	_log("%s invited you to guild '%s'." % [inviter_name, guild_name], "Info")
+	Net.send_guild_invite_response(guild_id, true)
+
+
+func _on_guild_info_received(_guild_id: int, guild_name: String, level: int, _master_id: int, members: Array) -> void:
+	_log("Guild '%s' (Lv %d): %d members" % [guild_name, level, members.size()], "Guild")
+
+
+func _on_open_private_shop_result(ok: bool, reason: String) -> void:
+	if ok:
+		_log("Private shop opened.", "Info")
+	else:
+		_log("Private shop error: " + reason, "Server")
+
+
+func _on_private_shop_dialog(stall_id: int, title: String, items: Array) -> void:
+	_log("Private shop: %s (%d items)" % [title, items.size()], "Info")
+	if _hud != null:
+		_hud.open_shop(stall_id, title, items)
+
 
 
 # ---------------------------------------------------------------- helpers

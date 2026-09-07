@@ -406,20 +406,30 @@ collision maps. Adding a field map is a content change.
 4. `TestDynamicDungeonAndKill9Recovery`: Player enters private instance via `DungeonEnter`; instance ID persisted to Postgres; server terminated with `kill -9`; on reconnect, character safely self-heals to Map 1 safezone `(128, 128)` in database and world.
 5. `make client-test`: Headless client traverses warps across maps with clean rendering, HUD, and navigation graphs.
 
-### Phase 7 — Social: chat, party, guild, trade, private shops
+### Phase 7 — Social: chat, party, guild, trade, private shops — **done**
 
 Chat is small and enormously humanising — general, shout, whisper, party, guild,
-empire, with a bubble above the speaker's head. Party (shared EXP, leader roles
-granting party-wide bonuses) and guild (creation, levels, guild skills, guild
-war) follow. Player-to-player trade and private vendor shops are item
-transactions and use the same committed-then-announced rule as pickup — a trade
-window that shows an item before the transaction commits is a duping bug waiting
-to be found.
+notice, with a bubble above the speaker's head. Party (shared EXP, leader roles
+granting party-wide bonuses) and guild (creation, levels, roster) follow.
+Player-to-player trade and private vendor shops are item transactions and use
+the same committed-then-announced rule as pickup — a trade window that shows
+an item before the transaction commits is a duping bug waiting to be found.
 
-**Redis stops being cache-only here** if channels run in separate processes:
-whisper routing, guild presence and cross-channel party need pub/sub. That is a
-real change in what losing Redis costs, and it should be a deliberate decision
-rather than a drift.
+| Item | Detail | Landed as |
+|---|---|---|
+| Migration `0008` | Guilds and memberships. | `server/migrations/0008_social_phase7.sql` adds `guilds` table, `guild_members` table (`char_id`, `guild_id`, `role`, `joined_at`), and `characters.guild_id` with foreign keys and indexes. |
+| DB Layer | ACID atomic trade and guild management. | `server/internal/db/trade.go`: `ExecuteTrade` with deterministic `FOR UPDATE` lock order preventing deadlocks, detach-before-reassign preventing unique constraint collisions, and `BuyPrivateShopItem`. `server/internal/db/guild.go`: `CreateGuild`, `AddGuildMember`, `RemoveGuildMember`, `DisbandGuild`, `LoadGuild`. |
+| Social Coordinator | Cross-zone and cross-channel routing. | `server/internal/game/social.go`: `SocialCoordinator` managing online players, chat routing (Normal AoI, Shout channel-wide, Whisper 1:1, Party, Guild, Notice) with rate limiting, party lifecycle (max 8 members, leader migration, auto-disband), trade state machine (request, distance check, offers, mutual lock/accept, commit, zone inventory rehydrate), and guild operations. |
+| Zone / Combat | Party EXP sharing and safezone checks. | `server/internal/world/zone.go` & `zone_combat.go`: `awardExp` refactored for party EXP sharing (+12% bonus per additional member within `PartyShareDistance` = 35.0 units); `CmdTradeCheckDistance`, `CmdTradeApply`, `CmdOpenPrivateShop` (safezone check and move immobilization), `CmdClosePrivateShop`. |
+| Schema | Social packets and enums. | `ChatType`, `TradeResultCode`, structs (`PartyMemberInfo`, `TradeSlotInfo`, `GuildMemberInfo`, `PrivateShopItem`), c2s packets (0x0118–0x012B), s2c packets (0x0223–0x0230). |
+| Client UI | Chat, speech bubbles, party frame, trade window. | `ChatLog.gd` (input line enabled, Enter focus, channel tabs with colors, prefixes `!` shout, `/w` whisper, `#` party, `%` guild), `EntityView.gd` (3D overhead speech bubbles), `PartyFrame.tscn` (member list with leader star `★` and HP bars), `TradeDialog.tscn` (bilateral offers, mutual lock/accept, focus-mode safe for Space attack key). |
+
+**Acceptance (e2e):** `TestPhase7SocialAcceptance` verifies:
+1. Normal chat AoI broadcast between nearby players; direct 1:1 whisper delivery.
+2. Party invite, acceptance, mutual `PartyUpdate` broadcast, and party chat isolation.
+3. Bilateral trade request, accept, gold offer, mutual lock, mutual accept, atomic `ExecuteTrade` execution, and `TradeResult` success.
+4. Guild creation (level 40 + Yang cost check), invite, acceptance, and `GuildInfo` synchronization.
+5. Headless client smoke test (`make client-test`) passes cleanly across all maps with all UI components integrated.
 
 ---
 

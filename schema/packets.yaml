@@ -67,6 +67,26 @@ enums:
       {name: water, value: 2},
       {name: safezone, value: 4}]}
 
+  # ChatType: normal (0), shout (1), whisper (2), party (3), guild (4), notice (5)
+  - {name: ChatType, values: [
+      {name: normal, value: 0},
+      {name: shout, value: 1},
+      {name: whisper, value: 2},
+      {name: party, value: 3},
+      {name: guild, value: 4},
+      {name: notice, value: 5}]}
+
+  # TradeResultCode: success (0), cancelled (1), inventory_full (2), insufficient_gold (3), distance_too_far (4), trade_error (5)
+  - {name: TradeResultCode, values: [
+      {name: success, value: 0},
+      {name: cancelled, value: 1},
+      {name: inventory_full, value: 2},
+      {name: insufficient_gold, value: 3},
+      {name: distance_too_far, value: 4},
+      {name: trade_error, value: 5}]}
+
+
+
 structs:
   CharSummary:
     - {name: id, type: u64}
@@ -117,6 +137,39 @@ structs:
     - {name: target_y, type: f32}
     - {name: min_level, type: u16}
     - {name: price, type: u32}
+
+  # Phase 7: Social structs
+  PartyMemberInfo:
+    - {name: char_id, type: u64}
+    - {name: name, type: string}
+    - {name: level, type: u16}
+    - {name: hp, type: i32}
+    - {name: max_hp, type: i32}
+    - {name: map_id, type: u16}
+    - {name: is_leader, type: bool}
+
+  TradeSlotInfo:
+    - {name: slot, type: u8}
+    - {name: vnum, type: u32}
+    - {name: count, type: u32}
+    - {name: name, type: string}
+    - {name: refine_level, type: u8}
+
+  GuildMemberInfo:
+    - {name: char_id, type: u64}
+    - {name: name, type: string}
+    - {name: level, type: u16}
+    - {name: is_online, type: bool}
+    - {name: rank, type: u8}
+
+  PrivateShopItem:
+    - {name: slot, type: u8}
+    - {name: inv_slot, type: u16}
+    - {name: vnum, type: u32}
+    - {name: count, type: u32}
+    - {name: price, type: u64}
+    - {name: name, type: string}
+
 
 packets:
   # ---------------- client -> server ----------------
@@ -218,6 +271,70 @@ packets:
 
   - {name: DungeonEnter, opcode: 0x0117, dir: c2s, fields: [
       {name: dungeon_vnum, type: u32}]}
+
+  # Phase 7: Social
+  - {name: ChatMessage, opcode: 0x0118, dir: c2s, fields: [
+      {name: type, type: u8, enum: ChatType},
+      {name: target_name, type: string},
+      {name: message, type: string}]}
+
+  - {name: PartyInvite, opcode: 0x0119, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: PartyInviteResponse, opcode: 0x011A, dir: c2s, fields: [
+      {name: inviter_id, type: u64},
+      {name: accept, type: bool}]}
+
+  - {name: PartyLeave, opcode: 0x011B, dir: c2s, fields: []}
+
+  - {name: PartyKick, opcode: 0x011C, dir: c2s, fields: [
+      {name: target_id, type: u64}]}
+
+  - {name: TradeRequest, opcode: 0x011D, dir: c2s, fields: [
+      {name: target_id, type: u32}]}
+
+  - {name: TradeResponse, opcode: 0x011E, dir: c2s, fields: [
+      {name: requester_id, type: u32},
+      {name: accept, type: bool}]}
+
+  - {name: TradeOfferItem, opcode: 0x011F, dir: c2s, fields: [
+      {name: trade_slot, type: u8},
+      {name: inv_slot, type: u16},
+      {name: count, type: u32}]}
+
+  - {name: TradeSetGold, opcode: 0x0120, dir: c2s, fields: [
+      {name: gold, type: u64}]}
+
+  - {name: TradeLock, opcode: 0x0121, dir: c2s, fields: []}
+
+  - {name: TradeAccept, opcode: 0x0122, dir: c2s, fields: []}
+
+  - {name: TradeCancel, opcode: 0x0123, dir: c2s, fields: []}
+
+  - {name: GuildCreate, opcode: 0x0124, dir: c2s, fields: [
+      {name: name, type: string}]}
+
+  - {name: GuildInvite, opcode: 0x0125, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: GuildInviteResponse, opcode: 0x0126, dir: c2s, fields: [
+      {name: guild_id, type: u64},
+      {name: accept, type: bool}]}
+
+  - {name: GuildLeave, opcode: 0x0127, dir: c2s, fields: []}
+
+  - {name: GuildKick, opcode: 0x0128, dir: c2s, fields: [
+      {name: target_id, type: u64}]}
+
+  - {name: OpenPrivateShop, opcode: 0x0129, dir: c2s, fields: [
+      {name: title, type: string},
+      {name: items, array: PrivateShopItem}]}
+
+  - {name: BuyPrivateShopItem, opcode: 0x012A, dir: c2s, fields: [
+      {name: stall_id, type: u32},
+      {name: slot, type: u8}]}
+
+  - {name: ClosePrivateShop, opcode: 0x012B, dir: c2s, fields: []}
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -479,3 +596,69 @@ packets:
       {name: ok, type: bool},
       {name: instance_id, type: u32},
       {name: reason, type: string}]}
+
+  # Phase 7: Social
+  - {name: ChatBroadcast, opcode: 0x0223, dir: s2c, fields: [
+      {name: type, type: u8, enum: ChatType},
+      {name: sender_id, type: u32},
+      {name: sender_name, type: string},
+      {name: message, type: string}]}
+
+  - {name: PartyInviteReq, opcode: 0x0224, dir: s2c, fields: [
+      {name: inviter_id, type: u64},
+      {name: inviter_name, type: string}]}
+
+  - {name: PartyUpdate, opcode: 0x0225, dir: s2c, fields: [
+      {name: leader_id, type: u64},
+      {name: members, array: PartyMemberInfo}]}
+
+  - {name: TradeRequestNotice, opcode: 0x0226, dir: s2c, fields: [
+      {name: requester_id, type: u32},
+      {name: requester_name, type: string}]}
+
+  - {name: TradeStart, opcode: 0x0227, dir: s2c, fields: [
+      {name: partner_id, type: u32},
+      {name: partner_name, type: string}]}
+
+  - {name: TradeUpdate, opcode: 0x0228, dir: s2c, fields: [
+      {name: is_partner, type: bool},
+      {name: gold, type: u64},
+      {name: items, array: TradeSlotInfo}]}
+
+  - {name: TradeLockNotice, opcode: 0x0229, dir: s2c, fields: [
+      {name: is_partner, type: bool}]}
+
+  - {name: TradeAcceptNotice, opcode: 0x022A, dir: s2c, fields: [
+      {name: is_partner, type: bool}]}
+
+  - {name: TradeResult, opcode: 0x022B, dir: s2c, fields: [
+      {name: code, type: u8, enum: TradeResultCode},
+      {name: message, type: string}]}
+
+  - {name: GuildCreateResult, opcode: 0x022C, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: reason, type: string},
+      {name: guild_id, type: u64},
+      {name: guild_name, type: string}]}
+
+  - {name: GuildInviteNotice, opcode: 0x022D, dir: s2c, fields: [
+      {name: guild_id, type: u64},
+      {name: guild_name, type: string},
+      {name: inviter_name, type: string}]}
+
+  - {name: GuildInfo, opcode: 0x022E, dir: s2c, fields: [
+      {name: guild_id, type: u64},
+      {name: name, type: string},
+      {name: level, type: u8},
+      {name: master_id, type: u64},
+      {name: members, array: GuildMemberInfo}]}
+
+  - {name: OpenPrivateShopResult, opcode: 0x022F, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: reason, type: string}]}
+
+  - {name: PrivateShopDialog, opcode: 0x0230, dir: s2c, fields: [
+      {name: stall_id, type: u32},
+      {name: title, type: string},
+      {name: items, array: PrivateShopItem}]}
+

@@ -31,6 +31,8 @@ const ChatLogScene := preload("res://scenes/ui/ChatLog.tscn")
 const ShopDialogScene := preload("res://scenes/ui/ShopDialog.tscn")
 const RefineDialogScene := preload("res://scenes/ui/RefineDialog.tscn")
 const TeleportDialogScene := preload("res://scenes/ui/TeleportDialog.tscn")
+const TradeDialogScene := preload("res://scenes/ui/TradeDialog.tscn")
+const PartyFrameScene := preload("res://scenes/ui/PartyFrame.tscn")
 
 signal stat_allocated(stat: int)
 signal respawn_requested(type: int)
@@ -72,6 +74,8 @@ var _equipment_window: GameWindow = null
 var _shop_dialog: GameWindow = null
 var _refine_dialog: GameWindow = null
 var _teleport_dialog: GameWindow = null
+var _trade_dialog: GameWindow = null
+var _party_frame: Control = null
 var _big_map: GameWindow = null
 var _chat: GameWindow = null
 var _respawn_dialog: Control = null
@@ -144,6 +148,9 @@ func _ready() -> void:
 	_teleport_dialog.teleport_requested.connect(func(npc_id: int, destination_index: int):
 		teleport_requested.emit(npc_id, destination_index)
 	)
+	_trade_dialog = _add_window(TradeDialogScene)
+	_party_frame = PartyFrameScene.instantiate()
+	_root.add_child(_party_frame)
 	_big_map = _add_window(BigMapScene)
 	_chat = _add_window(ChatLogScene)
 	# Chat is the one window the reference leaves open by default.
@@ -436,6 +443,43 @@ func open_teleport(id: int, npc_name: String, destinations: Array) -> void:
 		_teleport_dialog.open_teleport(id, npc_name, destinations)
 
 
+func start_trade(partner_name: String) -> void:
+	if _trade_dialog != null:
+		_trade_dialog.start_trade(partner_name)
+
+
+func update_trade_offer(is_partner: bool, gold: int, items: Array) -> void:
+	if _trade_dialog != null:
+		_trade_dialog.update_offer(is_partner, gold, items)
+
+
+func on_trade_lock(is_partner: bool) -> void:
+	if _trade_dialog != null:
+		_trade_dialog.on_lock(is_partner)
+
+
+func on_trade_accept(is_partner: bool) -> void:
+	if _trade_dialog != null:
+		_trade_dialog.on_accept(is_partner)
+
+
+func on_trade_result(code: int, message: String) -> void:
+	if _trade_dialog != null:
+		_trade_dialog.on_result(code, message)
+
+
+func update_party(leader_id: int, members: Array) -> void:
+	if _party_frame != null:
+		_party_frame.update_party(leader_id, members)
+
+
+func focus_chat() -> void:
+	if _chat != null:
+		if not _chat.visible:
+			_chat.visible = true
+		_chat.focus_input()
+
+
 func set_skills(job: int, skill_points: int, skills: Array, player_level: int, player_class: int) -> void:
 	if _character_window != null:
 		_character_window.set_skills(job, skill_points, skills, player_level, player_class)
@@ -559,6 +603,7 @@ func window(name: String) -> GameWindow:
 		"equipment": return _equipment_window
 		"big_map": return _big_map
 		"chat": return _chat
+		"trade": return _trade_dialog
 	return null
 
 

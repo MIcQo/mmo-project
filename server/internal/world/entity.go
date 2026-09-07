@@ -157,6 +157,15 @@ type Entity struct {
 	activeBuffs  map[string]ActiveBuff
 	spRegenAccum float32
 
+	// --- social (Phase 7) ---
+	partyID       uint64
+	partyLeaderID int64
+	guildID       int64
+	guildName     string
+	isPrivateShop bool
+	shopTitle     string
+	shopItems     []protocol.PrivateShopItem
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32

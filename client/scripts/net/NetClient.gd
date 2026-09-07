@@ -49,6 +49,22 @@ signal cooldown_set(skill_vnum: int, cooldown_ms: int)
 signal channel_changed(ok: bool, channel: int, reason: String)
 signal dungeon_entered(ok: bool, instance_id: int, reason: String)
 
+signal chat_received(type: int, sender_id: int, sender_name: String, message: String)
+signal party_invite_received(inviter_id: int, inviter_name: String)
+signal party_updated(leader_id: int, members: Array)
+signal trade_request_received(requester_id: int, requester_name: String)
+signal trade_started(partner_id: int, partner_name: String)
+signal trade_updated(is_partner: bool, gold: int, items: Array)
+signal trade_lock_notified(is_partner: bool)
+signal trade_accept_notified(is_partner: bool)
+signal trade_result_received(code: int, message: String)
+signal guild_create_result_received(ok: bool, reason: String, guild_id: int, guild_name: String)
+signal guild_invite_received(guild_id: int, guild_name: String, inviter_name: String)
+signal guild_info_received(guild_id: int, name: String, level: int, master_id: int, members: Array)
+signal open_private_shop_result(ok: bool, reason: String)
+signal private_shop_dialog(stall_id: int, title: String, items: Array)
+
+
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
 # arrives before the world scene that would consume it exists. The signal is
@@ -338,11 +354,40 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			channel_changed.emit(pkt.ok, pkt.channel, pkt.reason)
 		Packets.OP_DUNGEON_ENTER_RESULT:
 			dungeon_entered.emit(pkt.ok, pkt.instance_id, pkt.reason)
+		Packets.OP_CHAT_BROADCAST:
+			chat_received.emit(pkt.type, pkt.sender_id, pkt.sender_name, pkt.message)
+		Packets.OP_PARTY_INVITE_REQ:
+			party_invite_received.emit(pkt.inviter_id, pkt.inviter_name)
+		Packets.OP_PARTY_UPDATE:
+			party_updated.emit(pkt.leader_id, pkt.members)
+		Packets.OP_TRADE_REQUEST_NOTICE:
+			trade_request_received.emit(pkt.requester_id, pkt.requester_name)
+		Packets.OP_TRADE_START:
+			trade_started.emit(pkt.partner_id, pkt.partner_name)
+		Packets.OP_TRADE_UPDATE:
+			trade_updated.emit(pkt.is_partner, pkt.gold, pkt.items)
+		Packets.OP_TRADE_LOCK_NOTICE:
+			trade_lock_notified.emit(pkt.is_partner)
+		Packets.OP_TRADE_ACCEPT_NOTICE:
+			trade_accept_notified.emit(pkt.is_partner)
+		Packets.OP_TRADE_RESULT:
+			trade_result_received.emit(pkt.code, pkt.message)
+		Packets.OP_GUILD_CREATE_RESULT:
+			guild_create_result_received.emit(pkt.ok, pkt.reason, pkt.guild_id, pkt.guild_name)
+		Packets.OP_GUILD_INVITE_NOTICE:
+			guild_invite_received.emit(pkt.guild_id, pkt.guild_name, pkt.inviter_name)
+		Packets.OP_GUILD_INFO:
+			guild_info_received.emit(pkt.guild_id, pkt.name, pkt.level, pkt.master_id, pkt.members)
+		Packets.OP_OPEN_PRIVATE_SHOP_RESULT:
+			open_private_shop_result.emit(pkt.ok, pkt.reason)
+		Packets.OP_PRIVATE_SHOP_DIALOG:
+			private_shop_dialog.emit(pkt.stall_id, pkt.title, pkt.items)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
 		Packets.OP_SERVER_ERROR:
 			server_error.emit(pkt.code, pkt.message)
+
 
 
 # ---------------------------------------------------------------- collision grid
@@ -507,4 +552,122 @@ func send_dungeon_enter(dungeon_vnum: int) -> void:
 	pkt.dungeon_vnum = dungeon_vnum
 	send(pkt)
 
+
+# ---------------------------------------------------------------- Phase 7: social
+
+func send_chat_message(type: int, target_name: String, message: String) -> void:
+	var pkt := Packets.ChatMessage.new()
+	pkt.type = type
+	pkt.target_name = target_name
+	pkt.message = message
+	send(pkt)
+
+
+func send_party_invite(target_name: String) -> void:
+	var pkt := Packets.PartyInvite.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_party_invite_response(inviter_id: int, accept: bool) -> void:
+	var pkt := Packets.PartyInviteResponse.new()
+	pkt.inviter_id = inviter_id
+	pkt.accept = accept
+	send(pkt)
+
+
+func send_party_leave() -> void:
+	send(Packets.PartyLeave.new())
+
+
+func send_party_kick(target_id: int) -> void:
+	var pkt := Packets.PartyKick.new()
+	pkt.target_id = target_id
+	send(pkt)
+
+
+func send_trade_request(target_id: int) -> void:
+	var pkt := Packets.TradeRequest.new()
+	pkt.target_id = target_id
+	send(pkt)
+
+
+func send_trade_response(requester_id: int, accept: bool) -> void:
+	var pkt := Packets.TradeResponse.new()
+	pkt.requester_id = requester_id
+	pkt.accept = accept
+	send(pkt)
+
+
+func send_trade_offer_item(trade_slot: int, inv_slot: int, count: int) -> void:
+	var pkt := Packets.TradeOfferItem.new()
+	pkt.trade_slot = trade_slot
+	pkt.inv_slot = inv_slot
+	pkt.count = count
+	send(pkt)
+
+
+func send_trade_set_gold(gold: int) -> void:
+	var pkt := Packets.TradeSetGold.new()
+	pkt.gold = gold
+	send(pkt)
+
+
+func send_trade_lock() -> void:
+	send(Packets.TradeLock.new())
+
+
+func send_trade_accept() -> void:
+	send(Packets.TradeAccept.new())
+
+
+func send_trade_cancel() -> void:
+	send(Packets.TradeCancel.new())
+
+
+func send_guild_create(guild_name: String) -> void:
+	var pkt := Packets.GuildCreate.new()
+	pkt.name = guild_name
+	send(pkt)
+
+
+func send_guild_invite(target_name: String) -> void:
+	var pkt := Packets.GuildInvite.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_guild_invite_response(guild_id: int, accept: bool) -> void:
+	var pkt := Packets.GuildInviteResponse.new()
+	pkt.guild_id = guild_id
+	pkt.accept = accept
+	send(pkt)
+
+
+func send_guild_leave() -> void:
+	send(Packets.GuildLeave.new())
+
+
+func send_guild_kick(target_id: int) -> void:
+	var pkt := Packets.GuildKick.new()
+	pkt.target_id = target_id
+	send(pkt)
+
+
+func send_open_private_shop(title: String, items: Array) -> void:
+	var pkt := Packets.OpenPrivateShop.new()
+	pkt.title = title
+	pkt.items = items
+	send(pkt)
+
+
+func send_buy_private_shop_item(stall_id: int, slot: int) -> void:
+	var pkt := Packets.BuyPrivateShopItem.new()
+	pkt.stall_id = stall_id
+	pkt.slot = slot
+	send(pkt)
+
+
+func send_close_private_shop() -> void:
+	send(Packets.ClosePrivateShop.new())
 

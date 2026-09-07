@@ -5,15 +5,12 @@
 # input line. All seven tabs are here because the tab row is what the window
 # looks like, and because they are exactly where Phase 7's chat lands.
 #
-# Only Info and Server carry traffic in this game: Info is everything the client
-# says about itself ("Picked up X", "There is no way through there") and Server
-# is what the server refuses. The other five filter to nothing, which is honest
-# -- selecting Guild in a game with no guilds should show an empty log, not
-# somebody else's messages.
-#
-# The input line is disabled for the same reason: there is no c2s chat packet to
-# send, and a text box that swallows what you type would be worse than one that
-# says why it cannot.
+# Chat prefixes for sending:
+#   (none) -> normal chat (AoI broadcast)
+#   !      -> shout (channel-wide)
+#   /w Name msg -> whisper to Name
+#   #      -> party chat
+#   %      -> guild chat
 extends GameWindow
 
 # Wiki colours: white normal, blue group, yellow guild and server, green call,
@@ -35,6 +32,7 @@ const VISIBLE_LINES := 6
 
 @onready var _channels: HBoxContainer = $Body/Box/Channels
 @onready var _lines: VBoxContainer = $Body/Box/Lines
+@onready var _input: LineEdit = $Body/Box/Input
 
 # Every line ever logged, as {channel, text}. Filtering is a redraw over this
 # rather than seven separate buffers, so switching tabs shows history rather
@@ -59,6 +57,10 @@ func _window_ready() -> void:
 		label.add_theme_font_size_override("font_size", 10)
 		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_lines.add_child(label)
+
+	_input.editable = true
+	_input.placeholder_text = "Enter message..."
+	_input.text_submitted.connect(_on_input_submitted)
 
 	_select("Normal")
 
@@ -98,3 +100,68 @@ func _refresh() -> void:
 		var entry: Dictionary = shown[i - offset]
 		label.text = entry.text
 		label.modulate = CHANNEL_COLOURS.get(entry.channel, Color.WHITE)
+
+
+# ---------------------------------------------------------------- chat input
+
+func _on_input_submitted(text: String) -> void:
+	text = text.strip_edges()
+	if text.is_empty():
+		return
+	_input.clear()
+
+	if text.begins_with("!"):
+		var msg := text.substr(1).strip_edges()
+		if not msg.is_empty():
+			Net.send_chat_message(Packets.CHAT_TYPE_SHOUT, "", msg)
+	elif text.begins_with("/w ") or text.begins_with("/W "):
+		var rest := text.substr(3).strip_edges()
+		var space := rest.find(" ")
+		if space > 0:
+			var target := rest.substr(0, space)
+			var msg := rest.substr(space + 1).strip_edges()
+			if not msg.is_empty():
+				Net.send_chat_message(Packets.CHAT_TYPE_WHISPER, target, msg)
+		else:
+			log_line("Usage: /w <name> <message>", "Server")
+	elif text.begins_with("#"):
+		var msg := text.substr(1).strip_edges()
+		if not msg.is_empty():
+			Net.send_chat_message(Packets.CHAT_TYPE_PARTY, "", msg)
+	elif text.begins_with("%"):
+		var msg := text.substr(1).strip_edges()
+		if not msg.is_empty():
+			Net.send_chat_message(Packets.CHAT_TYPE_GUILD, "", msg)
+	else:
+		Net.send_chat_message(Packets.CHAT_TYPE_NORMAL, "", text)
+
+
+func on_chat_received(type: int, sender_id: int, sender_name: String, message: String) -> void:
+	var channel := "Normal"
+	var formatted := ""
+	match type:
+		Packets.CHAT_TYPE_NORMAL:
+			channel = "Normal"
+			formatted = "%s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_SHOUT:
+			channel = "Throw"
+			formatted = "[Shout] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_WHISPER:
+			channel = "Call"
+			formatted = "[From %s]: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_PARTY:
+			channel = "Group"
+			formatted = "[Party] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_GUILD:
+			channel = "Guild"
+			formatted = "[Guild] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_NOTICE:
+			channel = "Server"
+			formatted = "[Notice] %s" % message
+		_:
+			formatted = "%s: %s" % [sender_name, message]
+	log_line(formatted, channel)
+
+
+func focus_input() -> void:
+	_input.grab_focus()

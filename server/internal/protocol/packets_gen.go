@@ -27,6 +27,26 @@ const (
 	OpChangeChannel         uint16 = 0x0115
 	OpTeleportSelect        uint16 = 0x0116
 	OpDungeonEnter          uint16 = 0x0117
+	OpChatMessage           uint16 = 0x0118
+	OpPartyInvite           uint16 = 0x0119
+	OpPartyInviteResponse   uint16 = 0x011A
+	OpPartyLeave            uint16 = 0x011B
+	OpPartyKick             uint16 = 0x011C
+	OpTradeRequest          uint16 = 0x011D
+	OpTradeResponse         uint16 = 0x011E
+	OpTradeOfferItem        uint16 = 0x011F
+	OpTradeSetGold          uint16 = 0x0120
+	OpTradeLock             uint16 = 0x0121
+	OpTradeAccept           uint16 = 0x0122
+	OpTradeCancel           uint16 = 0x0123
+	OpGuildCreate           uint16 = 0x0124
+	OpGuildInvite           uint16 = 0x0125
+	OpGuildInviteResponse   uint16 = 0x0126
+	OpGuildLeave            uint16 = 0x0127
+	OpGuildKick             uint16 = 0x0128
+	OpOpenPrivateShop       uint16 = 0x0129
+	OpBuyPrivateShopItem    uint16 = 0x012A
+	OpClosePrivateShop      uint16 = 0x012B
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -61,6 +81,20 @@ const (
 	OpCooldownSet           uint16 = 0x0220
 	OpChangeChannelResult   uint16 = 0x0221
 	OpDungeonEnterResult    uint16 = 0x0222
+	OpChatBroadcast         uint16 = 0x0223
+	OpPartyInviteReq        uint16 = 0x0224
+	OpPartyUpdate           uint16 = 0x0225
+	OpTradeRequestNotice    uint16 = 0x0226
+	OpTradeStart            uint16 = 0x0227
+	OpTradeUpdate           uint16 = 0x0228
+	OpTradeLockNotice       uint16 = 0x0229
+	OpTradeAcceptNotice     uint16 = 0x022A
+	OpTradeResult           uint16 = 0x022B
+	OpGuildCreateResult     uint16 = 0x022C
+	OpGuildInviteNotice     uint16 = 0x022D
+	OpGuildInfo             uint16 = 0x022E
+	OpOpenPrivateShopResult uint16 = 0x022F
+	OpPrivateShopDialog     uint16 = 0x0230
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -68,29 +102,49 @@ const (
 // anything else *before* decoding it: an s2c opcode arriving from a client
 // is not a packet, it is a probe, and decoding one would allocate for it.
 var clientOpcodes = map[uint16]bool{
-	OpCreateAccount:   true,
-	OpLogin:           true,
-	OpCharListReq:     true,
-	OpCreateCharacter: true,
-	OpCharSelect:      true,
-	OpMove:            true,
-	OpAttack:          true,
-	OpPickup:          true,
-	OpRespawnReq:      true,
-	OpAllocStatPoint:  true,
-	OpPing:            true,
-	OpMoveItem:        true,
-	OpUseItem:         true,
-	OpNpcInteract:     true,
-	OpShopBuy:         true,
-	OpShopSell:        true,
-	OpRefineItem:      true,
-	OpSelectJob:       true,
-	OpAllocSkillPoint: true,
-	OpSkillUse:        true,
-	OpChangeChannel:   true,
-	OpTeleportSelect:  true,
-	OpDungeonEnter:    true,
+	OpCreateAccount:       true,
+	OpLogin:               true,
+	OpCharListReq:         true,
+	OpCreateCharacter:     true,
+	OpCharSelect:          true,
+	OpMove:                true,
+	OpAttack:              true,
+	OpPickup:              true,
+	OpRespawnReq:          true,
+	OpAllocStatPoint:      true,
+	OpPing:                true,
+	OpMoveItem:            true,
+	OpUseItem:             true,
+	OpNpcInteract:         true,
+	OpShopBuy:             true,
+	OpShopSell:            true,
+	OpRefineItem:          true,
+	OpSelectJob:           true,
+	OpAllocSkillPoint:     true,
+	OpSkillUse:            true,
+	OpChangeChannel:       true,
+	OpTeleportSelect:      true,
+	OpDungeonEnter:        true,
+	OpChatMessage:         true,
+	OpPartyInvite:         true,
+	OpPartyInviteResponse: true,
+	OpPartyLeave:          true,
+	OpPartyKick:           true,
+	OpTradeRequest:        true,
+	OpTradeResponse:       true,
+	OpTradeOfferItem:      true,
+	OpTradeSetGold:        true,
+	OpTradeLock:           true,
+	OpTradeAccept:         true,
+	OpTradeCancel:         true,
+	OpGuildCreate:         true,
+	OpGuildInvite:         true,
+	OpGuildInviteResponse: true,
+	OpGuildLeave:          true,
+	OpGuildKick:           true,
+	OpOpenPrivateShop:     true,
+	OpBuyPrivateShopItem:  true,
+	OpClosePrivateShop:    true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -120,6 +174,26 @@ var OpcodeName = map[uint16]string{
 	OpChangeChannel:         "ChangeChannel",
 	OpTeleportSelect:        "TeleportSelect",
 	OpDungeonEnter:          "DungeonEnter",
+	OpChatMessage:           "ChatMessage",
+	OpPartyInvite:           "PartyInvite",
+	OpPartyInviteResponse:   "PartyInviteResponse",
+	OpPartyLeave:            "PartyLeave",
+	OpPartyKick:             "PartyKick",
+	OpTradeRequest:          "TradeRequest",
+	OpTradeResponse:         "TradeResponse",
+	OpTradeOfferItem:        "TradeOfferItem",
+	OpTradeSetGold:          "TradeSetGold",
+	OpTradeLock:             "TradeLock",
+	OpTradeAccept:           "TradeAccept",
+	OpTradeCancel:           "TradeCancel",
+	OpGuildCreate:           "GuildCreate",
+	OpGuildInvite:           "GuildInvite",
+	OpGuildInviteResponse:   "GuildInviteResponse",
+	OpGuildLeave:            "GuildLeave",
+	OpGuildKick:             "GuildKick",
+	OpOpenPrivateShop:       "OpenPrivateShop",
+	OpBuyPrivateShopItem:    "BuyPrivateShopItem",
+	OpClosePrivateShop:      "ClosePrivateShop",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -154,6 +228,20 @@ var OpcodeName = map[uint16]string{
 	OpCooldownSet:           "CooldownSet",
 	OpChangeChannelResult:   "ChangeChannelResult",
 	OpDungeonEnterResult:    "DungeonEnterResult",
+	OpChatBroadcast:         "ChatBroadcast",
+	OpPartyInviteReq:        "PartyInviteReq",
+	OpPartyUpdate:           "PartyUpdate",
+	OpTradeRequestNotice:    "TradeRequestNotice",
+	OpTradeStart:            "TradeStart",
+	OpTradeUpdate:           "TradeUpdate",
+	OpTradeLockNotice:       "TradeLockNotice",
+	OpTradeAcceptNotice:     "TradeAcceptNotice",
+	OpTradeResult:           "TradeResult",
+	OpGuildCreateResult:     "GuildCreateResult",
+	OpGuildInviteNotice:     "GuildInviteNotice",
+	OpGuildInfo:             "GuildInfo",
+	OpOpenPrivateShopResult: "OpenPrivateShopResult",
+	OpPrivateShopDialog:     "PrivateShopDialog",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -252,6 +340,48 @@ var TileAttrName = map[uint8]string{
 	TileAttrSafezone: "safezone",
 }
 
+// ChatType values. Used by: ChatMessage.type, ChatBroadcast.type.
+const (
+	ChatTypeNormal  uint8 = 0
+	ChatTypeShout   uint8 = 1
+	ChatTypeWhisper uint8 = 2
+	ChatTypeParty   uint8 = 3
+	ChatTypeGuild   uint8 = 4
+	ChatTypeNotice  uint8 = 5
+)
+
+// ChatTypeName maps a ChatType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var ChatTypeName = map[uint8]string{
+	ChatTypeNormal:  "normal",
+	ChatTypeShout:   "shout",
+	ChatTypeWhisper: "whisper",
+	ChatTypeParty:   "party",
+	ChatTypeGuild:   "guild",
+	ChatTypeNotice:  "notice",
+}
+
+// TradeResultCode values. Used by: TradeResult.code.
+const (
+	TradeResultCodeSuccess          uint8 = 0
+	TradeResultCodeCancelled        uint8 = 1
+	TradeResultCodeInventoryFull    uint8 = 2
+	TradeResultCodeInsufficientGold uint8 = 3
+	TradeResultCodeDistanceTooFar   uint8 = 4
+	TradeResultCodeTradeError       uint8 = 5
+)
+
+// TradeResultCodeName maps a TradeResultCode value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var TradeResultCodeName = map[uint8]string{
+	TradeResultCodeSuccess:          "success",
+	TradeResultCodeCancelled:        "cancelled",
+	TradeResultCodeInventoryFull:    "inventory_full",
+	TradeResultCodeInsufficientGold: "insufficient_gold",
+	TradeResultCodeDistanceTooFar:   "distance_too_far",
+	TradeResultCodeTradeError:       "trade_error",
+}
+
 type CharSummary struct {
 	ID    uint64
 	Name  string
@@ -283,6 +413,30 @@ func (v *CharSummary) decode(r *Reader) {
 	v.Y = r.F32()
 	v.HP = r.I32()
 	v.MaxHP = r.I32()
+}
+
+type GuildMemberInfo struct {
+	CharID   uint64
+	Name     string
+	Level    uint16
+	IsOnline bool
+	Rank     uint8
+}
+
+func (v *GuildMemberInfo) encode(w *Writer) {
+	w.U64(v.CharID)
+	w.String(v.Name)
+	w.U16(v.Level)
+	w.Bool(v.IsOnline)
+	w.U8(v.Rank)
+}
+
+func (v *GuildMemberInfo) decode(r *Reader) {
+	v.CharID = r.U64()
+	v.Name = r.String()
+	v.Level = r.U16()
+	v.IsOnline = r.Bool()
+	v.Rank = r.U8()
 }
 
 type InvSlot struct {
@@ -357,6 +511,63 @@ func (v *InvSlot) decode(r *Reader) {
 	v.AttrVal4 = r.I32()
 }
 
+type PartyMemberInfo struct {
+	CharID   uint64
+	Name     string
+	Level    uint16
+	HP       int32
+	MaxHP    int32
+	MapID    uint16
+	IsLeader bool
+}
+
+func (v *PartyMemberInfo) encode(w *Writer) {
+	w.U64(v.CharID)
+	w.String(v.Name)
+	w.U16(v.Level)
+	w.I32(v.HP)
+	w.I32(v.MaxHP)
+	w.U16(v.MapID)
+	w.Bool(v.IsLeader)
+}
+
+func (v *PartyMemberInfo) decode(r *Reader) {
+	v.CharID = r.U64()
+	v.Name = r.String()
+	v.Level = r.U16()
+	v.HP = r.I32()
+	v.MaxHP = r.I32()
+	v.MapID = r.U16()
+	v.IsLeader = r.Bool()
+}
+
+type PrivateShopItem struct {
+	Slot    uint8
+	InvSlot uint16
+	Vnum    uint32
+	Count   uint32
+	Price   uint64
+	Name    string
+}
+
+func (v *PrivateShopItem) encode(w *Writer) {
+	w.U8(v.Slot)
+	w.U16(v.InvSlot)
+	w.U32(v.Vnum)
+	w.U32(v.Count)
+	w.U64(v.Price)
+	w.String(v.Name)
+}
+
+func (v *PrivateShopItem) decode(r *Reader) {
+	v.Slot = r.U8()
+	v.InvSlot = r.U16()
+	v.Vnum = r.U32()
+	v.Count = r.U32()
+	v.Price = r.U64()
+	v.Name = r.String()
+}
+
 type ShopItem struct {
 	Vnum  uint32
 	Price uint32
@@ -415,6 +626,30 @@ func (v *TeleportDestination) decode(r *Reader) {
 	v.TargetY = r.F32()
 	v.MinLevel = r.U16()
 	v.Price = r.U32()
+}
+
+type TradeSlotInfo struct {
+	Slot        uint8
+	Vnum        uint32
+	Count       uint32
+	Name        string
+	RefineLevel uint8
+}
+
+func (v *TradeSlotInfo) encode(w *Writer) {
+	w.U8(v.Slot)
+	w.U32(v.Vnum)
+	w.U32(v.Count)
+	w.String(v.Name)
+	w.U8(v.RefineLevel)
+}
+
+func (v *TradeSlotInfo) decode(r *Reader) {
+	v.Slot = r.U8()
+	v.Vnum = r.U32()
+	v.Count = r.U32()
+	v.Name = r.String()
+	v.RefineLevel = r.U8()
 }
 
 // CreateAccount is sent client to server.
@@ -842,6 +1077,343 @@ func (p *DungeonEnter) Encode(w *Writer) {
 
 func (p *DungeonEnter) Decode(r *Reader) error {
 	p.DungeonVnum = r.U32()
+	return r.Err()
+}
+
+// ChatMessage is sent client to server.
+type ChatMessage struct {
+	Type       uint8
+	TargetName string
+	Message    string
+}
+
+func (p *ChatMessage) Op() uint16 { return OpChatMessage }
+
+func (p *ChatMessage) Encode(w *Writer) {
+	w.U8(p.Type)
+	w.String(p.TargetName)
+	w.String(p.Message)
+}
+
+func (p *ChatMessage) Decode(r *Reader) error {
+	p.Type = r.U8()
+	p.TargetName = r.String()
+	p.Message = r.String()
+	return r.Err()
+}
+
+// PartyInvite is sent client to server.
+type PartyInvite struct {
+	TargetName string
+}
+
+func (p *PartyInvite) Op() uint16 { return OpPartyInvite }
+
+func (p *PartyInvite) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *PartyInvite) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// PartyInviteResponse is sent client to server.
+type PartyInviteResponse struct {
+	InviterID uint64
+	Accept    bool
+}
+
+func (p *PartyInviteResponse) Op() uint16 { return OpPartyInviteResponse }
+
+func (p *PartyInviteResponse) Encode(w *Writer) {
+	w.U64(p.InviterID)
+	w.Bool(p.Accept)
+}
+
+func (p *PartyInviteResponse) Decode(r *Reader) error {
+	p.InviterID = r.U64()
+	p.Accept = r.Bool()
+	return r.Err()
+}
+
+// PartyLeave is sent client to server.
+type PartyLeave struct {
+}
+
+func (p *PartyLeave) Op() uint16 { return OpPartyLeave }
+
+func (p *PartyLeave) Encode(w *Writer) {
+}
+
+func (p *PartyLeave) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// PartyKick is sent client to server.
+type PartyKick struct {
+	TargetID uint64
+}
+
+func (p *PartyKick) Op() uint16 { return OpPartyKick }
+
+func (p *PartyKick) Encode(w *Writer) {
+	w.U64(p.TargetID)
+}
+
+func (p *PartyKick) Decode(r *Reader) error {
+	p.TargetID = r.U64()
+	return r.Err()
+}
+
+// TradeRequest is sent client to server.
+type TradeRequest struct {
+	TargetID uint32
+}
+
+func (p *TradeRequest) Op() uint16 { return OpTradeRequest }
+
+func (p *TradeRequest) Encode(w *Writer) {
+	w.U32(p.TargetID)
+}
+
+func (p *TradeRequest) Decode(r *Reader) error {
+	p.TargetID = r.U32()
+	return r.Err()
+}
+
+// TradeResponse is sent client to server.
+type TradeResponse struct {
+	RequesterID uint32
+	Accept      bool
+}
+
+func (p *TradeResponse) Op() uint16 { return OpTradeResponse }
+
+func (p *TradeResponse) Encode(w *Writer) {
+	w.U32(p.RequesterID)
+	w.Bool(p.Accept)
+}
+
+func (p *TradeResponse) Decode(r *Reader) error {
+	p.RequesterID = r.U32()
+	p.Accept = r.Bool()
+	return r.Err()
+}
+
+// TradeOfferItem is sent client to server.
+type TradeOfferItem struct {
+	TradeSlot uint8
+	InvSlot   uint16
+	Count     uint32
+}
+
+func (p *TradeOfferItem) Op() uint16 { return OpTradeOfferItem }
+
+func (p *TradeOfferItem) Encode(w *Writer) {
+	w.U8(p.TradeSlot)
+	w.U16(p.InvSlot)
+	w.U32(p.Count)
+}
+
+func (p *TradeOfferItem) Decode(r *Reader) error {
+	p.TradeSlot = r.U8()
+	p.InvSlot = r.U16()
+	p.Count = r.U32()
+	return r.Err()
+}
+
+// TradeSetGold is sent client to server.
+type TradeSetGold struct {
+	Gold uint64
+}
+
+func (p *TradeSetGold) Op() uint16 { return OpTradeSetGold }
+
+func (p *TradeSetGold) Encode(w *Writer) {
+	w.U64(p.Gold)
+}
+
+func (p *TradeSetGold) Decode(r *Reader) error {
+	p.Gold = r.U64()
+	return r.Err()
+}
+
+// TradeLock is sent client to server.
+type TradeLock struct {
+}
+
+func (p *TradeLock) Op() uint16 { return OpTradeLock }
+
+func (p *TradeLock) Encode(w *Writer) {
+}
+
+func (p *TradeLock) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// TradeAccept is sent client to server.
+type TradeAccept struct {
+}
+
+func (p *TradeAccept) Op() uint16 { return OpTradeAccept }
+
+func (p *TradeAccept) Encode(w *Writer) {
+}
+
+func (p *TradeAccept) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// TradeCancel is sent client to server.
+type TradeCancel struct {
+}
+
+func (p *TradeCancel) Op() uint16 { return OpTradeCancel }
+
+func (p *TradeCancel) Encode(w *Writer) {
+}
+
+func (p *TradeCancel) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// GuildCreate is sent client to server.
+type GuildCreate struct {
+	Name string
+}
+
+func (p *GuildCreate) Op() uint16 { return OpGuildCreate }
+
+func (p *GuildCreate) Encode(w *Writer) {
+	w.String(p.Name)
+}
+
+func (p *GuildCreate) Decode(r *Reader) error {
+	p.Name = r.String()
+	return r.Err()
+}
+
+// GuildInvite is sent client to server.
+type GuildInvite struct {
+	TargetName string
+}
+
+func (p *GuildInvite) Op() uint16 { return OpGuildInvite }
+
+func (p *GuildInvite) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *GuildInvite) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// GuildInviteResponse is sent client to server.
+type GuildInviteResponse struct {
+	GuildID uint64
+	Accept  bool
+}
+
+func (p *GuildInviteResponse) Op() uint16 { return OpGuildInviteResponse }
+
+func (p *GuildInviteResponse) Encode(w *Writer) {
+	w.U64(p.GuildID)
+	w.Bool(p.Accept)
+}
+
+func (p *GuildInviteResponse) Decode(r *Reader) error {
+	p.GuildID = r.U64()
+	p.Accept = r.Bool()
+	return r.Err()
+}
+
+// GuildLeave is sent client to server.
+type GuildLeave struct {
+}
+
+func (p *GuildLeave) Op() uint16 { return OpGuildLeave }
+
+func (p *GuildLeave) Encode(w *Writer) {
+}
+
+func (p *GuildLeave) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// GuildKick is sent client to server.
+type GuildKick struct {
+	TargetID uint64
+}
+
+func (p *GuildKick) Op() uint16 { return OpGuildKick }
+
+func (p *GuildKick) Encode(w *Writer) {
+	w.U64(p.TargetID)
+}
+
+func (p *GuildKick) Decode(r *Reader) error {
+	p.TargetID = r.U64()
+	return r.Err()
+}
+
+// OpenPrivateShop is sent client to server.
+type OpenPrivateShop struct {
+	Title string
+	Items []PrivateShopItem
+}
+
+func (p *OpenPrivateShop) Op() uint16 { return OpOpenPrivateShop }
+
+func (p *OpenPrivateShop) Encode(w *Writer) {
+	w.String(p.Title)
+	w.U16(uint16(len(p.Items)))
+	for i := range p.Items {
+		p.Items[i].encode(w)
+	}
+}
+
+func (p *OpenPrivateShop) Decode(r *Reader) error {
+	p.Title = r.String()
+	if n := r.Count(); n > 0 {
+		p.Items = make([]PrivateShopItem, n)
+		for i := 0; i < n; i++ {
+			p.Items[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// BuyPrivateShopItem is sent client to server.
+type BuyPrivateShopItem struct {
+	StallID uint32
+	Slot    uint8
+}
+
+func (p *BuyPrivateShopItem) Op() uint16 { return OpBuyPrivateShopItem }
+
+func (p *BuyPrivateShopItem) Encode(w *Writer) {
+	w.U32(p.StallID)
+	w.U8(p.Slot)
+}
+
+func (p *BuyPrivateShopItem) Decode(r *Reader) error {
+	p.StallID = r.U32()
+	p.Slot = r.U8()
+	return r.Err()
+}
+
+// ClosePrivateShop is sent client to server.
+type ClosePrivateShop struct {
+}
+
+func (p *ClosePrivateShop) Op() uint16 { return OpClosePrivateShop }
+
+func (p *ClosePrivateShop) Encode(w *Writer) {
+}
+
+func (p *ClosePrivateShop) Decode(r *Reader) error {
 	return r.Err()
 }
 
@@ -1753,6 +2325,328 @@ func (p *DungeonEnterResult) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// ChatBroadcast is sent server to client.
+type ChatBroadcast struct {
+	Type       uint8
+	SenderID   uint32
+	SenderName string
+	Message    string
+}
+
+func (p *ChatBroadcast) Op() uint16 { return OpChatBroadcast }
+
+func (p *ChatBroadcast) Encode(w *Writer) {
+	w.U8(p.Type)
+	w.U32(p.SenderID)
+	w.String(p.SenderName)
+	w.String(p.Message)
+}
+
+func (p *ChatBroadcast) Decode(r *Reader) error {
+	p.Type = r.U8()
+	p.SenderID = r.U32()
+	p.SenderName = r.String()
+	p.Message = r.String()
+	return r.Err()
+}
+
+// PartyInviteReq is sent server to client.
+type PartyInviteReq struct {
+	InviterID   uint64
+	InviterName string
+}
+
+func (p *PartyInviteReq) Op() uint16 { return OpPartyInviteReq }
+
+func (p *PartyInviteReq) Encode(w *Writer) {
+	w.U64(p.InviterID)
+	w.String(p.InviterName)
+}
+
+func (p *PartyInviteReq) Decode(r *Reader) error {
+	p.InviterID = r.U64()
+	p.InviterName = r.String()
+	return r.Err()
+}
+
+// PartyUpdate is sent server to client.
+type PartyUpdate struct {
+	LeaderID uint64
+	Members  []PartyMemberInfo
+}
+
+func (p *PartyUpdate) Op() uint16 { return OpPartyUpdate }
+
+func (p *PartyUpdate) Encode(w *Writer) {
+	w.U64(p.LeaderID)
+	w.U16(uint16(len(p.Members)))
+	for i := range p.Members {
+		p.Members[i].encode(w)
+	}
+}
+
+func (p *PartyUpdate) Decode(r *Reader) error {
+	p.LeaderID = r.U64()
+	if n := r.Count(); n > 0 {
+		p.Members = make([]PartyMemberInfo, n)
+		for i := 0; i < n; i++ {
+			p.Members[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// TradeRequestNotice is sent server to client.
+type TradeRequestNotice struct {
+	RequesterID   uint32
+	RequesterName string
+}
+
+func (p *TradeRequestNotice) Op() uint16 { return OpTradeRequestNotice }
+
+func (p *TradeRequestNotice) Encode(w *Writer) {
+	w.U32(p.RequesterID)
+	w.String(p.RequesterName)
+}
+
+func (p *TradeRequestNotice) Decode(r *Reader) error {
+	p.RequesterID = r.U32()
+	p.RequesterName = r.String()
+	return r.Err()
+}
+
+// TradeStart is sent server to client.
+type TradeStart struct {
+	PartnerID   uint32
+	PartnerName string
+}
+
+func (p *TradeStart) Op() uint16 { return OpTradeStart }
+
+func (p *TradeStart) Encode(w *Writer) {
+	w.U32(p.PartnerID)
+	w.String(p.PartnerName)
+}
+
+func (p *TradeStart) Decode(r *Reader) error {
+	p.PartnerID = r.U32()
+	p.PartnerName = r.String()
+	return r.Err()
+}
+
+// TradeUpdate is sent server to client.
+type TradeUpdate struct {
+	IsPartner bool
+	Gold      uint64
+	Items     []TradeSlotInfo
+}
+
+func (p *TradeUpdate) Op() uint16 { return OpTradeUpdate }
+
+func (p *TradeUpdate) Encode(w *Writer) {
+	w.Bool(p.IsPartner)
+	w.U64(p.Gold)
+	w.U16(uint16(len(p.Items)))
+	for i := range p.Items {
+		p.Items[i].encode(w)
+	}
+}
+
+func (p *TradeUpdate) Decode(r *Reader) error {
+	p.IsPartner = r.Bool()
+	p.Gold = r.U64()
+	if n := r.Count(); n > 0 {
+		p.Items = make([]TradeSlotInfo, n)
+		for i := 0; i < n; i++ {
+			p.Items[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// TradeLockNotice is sent server to client.
+type TradeLockNotice struct {
+	IsPartner bool
+}
+
+func (p *TradeLockNotice) Op() uint16 { return OpTradeLockNotice }
+
+func (p *TradeLockNotice) Encode(w *Writer) {
+	w.Bool(p.IsPartner)
+}
+
+func (p *TradeLockNotice) Decode(r *Reader) error {
+	p.IsPartner = r.Bool()
+	return r.Err()
+}
+
+// TradeAcceptNotice is sent server to client.
+type TradeAcceptNotice struct {
+	IsPartner bool
+}
+
+func (p *TradeAcceptNotice) Op() uint16 { return OpTradeAcceptNotice }
+
+func (p *TradeAcceptNotice) Encode(w *Writer) {
+	w.Bool(p.IsPartner)
+}
+
+func (p *TradeAcceptNotice) Decode(r *Reader) error {
+	p.IsPartner = r.Bool()
+	return r.Err()
+}
+
+// TradeResult is sent server to client.
+type TradeResult struct {
+	Code    uint8
+	Message string
+}
+
+func (p *TradeResult) Op() uint16 { return OpTradeResult }
+
+func (p *TradeResult) Encode(w *Writer) {
+	w.U8(p.Code)
+	w.String(p.Message)
+}
+
+func (p *TradeResult) Decode(r *Reader) error {
+	p.Code = r.U8()
+	p.Message = r.String()
+	return r.Err()
+}
+
+// GuildCreateResult is sent server to client.
+type GuildCreateResult struct {
+	OK        bool
+	Reason    string
+	GuildID   uint64
+	GuildName string
+}
+
+func (p *GuildCreateResult) Op() uint16 { return OpGuildCreateResult }
+
+func (p *GuildCreateResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.String(p.Reason)
+	w.U64(p.GuildID)
+	w.String(p.GuildName)
+}
+
+func (p *GuildCreateResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.Reason = r.String()
+	p.GuildID = r.U64()
+	p.GuildName = r.String()
+	return r.Err()
+}
+
+// GuildInviteNotice is sent server to client.
+type GuildInviteNotice struct {
+	GuildID     uint64
+	GuildName   string
+	InviterName string
+}
+
+func (p *GuildInviteNotice) Op() uint16 { return OpGuildInviteNotice }
+
+func (p *GuildInviteNotice) Encode(w *Writer) {
+	w.U64(p.GuildID)
+	w.String(p.GuildName)
+	w.String(p.InviterName)
+}
+
+func (p *GuildInviteNotice) Decode(r *Reader) error {
+	p.GuildID = r.U64()
+	p.GuildName = r.String()
+	p.InviterName = r.String()
+	return r.Err()
+}
+
+// GuildInfo is sent server to client.
+type GuildInfo struct {
+	GuildID  uint64
+	Name     string
+	Level    uint8
+	MasterID uint64
+	Members  []GuildMemberInfo
+}
+
+func (p *GuildInfo) Op() uint16 { return OpGuildInfo }
+
+func (p *GuildInfo) Encode(w *Writer) {
+	w.U64(p.GuildID)
+	w.String(p.Name)
+	w.U8(p.Level)
+	w.U64(p.MasterID)
+	w.U16(uint16(len(p.Members)))
+	for i := range p.Members {
+		p.Members[i].encode(w)
+	}
+}
+
+func (p *GuildInfo) Decode(r *Reader) error {
+	p.GuildID = r.U64()
+	p.Name = r.String()
+	p.Level = r.U8()
+	p.MasterID = r.U64()
+	if n := r.Count(); n > 0 {
+		p.Members = make([]GuildMemberInfo, n)
+		for i := 0; i < n; i++ {
+			p.Members[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// OpenPrivateShopResult is sent server to client.
+type OpenPrivateShopResult struct {
+	OK     bool
+	Reason string
+}
+
+func (p *OpenPrivateShopResult) Op() uint16 { return OpOpenPrivateShopResult }
+
+func (p *OpenPrivateShopResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.String(p.Reason)
+}
+
+func (p *OpenPrivateShopResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.Reason = r.String()
+	return r.Err()
+}
+
+// PrivateShopDialog is sent server to client.
+type PrivateShopDialog struct {
+	StallID uint32
+	Title   string
+	Items   []PrivateShopItem
+}
+
+func (p *PrivateShopDialog) Op() uint16 { return OpPrivateShopDialog }
+
+func (p *PrivateShopDialog) Encode(w *Writer) {
+	w.U32(p.StallID)
+	w.String(p.Title)
+	w.U16(uint16(len(p.Items)))
+	for i := range p.Items {
+		p.Items[i].encode(w)
+	}
+}
+
+func (p *PrivateShopDialog) Decode(r *Reader) error {
+	p.StallID = r.U32()
+	p.Title = r.String()
+	if n := r.Count(); n > 0 {
+		p.Items = make([]PrivateShopItem, n)
+		for i := 0; i < n; i++ {
+			p.Items[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -1802,6 +2696,46 @@ func NewByOpcode(op uint16) Packet {
 		return &TeleportSelect{}
 	case OpDungeonEnter:
 		return &DungeonEnter{}
+	case OpChatMessage:
+		return &ChatMessage{}
+	case OpPartyInvite:
+		return &PartyInvite{}
+	case OpPartyInviteResponse:
+		return &PartyInviteResponse{}
+	case OpPartyLeave:
+		return &PartyLeave{}
+	case OpPartyKick:
+		return &PartyKick{}
+	case OpTradeRequest:
+		return &TradeRequest{}
+	case OpTradeResponse:
+		return &TradeResponse{}
+	case OpTradeOfferItem:
+		return &TradeOfferItem{}
+	case OpTradeSetGold:
+		return &TradeSetGold{}
+	case OpTradeLock:
+		return &TradeLock{}
+	case OpTradeAccept:
+		return &TradeAccept{}
+	case OpTradeCancel:
+		return &TradeCancel{}
+	case OpGuildCreate:
+		return &GuildCreate{}
+	case OpGuildInvite:
+		return &GuildInvite{}
+	case OpGuildInviteResponse:
+		return &GuildInviteResponse{}
+	case OpGuildLeave:
+		return &GuildLeave{}
+	case OpGuildKick:
+		return &GuildKick{}
+	case OpOpenPrivateShop:
+		return &OpenPrivateShop{}
+	case OpBuyPrivateShopItem:
+		return &BuyPrivateShopItem{}
+	case OpClosePrivateShop:
+		return &ClosePrivateShop{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -1870,6 +2804,34 @@ func NewByOpcode(op uint16) Packet {
 		return &ChangeChannelResult{}
 	case OpDungeonEnterResult:
 		return &DungeonEnterResult{}
+	case OpChatBroadcast:
+		return &ChatBroadcast{}
+	case OpPartyInviteReq:
+		return &PartyInviteReq{}
+	case OpPartyUpdate:
+		return &PartyUpdate{}
+	case OpTradeRequestNotice:
+		return &TradeRequestNotice{}
+	case OpTradeStart:
+		return &TradeStart{}
+	case OpTradeUpdate:
+		return &TradeUpdate{}
+	case OpTradeLockNotice:
+		return &TradeLockNotice{}
+	case OpTradeAcceptNotice:
+		return &TradeAcceptNotice{}
+	case OpTradeResult:
+		return &TradeResult{}
+	case OpGuildCreateResult:
+		return &GuildCreateResult{}
+	case OpGuildInviteNotice:
+		return &GuildInviteNotice{}
+	case OpGuildInfo:
+		return &GuildInfo{}
+	case OpOpenPrivateShopResult:
+		return &OpenPrivateShopResult{}
+	case OpPrivateShopDialog:
+		return &PrivateShopDialog{}
 	}
 	return nil
 }

@@ -75,6 +75,8 @@ type Server struct {
 
 	// DefaultMapID is where new characters are created.
 	DefaultMapID int
+
+	social *SocialCoordinator
 }
 
 // warpQueue is how many departures may be in flight across the whole server.
@@ -92,6 +94,7 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
 		logins:       newLoginLimiter(loginMaxFailures, loginFailureWindow),
 		DefaultMapID: defaultMap,
 	}
+	s.social = NewSocialCoordinator(s)
 	// Every zone hands its departures to the same queue, and one goroutine
 	// performs them. It runs off the tick, so the database read a handoff needs
 	// cannot stall a zone.
@@ -123,6 +126,9 @@ func (s *Server) OnDisconnect(c *inet.Conn) {
 		return
 	}
 	if sess.phase == phaseInWorld {
+		if s.social != nil {
+			s.social.OnPlayerLeave(sess.charID)
+		}
 		if z := s.zones.Get(int(sess.mapID.Load())); z != nil {
 			z.Submit(world.CmdLeave{ConnID: c.ID})
 		}
@@ -240,6 +246,52 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 	case *protocol.DungeonEnter:
 		s.handleDungeonEnter(c, sess, pkt)
 
+	// Phase 7: Social
+	case *protocol.ChatMessage:
+		s.social.HandleChatMessage(c, sess, pkt)
+	case *protocol.PartyInvite:
+		s.social.HandlePartyInvite(c, sess, pkt)
+	case *protocol.PartyInviteResponse:
+		s.social.HandlePartyInviteResponse(c, sess, pkt)
+	case *protocol.PartyLeave:
+		s.social.HandlePartyLeave(c, sess)
+	case *protocol.PartyKick:
+		s.social.HandlePartyKick(c, sess, pkt)
+	case *protocol.TradeRequest:
+		s.social.HandleTradeRequest(c, sess, pkt)
+	case *protocol.TradeResponse:
+		s.social.HandleTradeResponse(c, sess, pkt)
+	case *protocol.TradeOfferItem:
+		s.social.HandleTradeOfferItem(c, sess, pkt)
+	case *protocol.TradeSetGold:
+		s.social.HandleTradeSetGold(c, sess, pkt)
+	case *protocol.TradeLock:
+		s.social.HandleTradeLock(c, sess)
+	case *protocol.TradeAccept:
+		s.social.HandleTradeAccept(c, sess)
+	case *protocol.TradeCancel:
+		s.social.HandleTradeCancel(c, sess)
+	case *protocol.GuildCreate:
+		s.social.HandleGuildCreate(c, sess, pkt)
+	case *protocol.GuildInvite:
+		s.social.HandleGuildInvite(c, sess, pkt)
+	case *protocol.GuildInviteResponse:
+		s.social.HandleGuildInviteResponse(c, sess, pkt)
+	case *protocol.GuildLeave:
+		s.social.HandleGuildLeave(c, sess)
+	case *protocol.GuildKick:
+		s.social.HandleGuildKick(c, sess, pkt)
+	case *protocol.OpenPrivateShop:
+		s.forward(c, sess, world.CmdOpenPrivateShop{
+			ConnID: c.ID,
+			Title:  pkt.Title,
+			Items:  pkt.Items,
+		})
+	case *protocol.BuyPrivateShopItem:
+		s.social.HandleBuyPrivateShopItem(c, sess, pkt)
+	case *protocol.ClosePrivateShop:
+		s.forward(c, sess, world.CmdClosePrivateShop{ConnID: c.ID})
+
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
 	}
@@ -248,7 +300,7 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 // forward hands an in-world command to the zone. A full mailbox costs the
 // client its connection rather than stalling the zone for everyone else.
 func (s *Server) forward(c *inet.Conn, sess *session, cmd world.Cmd) {
-	if sess.phase != phaseInWorld {
+	if sess.phase != phaseInWorld || s.zones == nil {
 		return
 	}
 	zoneID := int(sess.zoneID.Load())
@@ -541,6 +593,8 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills}) {
 		sess.phase = phaseAuthenticated
 		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
+	} else if s.social != nil {
+		s.social.OnPlayerEnter(ch, c, sess)
 	}
 }
 

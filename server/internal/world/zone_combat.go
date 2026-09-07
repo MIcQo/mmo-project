@@ -933,7 +933,44 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 // style, so one large award can cross several rows. A level-up restores HP and
 // SP to full, grants status points and is written through the critical queue
 // at once -- position may be lossy, a level may not.
-func (z *Zone) awardExp(p *Entity, amount int64) {
+const PartyShareDistance = 35.0
+
+func (z *Zone) awardExp(killer *Entity, amount int64) {
+	if killer == nil || killer.Kind != KindPlayer || amount <= 0 {
+		return
+	}
+	if killer.partyID == 0 {
+		z.applyExp(killer, amount)
+		return
+	}
+
+	var members []*Entity
+	for _, id := range z.byConn {
+		other := z.slab.Get(id)
+		if other != nil && other.Kind == KindPlayer && other.partyID == killer.partyID && other.HP > 0 {
+			if dist2D(killer.X, killer.Y, other.X, other.Y) <= PartyShareDistance {
+				members = append(members, other)
+			}
+		}
+	}
+	if len(members) <= 1 {
+		z.applyExp(killer, amount)
+		return
+	}
+
+	// Metin2 party EXP bonus: +12% per additional member
+	bonus := 1.0 + float64(len(members)-1)*0.12
+	totalExp := int64(float64(amount) * bonus)
+	share := totalExp / int64(len(members))
+	if share <= 0 {
+		share = 1
+	}
+	for _, m := range members {
+		z.applyExp(m, share)
+	}
+}
+
+func (z *Zone) applyExp(p *Entity, amount int64) {
 	if p == nil || p.Kind != KindPlayer || amount <= 0 {
 		return
 	}

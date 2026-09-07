@@ -70,6 +70,13 @@ func newConn(sock net.Conn) *Conn {
 	}
 }
 
+// NewTestConn creates a Conn for testing with its write loop started.
+func NewTestConn(sock net.Conn) *Conn {
+	c := newConn(sock)
+	go c.writeLoop()
+	return c
+}
+
 // EncodeShared encodes a packet into a freshly allocated frame that may be
 // enqueued on many connections at once. Frames are immutable after encoding, so
 // a broadcast costs one encode and one allocation for the whole neighbourhood

@@ -30,5 +30,4 @@ theme_override_constants/separation = 0
 
 [node name="Input" type="LineEdit" parent="Body/Box"]
 layout_mode = 2
-placeholder_text = "chat is Phase 7"
-editable = false
+placeholder_text = "Enter message..."

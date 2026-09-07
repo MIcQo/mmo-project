@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -203,6 +204,54 @@ type CmdEnterInstance struct {
 	SpawnY       float32
 	MinLevel     int
 }
+
+// Phase 7: Social commands
+type CmdChat struct {
+	ConnID  uint64
+	Message string
+}
+
+type CmdPartySync struct {
+	ConnID   uint64
+	PartyID  uint64
+	LeaderID int64
+}
+
+type CmdGuildSync struct {
+	ConnID    uint64
+	GuildID   int64
+	GuildName string
+}
+
+type CmdOpenPrivateShop struct {
+	ConnID uint64
+	Title  string
+	Items  []protocol.PrivateShopItem
+}
+
+type CmdClosePrivateShop struct {
+	ConnID uint64
+}
+
+type CmdTradeCheckDistance struct {
+	ConnID         uint64
+	TargetEntityID uint32
+	Callback       func(p1CharID int64, p1EntityID uint32, p1Name string, p1Conn *inet.Conn, p2CharID int64, p2EntityID uint32, p2Name string, p2Conn *inet.Conn, ok bool, reason string)
+}
+
+type CmdTradeApply struct {
+	ConnID uint64
+	Items  []db.InventoryItem
+	Gold   int64
+}
+
+func (CmdChat) isCmd()               {}
+func (CmdPartySync) isCmd()          {}
+func (CmdGuildSync) isCmd()          {}
+func (CmdOpenPrivateShop) isCmd()    {}
+func (CmdClosePrivateShop) isCmd()   {}
+func (CmdTradeCheckDistance) isCmd() {}
+func (CmdTradeApply) isCmd()         {}
 
 // ---------------------------------------------------------------- zone
 
@@ -592,6 +641,20 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onChangeChannel(c)
 	case CmdEnterInstance:
 		z.onEnterInstance(c)
+	case CmdChat:
+		z.onChat(c)
+	case CmdPartySync:
+		z.onPartySync(c)
+	case CmdGuildSync:
+		z.onGuildSync(c)
+	case CmdOpenPrivateShop:
+		z.onOpenPrivateShop(c)
+	case CmdClosePrivateShop:
+		z.onClosePrivateShop(c)
+	case CmdTradeCheckDistance:
+		z.onTradeCheckDistance(c)
+	case CmdTradeApply:
+		z.onTradeApply(c)
 	}
 }
 
@@ -932,6 +995,10 @@ func (z *Zone) onMove(c CmdMove) {
 	}
 	e := z.slab.Get(id)
 	if e == nil || e.HP <= 0 || e.Kind != KindPlayer {
+		return
+	}
+	if e.isPrivateShop {
+		z.rejectMove(e, c.Seq)
 		return
 	}
 
@@ -1434,4 +1501,185 @@ func (z *Zone) onEnterInstance(c CmdEnterInstance) {
 		targetZoneID:  c.TargetZoneID,
 		targetChannel: z.ChannelID,
 	})
+}
+
+// ---------------------------------------------------------------- social (Phase 7)
+
+func (z *Zone) playerByConn(connID uint64) *Entity {
+	id, ok := z.byConn[connID]
+	if !ok {
+		return nil
+	}
+	return z.slab.Get(id)
+}
+
+func (z *Zone) onChat(c CmdChat) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil || p.HP <= 0 {
+		return
+	}
+	msg := strings.TrimSpace(c.Message)
+	if msg == "" || len(msg) > 128 {
+		return
+	}
+	pkt := &protocol.ChatBroadcast{
+		Type:       protocol.ChatTypeNormal,
+		SenderID:   uint32(p.ID),
+		SenderName: p.Name,
+		Message:    msg,
+	}
+	z.broadcastAround(p, pkt, 0)
+}
+
+func (z *Zone) onPartySync(c CmdPartySync) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil {
+		return
+	}
+	p.partyID = c.PartyID
+	p.partyLeaderID = c.LeaderID
+}
+
+func (z *Zone) onGuildSync(c CmdGuildSync) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil {
+		return
+	}
+	p.guildID = c.GuildID
+	p.guildName = c.GuildName
+}
+
+func (z *Zone) onOpenPrivateShop(c CmdOpenPrivateShop) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil || p.HP <= 0 {
+		return
+	}
+	if !z.coll.IsSafezone(p.X, p.Y) {
+		if p.conn != nil {
+			p.conn.Send(&protocol.OpenPrivateShopResult{OK: false, Reason: "can only open shop in safezone"})
+		}
+		return
+	}
+	if p.isPrivateShop {
+		if p.conn != nil {
+			p.conn.Send(&protocol.OpenPrivateShopResult{OK: false, Reason: "shop already open"})
+		}
+		return
+	}
+	if len(c.Items) == 0 {
+		if p.conn != nil {
+			p.conn.Send(&protocol.OpenPrivateShopResult{OK: false, Reason: "no items to sell"})
+		}
+		return
+	}
+	title := strings.TrimSpace(c.Title)
+	if title == "" {
+		title = fmt.Sprintf("%s's Shop", p.Name)
+	}
+	p.isPrivateShop = true
+	p.shopTitle = title
+	p.shopItems = c.Items
+	if p.conn != nil {
+		p.conn.Send(&protocol.OpenPrivateShopResult{OK: true})
+	}
+}
+
+func (z *Zone) onClosePrivateShop(c CmdClosePrivateShop) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil {
+		return
+	}
+	p.isPrivateShop = false
+	p.shopTitle = ""
+	p.shopItems = nil
+}
+
+func (z *Zone) onTradeCheckDistance(c CmdTradeCheckDistance) {
+	p1 := z.playerByConn(c.ConnID)
+	if p1 == nil || p1.HP <= 0 {
+		c.Callback(0, 0, "", nil, 0, 0, "", nil, false, "invalid player")
+		return
+	}
+	p2 := z.slab.Get(EntityID(c.TargetEntityID))
+	if p2 == nil || p2.Kind != KindPlayer || p2.HP <= 0 || p1 == p2 {
+		c.Callback(0, 0, "", nil, 0, 0, "", nil, false, "invalid trade target")
+		return
+	}
+	if dist2D(p1.X, p1.Y, p2.X, p2.Y) > 5.0 {
+		c.Callback(0, 0, "", nil, 0, 0, "", nil, false, "target is too far")
+		return
+	}
+	c.Callback(p1.charID, uint32(p1.ID), p1.Name, p1.conn, p2.charID, uint32(p2.ID), p2.Name, p2.conn, true, "")
+}
+
+func (z *Zone) onTradeApply(c CmdTradeApply) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil {
+		return
+	}
+	p.gold = c.Gold
+	p.inventory = nil
+	p.gridOcc = [4][9][5]int64{}
+	set := z.data.Current()
+	for _, it := range c.Items {
+		if it.Window != db.WindowInventory {
+			continue
+		}
+		proto := set.Items[it.Vnum]
+		height := 1
+		if proto != nil && proto.Height > 0 {
+			height = proto.Height
+		}
+		entry := InventoryEntry{
+			InstanceID:  it.InstanceID,
+			Vnum:        it.Vnum,
+			Count:       it.Count,
+			Window:      it.Window,
+			Slot:        it.Slot,
+			RefineLevel: it.RefineLevel,
+			Sockets:     it.Sockets,
+			Attrs:       it.Attrs,
+			Height:      height,
+		}
+		p.inventory = append(p.inventory, entry)
+		p.MarkGrid(it.Slot, height, it.InstanceID)
+	}
+	if p.conn != nil {
+		p.conn.Send(&protocol.GoldUpdate{Gold: uint64(p.gold)})
+		z.sendInventory(p)
+	}
+}
+
+func (z *Zone) sendInventory(p *Entity) {
+	if p.conn == nil {
+		return
+	}
+	set := z.data.Current()
+	slots := make([]protocol.InvSlot, 0, len(p.inventory))
+	for _, it := range p.inventory {
+		slots = append(slots, protocol.InvSlot{
+			Window:      uint8(it.Window),
+			Slot:        uint16(it.Slot),
+			InstanceID:  uint64(it.InstanceID),
+			Vnum:        uint32(it.Vnum),
+			Count:       uint32(it.Count),
+			Name:        itemName(set, it.Vnum),
+			RefineLevel: uint8(it.RefineLevel),
+			Height:      uint8(it.Height),
+			Socket0:     uint32(it.Sockets[0]),
+			Socket1:     uint32(it.Sockets[1]),
+			Socket2:     uint32(it.Sockets[2]),
+			AttrType0:   it.Attrs[0].Type,
+			AttrVal0:    it.Attrs[0].Value,
+			AttrType1:   it.Attrs[1].Type,
+			AttrVal1:    it.Attrs[1].Value,
+			AttrType2:   it.Attrs[2].Type,
+			AttrVal2:    it.Attrs[2].Value,
+			AttrType3:   it.Attrs[3].Type,
+			AttrVal3:    it.Attrs[3].Value,
+			AttrType4:   it.Attrs[4].Type,
+			AttrVal4:    it.Attrs[4].Value,
+		})
+	}
+	p.conn.Send(&protocol.Inventory{Slots: slots})
 }
