@@ -666,10 +666,48 @@ func _check_tab_switching(hud) -> Array[String]:
 				found.append("selecting '%s' left '%s' on screen too" % [tab.text, other.name])
 				break
 
+	found.append_array(_check_tab_hotkeys(hud, character))
+
 	# Leave it where it opens.
-	for tab in tabs.get_children():
-		if tab is Button and tab.text == "Status":
-			tab.pressed.emit()
+	hud.open_character_tab("Status")
+	character.close()
+	return found
+
+
+# C, V, B and N each open the character window straight onto one of its tabs.
+# The keys are the reason the tabs exist as one window rather than four, so the
+# routing is worth pinning: a key that opens the window on the wrong tab is
+# indistinguishable from a key that does nothing.
+func _check_tab_hotkeys(hud, character) -> Array[String]:
+	var found: Array[String] = []
+	var routes := {"Status": "C", "Abilities": "V", "Emotions": "B", "Missions": "N"}
+
+	for tab in routes:
+		character.close()
+		hud.open_character_tab(tab)
+		if not character.visible:
+			found.append("%s did not open the character window" % routes[tab])
+			continue
+		if character.current_tab() != tab:
+			found.append("%s opened the character window on '%s', not '%s'"
+				% [routes[tab], character.current_tab(), tab])
+
+	# Reaching for a different tab switches to it and leaves the window open --
+	# otherwise C would close whatever you were reading instead of showing you
+	# your status.
+	hud.open_character_tab("Missions")
+	hud.open_character_tab("Status")
+	if not character.visible:
+		found.append("C closed the window instead of switching to Status")
+	elif character.current_tab() != "Status":
+		found.append("C left the window on '%s'" % character.current_tab())
+
+	# Pressing the key for the tab already on screen closes it, as every one of
+	# these is a toggle.
+	hud.open_character_tab("Status")
+	if character.visible:
+		found.append("pressing C on the Status tab did not close the window")
+
 	return found
 
 

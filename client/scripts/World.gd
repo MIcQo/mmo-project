@@ -664,8 +664,16 @@ func _process(delta: float) -> void:
 			_tile_overlay.visible = _debug_visible
 	# Hotkeys follow the reference: C character, I inventory, M map, L chat.
 	if _hud != null:
+		# C, V, B and N are the original's bindings: each opens the character
+		# window straight onto one of its tabs.
 		if Input.is_action_just_pressed("toggle_status"):
-			_hud.toggle_character_window()
+			_hud.open_character_tab("Status")
+		if Input.is_action_just_pressed("toggle_skills"):
+			_hud.open_character_tab("Abilities")
+		if Input.is_action_just_pressed("toggle_emotions"):
+			_hud.open_character_tab("Emotions")
+		if Input.is_action_just_pressed("toggle_quests"):
+			_hud.open_character_tab("Missions")
 		if Input.is_action_just_pressed("toggle_inventory"):
 			_hud.toggle_inventory()
 		if Input.is_action_just_pressed("toggle_equipment"):

@@ -118,7 +118,14 @@ codebase calls things -- "Attack Rate" is attack speed, "Evading" is evasion,
 "Magic Damage" is magic attack. The window says what the game says.
 
 Only the Status tab has content. Abilities, Emotions and Missions open empty
-with a line naming what they wait on. The tab bar is what the bottom of that
+with a line naming what they wait on.
+
+`C`, `V`, `B` and `N` are the original's bindings and all route through
+`Hud.open_character_tab()`: each opens the window straight onto its own tab.
+Pressing a key for the tab already on screen closes the window, so every one is
+a toggle; pressing one for a *different* tab switches and stays open, which is
+what makes `C` reliably mean "show me my status" instead of "close whatever I
+was reading". The tab bar is what the bottom of that
 window looks like, and a window that grew a tab later would move everything
 above it.
 

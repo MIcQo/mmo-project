@@ -59,6 +59,7 @@ var _stat_buttons := {}
 var _paired := {}
 var _attribute_values := {}
 var _tab_buttons := {}
+var _current_tab := "Status"
 
 
 func _window_ready() -> void:
@@ -164,7 +165,18 @@ func _boxed(text: String, width: float) -> Label:
 	return value
 
 
+# show_tab is the public way in: C, V, B and N each open this window straight
+# onto one of its tabs, the way the original binds them.
+func show_tab(name: String) -> void:
+	_show_tab(name)
+
+
+func current_tab() -> String:
+	return _current_tab
+
+
 func _show_tab(name: String) -> void:
+	_current_tab = name
 	for tab in TABS:
 		(_pages.get_node(tab) as Control).visible = tab == name
 		_tab_buttons[tab].disabled = tab == name

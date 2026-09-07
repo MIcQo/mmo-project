@@ -51,7 +51,10 @@ is real.
 | `Space` | Attack the target, or acquire the nearest one |
 | `X` | Loot the nearest drop |
 | `Tab` | Cycle targets |
-| `C` | Character window: level, EXP, status points and the `+` buttons that spend them |
+| `C` | Character window, Status tab: level, EXP, status points and the `+` buttons that spend them |
+| `V` | Character window, Skills tab |
+| `B` | Character window, Emotions tab |
+| `N` | Character window, Quests tab |
 | `I` | Inventory |
 | `U` | Equipment window |
 | `M` | World map |

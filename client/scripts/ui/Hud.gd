@@ -65,9 +65,11 @@ Hold left      keep attacking the target
 Q / E          rotate the camera        Right-drag  free look
 Wheel          zoom                     Tab         cycle target
 Space          attack target            X           loot nearest drop
-C              character                I           inventory
-U              equipment                M           world map
-L              chat log                 H           this help
+C              character status         V           skills
+B              emotions                 N           quests
+I              inventory                U           equipment
+M              world map                L           chat log
+H              this help
 F1             debug overlay and tile grid          F2  screenshot"""
 
 
@@ -280,8 +282,24 @@ func set_debug_visible(visible_now: bool) -> void:
 	_debug.visible = visible_now
 
 
+# open_character_tab is what C, V, B and N all go through.
+#
+# Pressing a key for the tab you are already looking at closes the window --
+# every one of them is a toggle, as the original's are. Pressing it for a
+# *different* tab switches to that tab and leaves the window open, which is what
+# makes C reliably mean "show me my status" rather than "close whatever I was
+# reading".
+func open_character_tab(tab: String) -> void:
+	if _character_window.visible and _character_window.current_tab() == tab:
+		_character_window.close()
+		return
+	_character_window.show_tab(tab)
+	if not _character_window.visible:
+		_character_window.open_at(LayoutSpec.ELEMENTS["character"].at)
+
+
 func toggle_character_window() -> void:
-	_character_window.toggle_at(LayoutSpec.ELEMENTS["character"].at)
+	open_character_tab("Status")
 
 
 func toggle_inventory() -> void:
