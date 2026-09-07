@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"mmo/server/internal/db"
 	"mmo/server/internal/net"
 )
 
@@ -27,6 +28,9 @@ const (
 	// stay out of tickRegen and the mob brain -- a rank check at every one of
 	// those sites is how that gets forgotten.
 	KindMetin EntityKind = 4
+
+	// KindNPC is a stationary non-combat entity (shopkeeper, blacksmith, storage).
+	KindNPC EntityKind = 5
 )
 
 // noSpawnSlot marks an entity that no spawn slot owns, which today means a metin
@@ -137,9 +141,10 @@ type Entity struct {
 	// pendingPickups guards against a client spamming PICKUP on one drop while
 	// the transaction for it is still in flight.
 	pendingPickups map[int64]bool
-	// inventory is the in-memory mirror used only to decide auto-equip. The
-	// authoritative rows are in Postgres.
+	gold           int64
+	equipment      [10]*InventoryEntry
 	inventory      []InventoryEntry
+	gridOcc        [4][9][5]int64
 	lastSaveAt     time.Time
 	invisibleUntil time.Time
 
@@ -171,12 +176,17 @@ type Entity struct {
 	groundID   int64
 	instanceID int64
 	count      int
+	isGold     bool
 	// claimed marks a drop whose pickup transaction is in flight, so a second
 	// player is refused locally instead of racing to the database.
 	claimed bool
 	// expiresAt is when this drop despawns. The zero value means never, which is
 	// what a row written before drops had a lifetime looks like.
 	expiresAt time.Time
+
+	// --- npc ---
+	npcID   int
+	npcType int
 }
 
 // progressState is the live progression an evicted entity hands to the entity
@@ -305,5 +315,79 @@ func (s *Slab) Each(fn func(e *Entity)) {
 		if s.entities[i].InUse {
 			fn(&s.entities[i])
 		}
+	}
+}
+
+// SlotToPageRowCol decomposes a linear inventory slot index (0..179)
+// into page (0..3), row (0..8), and column (0..4).
+func SlotToPageRowCol(slot int) (page, row, col int) {
+	page = slot / db.SlotsPerPage
+	rem := slot % db.SlotsPerPage
+	row = rem / db.InventoryCols
+	col = rem % db.InventoryCols
+	return
+}
+
+// PageRowColToSlot composes page, row, and column into a linear slot index.
+func PageRowColToSlot(page, row, col int) int {
+	return page*db.SlotsPerPage + row*db.InventoryCols + col
+}
+
+// CanFitItem returns true if an item of the given height can be placed starting at slot.
+func (e *Entity) CanFitItem(slot int, height int, ignoreInstID int64) bool {
+	if slot < 0 || slot >= db.TotalInventorySlots {
+		return false
+	}
+	if height <= 0 {
+		height = 1
+	}
+	page, row, col := SlotToPageRowCol(slot)
+	if row+height > db.InventoryRows {
+		return false // Hangs off the bottom of the page
+	}
+	for r := row; r < row+height; r++ {
+		occ := e.gridOcc[page][r][col]
+		if occ != 0 && occ != ignoreInstID {
+			return false
+		}
+	}
+	return true
+}
+
+// FindFreeSlot finds the first linear slot index that can fit an item of given height.
+func (e *Entity) FindFreeSlot(height int) (int, bool) {
+	for slot := 0; slot < db.TotalInventorySlots; slot++ {
+		if e.CanFitItem(slot, height, 0) {
+			return slot, true
+		}
+	}
+	return -1, false
+}
+
+// MarkGrid fills gridOcc for an item with the given instance ID.
+func (e *Entity) MarkGrid(slot int, height int, instID int64) {
+	if slot < 0 || slot >= db.TotalInventorySlots {
+		return
+	}
+	if height <= 0 {
+		height = 1
+	}
+	page, row, col := SlotToPageRowCol(slot)
+	for r := row; r < row+height && r < db.InventoryRows; r++ {
+		e.gridOcc[page][r][col] = instID
+	}
+}
+
+// ClearGrid frees the grid cells occupied by an item starting at slot.
+func (e *Entity) ClearGrid(slot int, height int) {
+	if slot < 0 || slot >= db.TotalInventorySlots {
+		return
+	}
+	if height <= 0 {
+		height = 1
+	}
+	page, row, col := SlotToPageRowCol(slot)
+	for r := row; r < row+height && r < db.InventoryRows; r++ {
+		e.gridOcc[page][r][col] = 0
 	}
 }

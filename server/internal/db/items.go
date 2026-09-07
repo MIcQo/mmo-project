@@ -9,42 +9,96 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// InventorySize is the number of inventory slots, indexed 0..InventorySize-1.
-const InventorySize = 45
+// Windows matching schema and protocol.
+const (
+	WindowInventory = 0
+	WindowEquipment = 1
+	WindowStorage   = 2
+)
+
+// Inventory geometry.
+const (
+	InventoryPages      = 4
+	InventoryCols       = 5
+	InventoryRows       = 9
+	SlotsPerPage        = InventoryCols * InventoryRows // 45
+	TotalInventorySlots = InventoryPages * SlotsPerPage // 180
+	InventorySize       = SlotsPerPage                  // 45 for backward compat with single-page references
+	EquipmentSlots      = 10
+)
 
 var (
 	// ErrGroundItemGone means another player's pickup transaction won the race,
 	// or the item was already removed. It is an ordinary outcome, not a fault.
 	ErrGroundItemGone = errors.New("ground item is gone")
 	ErrInventoryFull  = errors.New("inventory is full")
+	ErrInsufficient   = errors.New("insufficient materials or gold")
 )
 
+type ItemAttr struct {
+	Type  uint8
+	Value int32
+}
+
 type InventoryItem struct {
-	InstanceID int64
-	Vnum       int
-	Count      int
-	Slot       int
+	InstanceID  int64
+	Vnum        int
+	Count       int
+	Window      int
+	Slot        int
+	RefineLevel int
+	Sockets     [3]int
+	Attrs       [5]ItemAttr
 }
 
 type GroundItem struct {
-	GroundID   int64
-	InstanceID int64
-	Vnum       int
-	Count      int
-	MapID      int
-	X, Y       float32
+	GroundID    int64
+	InstanceID  int64
+	Vnum        int
+	Count       int
+	RefineLevel int
+	IsGold      bool
+	MapID       int
+	X, Y        float32
 	// ExpiresAt is when the drop despawns. The zero value means it never does,
 	// matching a NULL expires_at column.
 	ExpiresAt time.Time
 }
 
-// LoadInventory is one half of hydration: without it, items committed before a
-// restart would sit in Postgres unreferenced and the player would see an empty
-// bag. Called during character select, before ENTER_WORLD is sent.
+const itemInstanceColumns = `id, vnum, count, "window", slot, refine_level,
+	socket0, socket1, socket2,
+	attr_type0, attr_value0, attr_type1, attr_value1, attr_type2, attr_value2, attr_type3, attr_value3, attr_type4, attr_value4`
+
+const targetItemInstanceColumns = `target.id, target.vnum, target.count, target."window", target.slot, target.refine_level,
+	target.socket0, target.socket1, target.socket2,
+	target.attr_type0, target.attr_value0, target.attr_type1, target.attr_value1, target.attr_type2, target.attr_value2, target.attr_type3, target.attr_value3, target.attr_type4, target.attr_value4`
+
+func scanInventoryItem(row pgx.Row) (InventoryItem, error) {
+	var it InventoryItem
+	var at0, at1, at2, at3, at4 int16
+	var av0, av1, av2, av3, av4 int32
+	err := row.Scan(
+		&it.InstanceID, &it.Vnum, &it.Count, &it.Window, &it.Slot, &it.RefineLevel,
+		&it.Sockets[0], &it.Sockets[1], &it.Sockets[2],
+		&at0, &av0, &at1, &av1, &at2, &av2, &at3, &av3, &at4, &av4,
+	)
+	if err != nil {
+		return InventoryItem{}, err
+	}
+	it.Attrs[0] = ItemAttr{Type: uint8(at0), Value: av0}
+	it.Attrs[1] = ItemAttr{Type: uint8(at1), Value: av1}
+	it.Attrs[2] = ItemAttr{Type: uint8(at2), Value: av2}
+	it.Attrs[3] = ItemAttr{Type: uint8(at3), Value: av3}
+	it.Attrs[4] = ItemAttr{Type: uint8(at4), Value: av4}
+	return it, nil
+}
+
+// LoadInventory loads all items owned by a character across all windows.
 func LoadInventory(ctx context.Context, pool *pgxpool.Pool, charID int64) ([]InventoryItem, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT id, vnum, count, slot FROM item_instances
-		WHERE owner_char_id = $1 ORDER BY slot`, charID)
+		SELECT `+itemInstanceColumns+`
+		FROM item_instances
+		WHERE owner_char_id = $1 ORDER BY "window", slot`, charID)
 	if err != nil {
 		return nil, err
 	}
@@ -52,8 +106,8 @@ func LoadInventory(ctx context.Context, pool *pgxpool.Pool, charID int64) ([]Inv
 
 	var out []InventoryItem
 	for rows.Next() {
-		var it InventoryItem
-		if err := rows.Scan(&it.InstanceID, &it.Vnum, &it.Count, &it.Slot); err != nil {
+		it, err := scanInventoryItem(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -61,16 +115,10 @@ func LoadInventory(ctx context.Context, pool *pgxpool.Pool, charID int64) ([]Inv
 	return out, rows.Err()
 }
 
-// LoadGroundItems is the other half of hydration: a zone calls this at boot and
-// re-materialises every un-looted drop into its entity slab and AoI grid.
-//
-// Drops that expired while the server was down are left behind. A NULL
-// expires_at means the drop never expires, and this filter has to agree with
-// the one in DeleteExpiredGroundItems or a row would be either resurrected or
-// deleted out from under a live entity.
+// LoadGroundItems loads drops that are active and not expired on mapID.
 func LoadGroundItems(ctx context.Context, pool *pgxpool.Pool, mapID int) ([]GroundItem, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT g.id, g.item_instance_id, i.vnum, i.count, g.map_id, g.x, g.y, g.expires_at
+		SELECT g.id, g.item_instance_id, i.vnum, i.count, i.refine_level, g.map_id, g.x, g.y, g.expires_at
 		FROM ground_items g
 		JOIN item_instances i ON i.id = g.item_instance_id
 		WHERE g.map_id = $1 AND (g.expires_at IS NULL OR g.expires_at > now())
@@ -84,26 +132,20 @@ func LoadGroundItems(ctx context.Context, pool *pgxpool.Pool, mapID int) ([]Grou
 	for rows.Next() {
 		var g GroundItem
 		var expires *time.Time
-		if err := rows.Scan(&g.GroundID, &g.InstanceID, &g.Vnum, &g.Count,
+		if err := rows.Scan(&g.GroundID, &g.InstanceID, &g.Vnum, &g.Count, &g.RefineLevel,
 			&g.MapID, &g.X, &g.Y, &expires); err != nil {
 			return nil, err
 		}
 		if expires != nil {
 			g.ExpiresAt = *expires
 		}
+		g.IsGold = (g.Vnum == 1)
 		out = append(out, g)
 	}
 	return out, rows.Err()
 }
 
-// DeleteExpiredGroundItems clears drops whose lifetime ran out while nothing was
-// simulating them -- while the server was down, in practice. A live zone expires
-// its own entities on the tick and calls DeleteGroundItem for each; this is the
-// boot-time catch-up, and it runs before hydration so an expired row is never
-// materialised in the first place.
-//
-// It reports how many rows went, because a number that never falls to zero is
-// how a leak in the tick sweep would show itself.
+// DeleteExpiredGroundItems clears drops whose lifetime ran out while the server was down.
 func DeleteExpiredGroundItems(ctx context.Context, pool *pgxpool.Pool, mapID int) (int, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -135,8 +177,6 @@ func DeleteExpiredGroundItems(ctx context.Context, pool *pgxpool.Pool, mapID int
 		return 0, tx.Commit(ctx)
 	}
 
-	// Deleting the ground row alone would orphan the item instance: the foreign
-	// key runs the other way, so nothing cascades back.
 	if _, err := tx.Exec(ctx,
 		`DELETE FROM item_instances WHERE id = ANY($1)`, instanceIDs); err != nil {
 		return 0, err
@@ -148,12 +188,6 @@ func DeleteExpiredGroundItems(ctx context.Context, pool *pgxpool.Pool, mapID int
 }
 
 // DeleteGroundItem destroys one expired drop and the item behind it.
-//
-// The delete is the arbiter, exactly as it is for pickup. A pickup that already
-// won the race has removed the ground_items row and set an owner on the item, so
-// this deletes nothing and the item stays in that player's bag -- which is the
-// difference between a drop expiring and an item being destroyed out of someone's
-// inventory.
 func DeleteGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID int64) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -165,7 +199,7 @@ func DeleteGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID int64) e
 	err = tx.QueryRow(ctx,
 		`DELETE FROM ground_items WHERE id = $1 RETURNING item_instance_id`, groundID).Scan(&instanceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil // already picked up, or already swept
+		return nil // already picked up or swept
 	}
 	if err != nil {
 		return err
@@ -176,56 +210,80 @@ func DeleteGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID int64) e
 	return tx.Commit(ctx)
 }
 
-// CreateGroundDrop writes the item instance and its ground placement in one
-// transaction. The caller must not announce the drop to clients until this
-// returns: a drop a player can see is a drop that is already durable, which is
-// what makes the restart test meaningful rather than a race.
-func CreateGroundDrop(ctx context.Context, pool *pgxpool.Pool, mapID int, x, y float32,
-	vnum, count int, ttl time.Duration) (GroundItem, error) {
+type GroundDropParams struct {
+	MapID       int
+	X, Y        float32
+	Vnum        int
+	Count       int
+	RefineLevel int
+	Attrs       [5]ItemAttr
+	IsGold      bool
+	TTL         time.Duration
+}
 
+// CreateGroundDrop writes the item instance and ground placement in one transaction.
+func CreateGroundDrop(ctx context.Context, pool *pgxpool.Pool, p GroundDropParams) (GroundItem, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return GroundItem{}, err
 	}
 	defer tx.Rollback(ctx)
 
-	g := GroundItem{Vnum: vnum, Count: count, MapID: mapID, X: x, Y: y}
-	if err := tx.QueryRow(ctx,
-		`INSERT INTO item_instances (vnum, count) VALUES ($1, $2) RETURNING id`,
-		vnum, count).Scan(&g.InstanceID); err != nil {
+	g := GroundItem{
+		Vnum:        p.Vnum,
+		Count:       p.Count,
+		RefineLevel: p.RefineLevel,
+		IsGold:      p.IsGold || (p.Vnum == 1),
+		MapID:       p.MapID,
+		X:           p.X,
+		Y:           p.Y,
+	}
+
+	err = tx.QueryRow(ctx, `
+		INSERT INTO item_instances (vnum, count, refine_level,
+			attr_type0, attr_value0, attr_type1, attr_value1,
+			attr_type2, attr_value2, attr_type3, attr_value3,
+			attr_type4, attr_value4)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+		RETURNING id`,
+		p.Vnum, p.Count, p.RefineLevel,
+		p.Attrs[0].Type, p.Attrs[0].Value,
+		p.Attrs[1].Type, p.Attrs[1].Value,
+		p.Attrs[2].Type, p.Attrs[2].Value,
+		p.Attrs[3].Type, p.Attrs[3].Value,
+		p.Attrs[4].Type, p.Attrs[4].Value,
+	).Scan(&g.InstanceID)
+	if err != nil {
 		return GroundItem{}, err
 	}
-	// The deadline is computed by the database, not the server, so a drop's
-	// lifetime does not depend on how far the two clocks have drifted apart.
-	if err := tx.QueryRow(ctx,
-		`INSERT INTO ground_items (item_instance_id, map_id, x, y, expires_at)
-		 VALUES ($1, $2, $3, $4, now() + $5::interval) RETURNING id, expires_at`,
-		g.InstanceID, mapID, x, y, ttl.String()).Scan(&g.GroundID, &g.ExpiresAt); err != nil {
+
+	err = tx.QueryRow(ctx, `
+		INSERT INTO ground_items (item_instance_id, map_id, x, y, expires_at)
+		VALUES ($1, $2, $3, $4, now() + $5::interval) RETURNING id, expires_at`,
+		g.InstanceID, p.MapID, p.X, p.Y, p.TTL.String()).Scan(&g.GroundID, &g.ExpiresAt)
+	if err != nil {
 		return GroundItem{}, err
 	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return GroundItem{}, err
 	}
 	return g, nil
 }
 
-// PickupGroundItem moves a ground drop into a character's inventory atomically.
-//
-// The `DELETE ... RETURNING` is the race arbiter: when two players click the
-// same drop, both transactions attempt the delete, the second blocks on the
-// row lock, and after the first commits the second sees zero rows and gets
-// ErrGroundItemGone. No application-level locking is involved, and the outcome
-// is correct even across multiple server processes.
-//
-// A stackable item merges into a slot the character already holds of the same
-// vnum rather than taking a new one, and the picked-up row is consumed by the
-// merge. Without that, forty-five Bone Fragments fill forty-five slots and a
-// character's bag is full of one material. Whether a vnum stacks is content, so
-// the caller passes it: this package does not read items.yaml.
-func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID int64, stackable bool) (InventoryItem, error) {
+type PickupResultInfo struct {
+	Item    InventoryItem
+	IsGold  bool
+	NewGold int64
+}
+
+// PickupGroundItem moves a ground drop into character inventory or credits Yang atomically.
+func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID int64,
+	targetSlot int, stackable bool) (PickupResultInfo, error) {
+
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return InventoryItem{}, err
+		return PickupResultInfo{}, err
 	}
 	defer tx.Rollback(ctx)
 
@@ -233,88 +291,402 @@ func PickupGroundItem(ctx context.Context, pool *pgxpool.Pool, groundID, charID 
 	err = tx.QueryRow(ctx,
 		`DELETE FROM ground_items WHERE id = $1 RETURNING item_instance_id`, groundID).Scan(&instanceID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return InventoryItem{}, ErrGroundItemGone
+		return PickupResultInfo{}, ErrGroundItemGone
 	}
 	if err != nil {
-		return InventoryItem{}, err
+		return PickupResultInfo{}, err
+	}
+
+	// Read instance details
+	var vnum, count int
+	err = tx.QueryRow(ctx, `SELECT vnum, count FROM item_instances WHERE id = $1`, instanceID).Scan(&vnum, &count)
+	if err != nil {
+		return PickupResultInfo{}, err
+	}
+
+	// If drop is Yang (vnum == 1)
+	if vnum == 1 {
+		if _, err := tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, instanceID); err != nil {
+			return PickupResultInfo{}, err
+		}
+		var newGold int64
+		err = tx.QueryRow(ctx, `
+			UPDATE characters SET gold = gold + $2, last_played = now()
+			WHERE id = $1 RETURNING gold`, charID, count).Scan(&newGold)
+		if err != nil {
+			return PickupResultInfo{}, err
+		}
+		if err := tx.Commit(ctx); err != nil {
+			return PickupResultInfo{}, err
+		}
+		return PickupResultInfo{
+			Item:    InventoryItem{Vnum: 1, Count: count},
+			IsGold:  true,
+			NewGold: newGold,
+		}, nil
 	}
 
 	if stackable {
 		merged, err := mergeIntoStack(ctx, tx, charID, instanceID)
 		if err != nil {
-			return InventoryItem{}, err
+			return PickupResultInfo{}, err
 		}
 		if merged != nil {
 			if err := tx.Commit(ctx); err != nil {
-				return InventoryItem{}, err
+				return PickupResultInfo{}, err
 			}
-			return *merged, nil
+			return PickupResultInfo{Item: *merged}, nil
 		}
-		// Nothing of this vnum in the bag yet: take a slot like anything else.
 	}
 
-	// Lowest free slot, computed inside the transaction so a concurrent pickup
-	// by the same character cannot pick the same slot. The partial unique index
-	// on (owner_char_id, slot) is the backstop if it ever does.
-	var slot int
-	err = tx.QueryRow(ctx, `
-		SELECT s.slot FROM generate_series(0, $2) AS s(slot)
-		WHERE NOT EXISTS (
-			SELECT 1 FROM item_instances
-			WHERE owner_char_id = $1 AND slot = s.slot
-		)
-		ORDER BY s.slot LIMIT 1`, charID, InventorySize-1).Scan(&slot)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return InventoryItem{}, ErrInventoryFull
+	slot := targetSlot
+	if slot < 0 {
+		err = tx.QueryRow(ctx, `
+			SELECT s.slot FROM generate_series(0, $2) AS s(slot)
+			WHERE NOT EXISTS (
+				SELECT 1 FROM item_instances
+				WHERE owner_char_id = $1 AND "window" = 0 AND slot = s.slot
+			)
+			ORDER BY s.slot LIMIT 1`, charID, TotalInventorySlots-1).Scan(&slot)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return PickupResultInfo{}, ErrInventoryFull
+		}
+		if err != nil {
+			return PickupResultInfo{}, err
+		}
 	}
+
+	row := tx.QueryRow(ctx, `
+		UPDATE item_instances SET owner_char_id = $1, "window" = 0, slot = $2
+		WHERE id = $3
+		RETURNING `+itemInstanceColumns,
+		charID, slot, instanceID)
+	it, err := scanInventoryItem(row)
 	if err != nil {
-		return InventoryItem{}, err
-	}
-
-	it := InventoryItem{InstanceID: instanceID, Slot: slot}
-	if err := tx.QueryRow(ctx, `
-		UPDATE item_instances SET owner_char_id = $1, slot = $2
-		WHERE id = $3 RETURNING vnum, count`,
-		charID, slot, instanceID).Scan(&it.Vnum, &it.Count); err != nil {
-		return InventoryItem{}, err
+		return PickupResultInfo{}, err
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return InventoryItem{}, err
+		return PickupResultInfo{}, err
 	}
-	return it, nil
+	return PickupResultInfo{Item: it}, nil
 }
 
-// mergeIntoStack adds a picked-up instance to a stack the character already
-// holds, and reports nil when they hold none. It runs inside the pickup
-// transaction: the UPDATE takes the target row's lock, so two pickups of the
-// same material by one character serialise and both counts land.
-//
-// A merge needs no free slot, which is what lets a character with a full bag
-// keep collecting a material they are already carrying.
 func mergeIntoStack(ctx context.Context, tx pgx.Tx, charID, instanceID int64) (*InventoryItem, error) {
-	var merged InventoryItem
-	err := tx.QueryRow(ctx, `
+	row := tx.QueryRow(ctx, `
 		UPDATE item_instances AS target
 		SET count = target.count + picked.count
 		FROM (SELECT vnum, count FROM item_instances WHERE id = $2) AS picked
 		WHERE target.id = (
 			SELECT id FROM item_instances
-			WHERE owner_char_id = $1 AND vnum = picked.vnum
+			WHERE owner_char_id = $1 AND "window" = 0 AND vnum = picked.vnum
 			ORDER BY slot LIMIT 1
 		)
-		RETURNING target.id, target.slot, target.vnum, target.count`,
-		charID, instanceID).Scan(&merged.InstanceID, &merged.Slot, &merged.Vnum, &merged.Count)
+		RETURNING `+targetItemInstanceColumns,
+		charID, instanceID)
+	it, err := scanInventoryItem(row)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	// The picked-up row has been absorbed into the stack. Leaving it would
-	// strand an ownerless instance that nothing can ever reach.
 	if _, err := tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, instanceID); err != nil {
 		return nil, err
 	}
-	return &merged, nil
+	return &it, nil
+}
+
+// MoveItem moves or swaps items between windows and slots atomically.
+func MoveItem(ctx context.Context, pool *pgxpool.Pool, charID int64,
+	srcWindow, srcSlot, dstWindow, dstSlot int) error {
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+
+	var srcID int64
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = $2 AND slot = $3 FOR UPDATE`,
+		charID, srcWindow, srcSlot).Scan(&srcID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+
+	var dstID int64
+	err = tx.QueryRow(ctx, `
+		SELECT id FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = $2 AND slot = $3 FOR UPDATE`,
+		charID, dstWindow, dstSlot).Scan(&dstID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+
+	if errors.Is(err, pgx.ErrNoRows) {
+		// Target empty: move item
+		_, err = tx.Exec(ctx, `
+			UPDATE item_instances SET "window" = $1, slot = $2
+			WHERE id = $3`, dstWindow, dstSlot, srcID)
+		if err != nil {
+			return err
+		}
+	} else {
+		// Target occupied: swap items avoiding unique constraint collision
+		_, err = tx.Exec(ctx, `UPDATE item_instances SET slot = -1 WHERE id = $1`, srcID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE item_instances SET "window" = $1, slot = $2 WHERE id = $3`,
+			srcWindow, srcSlot, dstID)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `
+			UPDATE item_instances SET "window" = $1, slot = $2 WHERE id = $3`,
+			dstWindow, dstSlot, srcID)
+		if err != nil {
+			return err
+		}
+	}
+
+	return tx.Commit(ctx)
+}
+
+// ShopBuyItem buys an item from an NPC shop for Yang atomically.
+func ShopBuyItem(ctx context.Context, pool *pgxpool.Pool, charID int64,
+	vnum, count, totalCost, targetSlot int) (InventoryItem, int64, error) {
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return InventoryItem{}, 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	var newGold int64
+	err = tx.QueryRow(ctx, `
+		UPDATE characters SET gold = gold - $2, last_played = now()
+		WHERE id = $1 AND gold >= $2
+		RETURNING gold`, charID, totalCost).Scan(&newGold)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return InventoryItem{}, 0, ErrInsufficient
+	}
+	if err != nil {
+		return InventoryItem{}, 0, err
+	}
+
+	row := tx.QueryRow(ctx, `
+		INSERT INTO item_instances (owner_char_id, "window", slot, vnum, count)
+		VALUES ($1, 0, $2, $3, $4)
+		RETURNING `+itemInstanceColumns,
+		charID, targetSlot, vnum, count)
+	it, err := scanInventoryItem(row)
+	if err != nil {
+		return InventoryItem{}, 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return InventoryItem{}, 0, err
+	}
+	return it, newGold, nil
+}
+
+// ShopSellItem sells items to an NPC shop for Yang atomically.
+func ShopSellItem(ctx context.Context, pool *pgxpool.Pool, charID int64,
+	window, slot, count, goldGained int) (int64, error) {
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	var itemID int64
+	var currCount int
+	err = tx.QueryRow(ctx, `
+		SELECT id, count FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = $2 AND slot = $3 FOR UPDATE`,
+		charID, window, slot).Scan(&itemID, &currCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	if currCount < count {
+		return 0, ErrInsufficient
+	}
+
+	if currCount == count {
+		_, err = tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, itemID)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE item_instances SET count = count - $2 WHERE id = $1`, itemID, count)
+	}
+	if err != nil {
+		return 0, err
+	}
+
+	var newGold int64
+	err = tx.QueryRow(ctx, `
+		UPDATE characters SET gold = gold + $2, last_played = now()
+		WHERE id = $1 RETURNING gold`, charID, goldGained).Scan(&newGold)
+	if err != nil {
+		return 0, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return 0, err
+	}
+	return newGold, nil
+}
+
+type RefineResultOutcome struct {
+	Ok         bool
+	Destroyed  bool
+	NewLevel   int
+	NewGold    int64
+	InstanceID int64
+	Vnum       int
+}
+
+// RefineItem performs Blacksmith upgrading with materials, Yang, and failure destruction.
+func RefineItem(ctx context.Context, pool *pgxpool.Pool, charID int64, slot int,
+	yangCost int, matVnums, matCounts []int, success, useScroll bool) (RefineResultOutcome, error) {
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return RefineResultOutcome{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var newGold int64
+	err = tx.QueryRow(ctx, `
+		UPDATE characters SET gold = gold - $2, last_played = now()
+		WHERE id = $1 AND gold >= $2
+		RETURNING gold`, charID, yangCost).Scan(&newGold)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RefineResultOutcome{}, ErrInsufficient
+	}
+	if err != nil {
+		return RefineResultOutcome{}, err
+	}
+
+	// Lock target item
+	var itemID int64
+	var vnum, refineLevel int
+	err = tx.QueryRow(ctx, `
+		SELECT id, vnum, refine_level FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = 0 AND slot = $2 FOR UPDATE`,
+		charID, slot).Scan(&itemID, &vnum, &refineLevel)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return RefineResultOutcome{}, ErrNotFound
+	}
+	if err != nil {
+		return RefineResultOutcome{}, err
+	}
+
+	// Check and deduct materials
+	for i := range matVnums {
+		mVnum := matVnums[i]
+		mNeeded := matCounts[i]
+		rows, err := tx.Query(ctx, `
+			SELECT id, count FROM item_instances
+			WHERE owner_char_id = $1 AND "window" = 0 AND vnum = $2
+			ORDER BY slot FOR UPDATE`, charID, mVnum)
+		if err != nil {
+			return RefineResultOutcome{}, err
+		}
+		type matStack struct {
+			id    int64
+			count int
+		}
+		var stacks []matStack
+		totalHave := 0
+		for rows.Next() {
+			var s matStack
+			if err := rows.Scan(&s.id, &s.count); err != nil {
+				rows.Close()
+				return RefineResultOutcome{}, err
+			}
+			stacks = append(stacks, s)
+			totalHave += s.count
+		}
+		rows.Close()
+		if totalHave < mNeeded {
+			return RefineResultOutcome{}, ErrInsufficient
+		}
+		remaining := mNeeded
+		for _, s := range stacks {
+			if remaining <= 0 {
+				break
+			}
+			deduct := s.count
+			if deduct > remaining {
+				deduct = remaining
+			}
+			if deduct == s.count {
+				if _, err := tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, s.id); err != nil {
+					return RefineResultOutcome{}, err
+				}
+			} else {
+				if _, err := tx.Exec(ctx, `UPDATE item_instances SET count = count - $2 WHERE id = $1`, s.id, deduct); err != nil {
+					return RefineResultOutcome{}, err
+				}
+			}
+			remaining -= deduct
+		}
+	}
+
+	res := RefineResultOutcome{
+		InstanceID: itemID,
+		Vnum:       vnum,
+		NewGold:    newGold,
+	}
+
+	if success {
+		res.Ok = true
+		res.NewLevel = refineLevel + 1
+		_, err = tx.Exec(ctx, `
+			UPDATE item_instances SET refine_level = $2 WHERE id = $1`,
+			itemID, res.NewLevel)
+		if err != nil {
+			return RefineResultOutcome{}, err
+		}
+	} else {
+		res.Ok = false
+		if useScroll {
+			res.Destroyed = false
+			res.NewLevel = refineLevel - 1
+			if res.NewLevel < 0 {
+				res.NewLevel = 0
+			}
+			_, err = tx.Exec(ctx, `
+				UPDATE item_instances SET refine_level = $2 WHERE id = $1`,
+				itemID, res.NewLevel)
+			if err != nil {
+				return RefineResultOutcome{}, err
+			}
+		} else {
+			// Destroy item completely!
+			res.Destroyed = true
+			res.NewLevel = 0
+			_, err = tx.Exec(ctx, `
+				DELETE FROM item_instances WHERE id = $1 AND owner_char_id = $2`,
+				itemID, charID)
+			if err != nil {
+				return RefineResultOutcome{}, err
+			}
+		}
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return RefineResultOutcome{}, err
+	}
+	return res, nil
 }

@@ -62,7 +62,9 @@ func TestDropThenPickupTransfersOwnership(t *testing.T) {
 	ctx := context.Background()
 	ch := newTestCharacter(t, pool, "pickup")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 42.5, 17.25, 101, 3, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 42.5, Y: 17.25, Vnum: 101, Count: 3, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -76,10 +78,11 @@ func TestDropThenPickupTransfersOwnership(t *testing.T) {
 		t.Fatal("freshly created drop is not visible to LoadGroundItems")
 	}
 
-	item, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, false)
+	res, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, -1, false)
 	if err != nil {
 		t.Fatalf("pickup: %v", err)
 	}
+	item := res.Item
 	if item.Vnum != 101 || item.Count != 3 || item.InstanceID != drop.InstanceID {
 		t.Fatalf("picked up %+v, want vnum 101 count 3 instance %d", item, drop.InstanceID)
 	}
@@ -105,11 +108,13 @@ func TestPickedUpItemIsReadableByAFreshConnection(t *testing.T) {
 	ctx := context.Background()
 	ch := newTestCharacter(t, pool, "restart")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 5, 5, 202, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 5, Y: 5, Vnum: 202, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, false); err != nil {
+	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, -1, false); err != nil {
 		t.Fatalf("pickup: %v", err)
 	}
 
@@ -132,7 +137,9 @@ func TestConcurrentPickupHasExactlyOneWinner(t *testing.T) {
 	a := newTestCharacter(t, pool, "racer_a")
 	b := newTestCharacter(t, pool, "racer_b")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 1, 1, 303, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 1, Y: 1, Vnum: 303, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -146,7 +153,7 @@ func TestConcurrentPickupHasExactlyOneWinner(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			_, results[i] = PickupGroundItem(context.Background(), pool, drop.GroundID, owners[i], false)
+			_, results[i] = PickupGroundItem(context.Background(), pool, drop.GroundID, owners[i], -1, false)
 		}(i)
 	}
 	close(start)
@@ -181,7 +188,7 @@ func TestConcurrentPickupHasExactlyOneWinner(t *testing.T) {
 func TestPickupOfMissingGroundItemIsGone(t *testing.T) {
 	pool := testPool(t)
 	ch := newTestCharacter(t, pool, "missing")
-	_, err := PickupGroundItem(context.Background(), pool, 999999999, ch.ID, false)
+	_, err := PickupGroundItem(context.Background(), pool, 999999999, ch.ID, -1, false)
 	if !errors.Is(err, ErrGroundItemGone) {
 		t.Fatalf("err = %v, want ErrGroundItemGone", err)
 	}
@@ -242,11 +249,13 @@ func TestExpiringAPickedUpDropLeavesTheItemInTheBag(t *testing.T) {
 	ctx := context.Background()
 	ch := newTestCharacter(t, pool, "expire_race")
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 3, 3, 101, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 3, Y: 3, Vnum: 101, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, false); err != nil {
+	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, -1, false); err != nil {
 		t.Fatalf("pickup: %v", err)
 	}
 
@@ -271,7 +280,9 @@ func TestExpiringAnUnclaimedDropRemovesBothRows(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 4, 4, 101, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 4, Y: 4, Vnum: 101, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -294,7 +305,9 @@ func TestHydrationSkipsExpiredDrops(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 6, 6, 101, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 6, Y: 6, Vnum: 101, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -319,11 +332,15 @@ func TestBootSweepClearsWhatHydrationSkips(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
-	expired, err := CreateGroundDrop(ctx, pool, 1, 7, 7, 101, 1, testTTL)
+	expired, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 7, Y: 7, Vnum: 101, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	live, err := CreateGroundDrop(ctx, pool, 1, 8, 8, 101, 1, testTTL)
+	live, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 8, Y: 8, Vnum: 101, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -357,7 +374,9 @@ func TestCreateGroundDropStampsTheLifetime(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
 
-	drop, err := CreateGroundDrop(ctx, pool, 1, 9, 9, 101, 1, 90*time.Second)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 9, Y: 9, Vnum: 101, Count: 1, TTL: 90 * time.Second,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
@@ -379,15 +398,17 @@ func TestCreateGroundDropStampsTheLifetime(t *testing.T) {
 func dropAndPick(t *testing.T, pool *pgxpool.Pool, charID int64, vnum, count int, stackable bool) InventoryItem {
 	t.Helper()
 	ctx := context.Background()
-	drop, err := CreateGroundDrop(ctx, pool, 1, 10, 10, vnum, count, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 10, Y: 10, Vnum: vnum, Count: count, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	item, err := PickupGroundItem(ctx, pool, drop.GroundID, charID, stackable)
+	res, err := PickupGroundItem(ctx, pool, drop.GroundID, charID, -1, stackable)
 	if err != nil {
 		t.Fatalf("pickup vnum %d: %v", vnum, err)
 	}
-	return item
+	return res.Item
 }
 
 // items.yaml marks Bone Fragment stackable, and until this was honoured every
@@ -400,14 +421,17 @@ func TestStackableItemsMergeIntoOneSlot(t *testing.T) {
 	ctx := context.Background()
 	first := dropAndPick(t, pool, ch.ID, 101, 3, true)
 
-	absorbed, err := CreateGroundDrop(ctx, pool, 1, 10, 10, 101, 2, testTTL)
+	absorbed, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 10, Y: 10, Vnum: 101, Count: 2, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	second, err := PickupGroundItem(ctx, pool, absorbed.GroundID, ch.ID, true)
+	res2, err := PickupGroundItem(ctx, pool, absorbed.GroundID, ch.ID, -1, true)
 	if err != nil {
 		t.Fatalf("pickup: %v", err)
 	}
+	second := res2.Item
 
 	if second.Slot != first.Slot || second.InstanceID != first.InstanceID {
 		t.Fatalf("second pickup landed in slot %d instance %d, want the first's slot %d instance %d",
@@ -474,7 +498,7 @@ func TestAFullBagStillAcceptsAMaterialItAlreadyHolds(t *testing.T) {
 		`INSERT INTO item_instances (vnum, count, owner_char_id, slot) VALUES (101, 1, $1, 0)`, ch.ID); err != nil {
 		t.Fatalf("seed material: %v", err)
 	}
-	for slot := 1; slot < InventorySize; slot++ {
+	for slot := 1; slot < TotalInventorySlots; slot++ {
 		if _, err := pool.Exec(ctx,
 			`INSERT INTO item_instances (vnum, count, owner_char_id, slot) VALUES (104, 1, $1, $2)`,
 			ch.ID, slot); err != nil {
@@ -488,11 +512,136 @@ func TestAFullBagStillAcceptsAMaterialItAlreadyHolds(t *testing.T) {
 	}
 
 	// A vnum the bag does not already hold still has nowhere to go.
-	drop, err := CreateGroundDrop(ctx, pool, 1, 10, 10, 201, 1, testTTL)
+	drop, err := CreateGroundDrop(ctx, pool, GroundDropParams{
+		MapID: 1, X: 10, Y: 10, Vnum: 201, Count: 1, TTL: testTTL,
+	})
 	if err != nil {
 		t.Fatalf("create drop: %v", err)
 	}
-	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, true); !errors.Is(err, ErrInventoryFull) {
+	if _, err := PickupGroundItem(ctx, pool, drop.GroundID, ch.ID, -1, true); !errors.Is(err, ErrInventoryFull) {
 		t.Fatalf("picking up a new vnum with a full bag returned %v, want ErrInventoryFull", err)
+	}
+}
+
+func TestMoveItemBetweenInventoryAndEquipment(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	ch := newTestCharacter(t, pool, "move")
+
+	// Seed item in inventory (window 0, slot 0)
+	var instID int64
+	err := pool.QueryRow(ctx, `
+		INSERT INTO item_instances (vnum, count, owner_char_id, "window", slot)
+		VALUES (104, 1, $1, 0, 0) RETURNING id`, ch.ID).Scan(&instID)
+	if err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+
+	// Move from window 0, slot 0 to window 1 (equipment), slot 0
+	if err := MoveItem(ctx, pool, ch.ID, WindowInventory, 0, WindowEquipment, 0); err != nil {
+		t.Fatalf("move to equip: %v", err)
+	}
+
+	inv, err := LoadInventory(ctx, pool, ch.ID)
+	if err != nil {
+		t.Fatalf("load inventory: %v", err)
+	}
+	if len(inv) != 1 || inv[0].Window != WindowEquipment || inv[0].Slot != 0 {
+		t.Fatalf("expected 1 item in equipment slot 0, got: %+v", inv)
+	}
+
+	// Move back to window 0, slot 5
+	if err := MoveItem(ctx, pool, ch.ID, WindowEquipment, 0, WindowInventory, 5); err != nil {
+		t.Fatalf("move to bag: %v", err)
+	}
+
+	inv, err = LoadInventory(ctx, pool, ch.ID)
+	if err != nil {
+		t.Fatalf("load inventory: %v", err)
+	}
+	if len(inv) != 1 || inv[0].Window != WindowInventory || inv[0].Slot != 5 {
+		t.Fatalf("expected 1 item in inventory slot 5, got: %+v", inv)
+	}
+}
+
+func TestShopBuyAndSell(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	ch := newTestCharacter(t, pool, "shops")
+
+	// Give character 10,000 gold
+	if _, err := UpdateCharacterGold(ctx, pool, ch.ID, 10000); err != nil {
+		t.Fatalf("give gold: %v", err)
+	}
+
+	// Buy sword (vnum 104) for 1,000 gold into slot 2
+	bought, remainingGold, err := ShopBuyItem(ctx, pool, ch.ID, 104, 1, 1000, 2)
+	if err != nil {
+		t.Fatalf("shop buy: %v", err)
+	}
+	if remainingGold != 9000 {
+		t.Fatalf("remaining gold = %d, want 9000", remainingGold)
+	}
+	if bought.Vnum != 104 || bought.Slot != 2 || bought.Window != WindowInventory {
+		t.Fatalf("bought item unexpected: %+v", bought)
+	}
+
+	// Sell item for 500 gold
+	newGold, err := ShopSellItem(ctx, pool, ch.ID, WindowInventory, bought.Slot, bought.Count, 500)
+	if err != nil {
+		t.Fatalf("shop sell: %v", err)
+	}
+	if newGold != 9500 {
+		t.Fatalf("new gold after sell = %d, want 9500", newGold)
+	}
+	if itemExists(t, pool, bought.InstanceID) {
+		t.Fatalf("sold item still exists in item_instances")
+	}
+
+	// Try buying item when lacking gold
+	_, _, err = ShopBuyItem(ctx, pool, ch.ID, 104, 1, 9999999, 3)
+	if !errors.Is(err, ErrInsufficient) {
+		t.Fatalf("expected ErrInsufficient, got: %v", err)
+	}
+}
+
+func TestRefineItemSuccessAndFailure(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	ch := newTestCharacter(t, pool, "refine")
+
+	// Give character 10,000 gold
+	if _, err := UpdateCharacterGold(ctx, pool, ch.ID, 10000); err != nil {
+		t.Fatalf("give gold: %v", err)
+	}
+
+	// Seed item in inventory
+	var instID int64
+	err := pool.QueryRow(ctx, `
+		INSERT INTO item_instances (vnum, count, owner_char_id, "window", slot, refine_level)
+		VALUES (104, 1, $1, 0, 0, 0) RETURNING id`, ch.ID).Scan(&instID)
+	if err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+
+	// Successful refine
+	res, err := RefineItem(ctx, pool, ch.ID, 0, 1000, nil, nil, true, false)
+	if err != nil {
+		t.Fatalf("refine success: %v", err)
+	}
+	if !res.Ok || res.Destroyed || res.NewGold != 9000 || res.NewLevel != 1 {
+		t.Fatalf("unexpected refine outcome: %+v", res)
+	}
+
+	// Failed refine (destroy item)
+	resFail, err := RefineItem(ctx, pool, ch.ID, 0, 2000, nil, nil, false, false)
+	if err != nil {
+		t.Fatalf("refine failure: %v", err)
+	}
+	if resFail.Ok || !resFail.Destroyed || resFail.NewGold != 7000 {
+		t.Fatalf("unexpected fail outcome: %+v", resFail)
+	}
+	if itemExists(t, pool, instID) {
+		t.Fatalf("destroyed item still exists in item_instances")
 	}
 }

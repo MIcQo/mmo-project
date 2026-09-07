@@ -48,6 +48,8 @@ type PickupResult struct {
 	GroundEntity uint32
 	GroundID     int64
 	Item         db.InventoryItem
+	IsGold       bool
+	NewGold      int64
 	Name         string
 	Err          error
 }
@@ -67,9 +69,49 @@ type ProgressResult struct {
 	Err        error
 }
 
+type MoveResult struct {
+	ConnID    uint64
+	CharID    int64
+	SrcWindow int
+	SrcSlot   int
+	DstWindow int
+	DstSlot   int
+	Err       error
+}
+
+type ShopBuyResult struct {
+	ConnID     uint64
+	CharID     int64
+	Item       db.InventoryItem
+	RemainGold int64
+	Err        error
+}
+
+type ShopSellResult struct {
+	ConnID  uint64
+	CharID  int64
+	Window  int
+	Slot    int
+	Count   int
+	NewGold int64
+	Err     error
+}
+
+type RefineResult struct {
+	ConnID  uint64
+	CharID  int64
+	Slot    int
+	Outcome db.RefineResultOutcome
+	Err     error
+}
+
 func (DropResult) isResult()     {}
 func (PickupResult) isResult()   {}
 func (ProgressResult) isResult() {}
+func (MoveResult) isResult()     {}
+func (ShopBuyResult) isResult()  {}
+func (ShopSellResult) isResult() {}
+func (RefineResult) isResult()   {}
 
 // ErrOverloaded means the critical queue was full. It surfaces to the player as
 // a failed pickup rather than being silently swallowed.
@@ -145,18 +187,16 @@ func deliver(ctx context.Context, reply chan<- Result, r Result) {
 // CreateDrop writes the item instance and its ground placement in one
 // transaction. The zone must wait for the DropResult before broadcasting: a
 // drop players can see is a drop that already survived to disk.
-func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name string,
-	ttl time.Duration, token uint64, reply chan<- Result) {
-
+func (w *Writer) CreateDrop(p db.GroundDropParams, name string, token uint64, reply chan<- Result) {
 	j := func(ctx context.Context) {
-		g, err := db.CreateGroundDrop(ctx, w.pool, mapID, x, y, vnum, count, ttl)
+		g, err := db.CreateGroundDrop(ctx, w.pool, p)
 		deliver(ctx, reply, DropResult{Token: token, Ground: g, Name: name, Err: err})
 	}
 	select {
 	case w.critical <- j:
 	default:
 		w.criticalDropped.Add(1)
-		slog.Error("persist: critical queue full, drop lost", "vnum", vnum, "map", mapID)
+		slog.Error("persist: critical queue full, drop lost", "vnum", p.Vnum, "map", p.MapID)
 		go deliver(context.Background(), reply, DropResult{Token: token, Name: name, Err: ErrOverloaded})
 	}
 }
@@ -165,13 +205,14 @@ func (w *Writer) CreateDrop(mapID int, x, y float32, vnum, count int, name strin
 // stackable comes from the caller because it is content, and this package does
 // not read content; see db.PickupGroundItem.
 func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint32,
-	name string, stackable bool, reply chan<- Result) {
+	name string, targetSlot int, stackable bool, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		item, err := db.PickupGroundItem(ctx, w.pool, groundID, charID, stackable)
+		res, err := db.PickupGroundItem(ctx, w.pool, groundID, charID, targetSlot, stackable)
 		deliver(ctx, reply, PickupResult{
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
-			GroundID: groundID, Item: item, Name: name, Err: err,
+			GroundID: groundID, Item: res.Item, IsGold: res.IsGold,
+			NewGold: res.NewGold, Name: name, Err: err,
 		})
 	}
 	select {
@@ -182,6 +223,101 @@ func (w *Writer) Pickup(groundID, charID int64, connID uint64, groundEntity uint
 		go deliver(context.Background(), reply, PickupResult{
 			ConnID: connID, CharID: charID, GroundEntity: groundEntity,
 			GroundID: groundID, Err: ErrOverloaded,
+		})
+	}
+}
+
+// MoveItem atomically updates item instance window/slot.
+func (w *Writer) MoveItem(charID int64, connID uint64,
+	srcWindow, srcSlot, dstWindow, dstSlot int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		err := db.MoveItem(ctx, w.pool, charID, srcWindow, srcSlot, dstWindow, dstSlot)
+		deliver(ctx, reply, MoveResult{
+			ConnID: connID, CharID: charID,
+			SrcWindow: srcWindow, SrcSlot: srcSlot,
+			DstWindow: dstWindow, DstSlot: dstSlot,
+			Err: err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, move refused", "char_id", charID)
+		go deliver(context.Background(), reply, MoveResult{
+			ConnID: connID, CharID: charID,
+			SrcWindow: srcWindow, SrcSlot: srcSlot,
+			DstWindow: dstWindow, DstSlot: dstSlot,
+			Err: ErrOverloaded,
+		})
+	}
+}
+
+// ShopBuy atomically inserts the bought item and charges character gold.
+func (w *Writer) ShopBuy(charID int64, connID uint64,
+	vnum, count int, cost int64, targetSlot int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		item, remainGold, err := db.ShopBuyItem(ctx, w.pool, charID, vnum, count, int(cost), targetSlot)
+		deliver(ctx, reply, ShopBuyResult{
+			ConnID: connID, CharID: charID,
+			Item: item, RemainGold: remainGold, Err: err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, shop buy refused", "char_id", charID)
+		go deliver(context.Background(), reply, ShopBuyResult{
+			ConnID: connID, CharID: charID, Err: ErrOverloaded,
+		})
+	}
+}
+
+// ShopSell atomically deletes/decrements the item and credits character gold.
+func (w *Writer) ShopSell(charID int64, connID uint64,
+	window, slot, count int, goldGained int64, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		newGold, err := db.ShopSellItem(ctx, w.pool, charID, window, slot, count, int(goldGained))
+		deliver(ctx, reply, ShopSellResult{
+			ConnID: connID, CharID: charID,
+			Window: window, Slot: slot, Count: count,
+			NewGold: newGold, Err: err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, shop sell refused", "char_id", charID)
+		go deliver(context.Background(), reply, ShopSellResult{
+			ConnID: connID, CharID: charID,
+			Window: window, Slot: slot, Count: count,
+			Err: ErrOverloaded,
+		})
+	}
+}
+
+// RefineItem atomically performs item upgrade, material deduction, and gold deduction.
+func (w *Writer) RefineItem(charID int64, connID uint64, slot int,
+	yangCost int, matVnums, matCounts []int, success, useScroll bool, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		outcome, err := db.RefineItem(ctx, w.pool, charID, slot, yangCost, matVnums, matCounts, success, useScroll)
+		deliver(ctx, reply, RefineResult{
+			ConnID: connID, CharID: charID, Slot: slot, Outcome: outcome, Err: err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, refine refused", "char_id", charID)
+		go deliver(context.Background(), reply, RefineResult{
+			ConnID: connID, CharID: charID, Slot: slot, Err: ErrOverloaded,
 		})
 	}
 }

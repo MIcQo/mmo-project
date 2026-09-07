@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"mmo/server/internal/db"
 	"mmo/server/internal/gamedata"
 	"mmo/server/internal/persist"
 	"mmo/server/internal/protocol"
@@ -467,6 +468,7 @@ func TestMirroredConstantsAgree(t *testing.T) {
 		{"mob", KindMob, protocol.EntityKindMob},
 		{"ground", KindGround, protocol.EntityKindGround},
 		{"metin", KindMetin, protocol.EntityKindMetin},
+		{"npc", KindNPC, protocol.EntityKindNpc},
 	}
 	for _, k := range kinds {
 		if uint8(k.world) != k.wire {
@@ -789,7 +791,7 @@ func TestASweepSkipsMobsInASafezone(t *testing.T) {
 
 // spawnTestDrop puts a ground item in the world the way onDropCommitted does.
 func (z *Zone) spawnTestDrop(groundID int64, x, y float32, expiresAt time.Time) *Entity {
-	return z.spawnGroundEntity(groundID, groundID*10, 101, 1, "Bone Fragment", x, y, expiresAt)
+	return z.spawnGroundEntity(groundID, groundID*10, 101, 1, "Bone Fragment", x, y, expiresAt, false)
 }
 
 // Un-looted drops used to lie on the ground forever, so a field the server had
@@ -1147,7 +1149,7 @@ func TestStatsRecomputeOnWeaponChange(t *testing.T) {
 	player := z.addPlayer(20, 20)
 	base := player.stats.AttackMin
 
-	player.inventory = append(player.inventory, InventoryEntry{InstanceID: 1, Vnum: 105, Count: 1, Slot: 0})
+	player.equipment[EquipSlotWeapon] = &InventoryEntry{InstanceID: 1, Vnum: 105, Count: 1, Window: db.WindowEquipment, Slot: EquipSlotWeapon}
 	z.refreshWeapon(player)
 
 	if player.Weapon != WeaponAxe2H || player.weaponVnum != 105 {

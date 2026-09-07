@@ -173,6 +173,46 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 		s.forward(c, sess, world.CmdRespawnReq{ConnID: c.ID, Type: pkt.Type})
 	case *protocol.AllocStatPoint:
 		s.forward(c, sess, world.CmdAllocStatPoint{ConnID: c.ID, Stat: pkt.Stat})
+	case *protocol.MoveItem:
+		s.forward(c, sess, world.CmdMoveItem{
+			ConnID:    c.ID,
+			SrcWindow: int(pkt.SrcWindow),
+			SrcSlot:   int(pkt.SrcSlot),
+			DstWindow: int(pkt.DstWindow),
+			DstSlot:   int(pkt.DstSlot),
+		})
+	case *protocol.UseItem:
+		s.forward(c, sess, world.CmdUseItem{
+			ConnID: c.ID,
+			Window: int(pkt.Window),
+			Slot:   int(pkt.Slot),
+		})
+	case *protocol.NpcInteract:
+		s.forward(c, sess, world.CmdNpcInteract{
+			ConnID:      c.ID,
+			NpcEntityID: pkt.NpcID,
+		})
+	case *protocol.ShopBuy:
+		s.forward(c, sess, world.CmdShopBuy{
+			ConnID:      c.ID,
+			NpcEntityID: pkt.NpcID,
+			ItemVnum:    int(pkt.Vnum),
+			Count:       int(pkt.Count),
+		})
+	case *protocol.ShopSell:
+		s.forward(c, sess, world.CmdShopSell{
+			ConnID:      c.ID,
+			NpcEntityID: pkt.NpcID,
+			Window:      int(pkt.Window),
+			Slot:        int(pkt.Slot),
+			Count:       int(pkt.Count),
+		})
+	case *protocol.RefineItem:
+		s.forward(c, sess, world.CmdRefineItem{
+			ConnID:    c.ID,
+			Slot:      int(pkt.Slot),
+			UseScroll: pkt.UseScroll,
+		})
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])

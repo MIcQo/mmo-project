@@ -31,16 +31,17 @@ type Character struct {
 	// ProgressVersion guards SaveCharacterProgress: a write applies only when
 	// it carries a newer version than the row holds.
 	ProgressVersion int64
+	Gold            int64
 }
 
 const characterColumns = `id, account_id, name, map_id, x, y, level, hp, max_hp, exp, appearance,
-	st, ht, dx, iq, status_points, sp, max_sp, progress_version`
+	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold`
 
 func scanCharacter(row pgx.Row) (Character, error) {
 	var c Character
 	err := row.Scan(&c.ID, &c.AccountID, &c.Name, &c.MapID, &c.X, &c.Y,
 		&c.Level, &c.HP, &c.MaxHP, &c.Exp, &c.Appearance,
-		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion)
+		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold)
 	return c, err
 }
 
@@ -160,15 +161,16 @@ type CharacterProgress struct {
 	// snapshot that wrote the new coordinates against the old map would put the
 	// character at highland coordinates on the starter field after a crash --
 	// the two are one fact, not two.
-	MapID   int
-	X, Y    float32
-	Level   int
-	Exp     int64
+	MapID int
+	X, Y  float32
+	Level int
+	Exp   int64
 
 	ST, HT, DX, IQ int
 	StatusPoints   int
 	MaxHP, MaxSP   int
 	HP, SP         int
+	Gold           int64
 }
 
 // SaveCharacterProgress writes the snapshot if, and only if, its version is
@@ -193,12 +195,13 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 			exp = CASE WHEN level = $5 THEN GREATEST(exp, $6) ELSE $6 END,
 			st = $7, ht = $8, dx = $9, iq = $10, status_points = $11,
 			max_hp = $12, max_sp = $13, hp = $14, sp = $15,
+			gold = $17,
 			progress_version = $2,
 			last_played = now()
 		WHERE id = $1 AND progress_version < $2`,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
-		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID)
+		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold)
 	if err != nil {
 		return false, 0, err
 	}
@@ -211,4 +214,19 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 		return false, 0, err
 	}
 	return false, current, nil
+}
+
+// UpdateCharacterGold credits or debits gold from a character atomically.
+// It returns an error if a debit would take gold below zero.
+func UpdateCharacterGold(ctx context.Context, pool *pgxpool.Pool, charID int64, delta int64) (int64, error) {
+	var newGold int64
+	err := pool.QueryRow(ctx, `
+		UPDATE characters
+		SET gold = gold + $2, last_played = now()
+		WHERE id = $1 AND gold + $2 >= 0
+		RETURNING gold`, charID, delta).Scan(&newGold)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, errors.New("insufficient gold")
+	}
+	return newGold, err
 }

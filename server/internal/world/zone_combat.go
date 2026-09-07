@@ -742,17 +742,57 @@ func (z *Zone) onMetinDeath(metin, killer *Entity) {
 
 // rollAndPersistDrops writes a kill's loot to Postgres. Nothing is announced
 // here: onDropCommitted does that when the transaction commits, so a crash
+// rollAndPersistDrops writes a kill's loot to Postgres. Nothing is announced
+// here: onDropCommitted does that when the transaction commits, so a crash
 // between the broadcast and the commit cannot show players an item that does
 // not exist.
 func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata.Mob) {
-	if proto.DropTable == "" {
+	type dropEntry struct {
+		vnum   int
+		count  int
+		isGold bool
+	}
+	var toDrop []dropEntry
+
+	// Roll Yang
+	if proto.YangMax > 0 {
+		diff := proto.YangMax - proto.YangMin
+		yang := proto.YangMin
+		if diff > 0 {
+			yang += z.rng.IntN(diff + 1)
+		}
+		if yang > 0 {
+			toDrop = append(toDrop, dropEntry{vnum: 1, count: yang, isGold: true})
+		}
+	}
+
+	// Roll item drops
+	if proto.DropTable != "" {
+		rolled := set.RollDrops(proto.DropTable, z.rng)
+		for _, d := range rolled {
+			toDrop = append(toDrop, dropEntry{vnum: d.Vnum, count: d.Count, isGold: d.Vnum == 1})
+		}
+	}
+
+	if len(toDrop) == 0 {
 		return
 	}
-	rolled := set.RollDrops(proto.DropTable, z.rng)
-	at := z.scatterDrops(e.X, e.Y, len(rolled))
-	for i, d := range rolled {
-		z.wr.CreateDrop(z.MapID, at[i][0], at[i][1], d.Vnum, d.Count,
-			itemName(set, d.Vnum), z.groundTTL, uint64(e.Vnum), z.replies)
+
+	at := z.scatterDrops(e.X, e.Y, len(toDrop))
+	for i, d := range toDrop {
+		name := "Yang"
+		if !d.isGold {
+			name = itemName(set, d.vnum)
+		}
+		z.wr.CreateDrop(db.GroundDropParams{
+			MapID:  z.MapID,
+			X:      at[i][0],
+			Y:      at[i][1],
+			Vnum:   d.vnum,
+			Count:  d.count,
+			IsGold: d.isGold,
+			TTL:    z.groundTTL,
+		}, name, uint64(e.Vnum), z.replies)
 	}
 }
 
@@ -958,18 +998,44 @@ func (z *Zone) onPickup(c CmdPickup) {
 		player.conn.Send(&protocol.ServerError{Code: 2, Message: "that item is gone"})
 		return
 	}
+
+	set := z.data.Current()
+	proto := set.Items[drop.Vnum]
+	height := 1
+	stackable := false
+	if proto != nil {
+		if proto.Height > 0 {
+			height = proto.Height
+		}
+		stackable = proto.Stackable
+	}
+
+	targetSlot := -1
+	if drop.Vnum != 1 && !drop.isGold {
+		alreadyHolding := false
+		if stackable {
+			for _, it := range player.inventory {
+				if it.Window == db.WindowInventory && it.Vnum == drop.Vnum {
+					alreadyHolding = true
+					break
+				}
+			}
+		}
+		if !alreadyHolding {
+			var fit bool
+			targetSlot, fit = player.FindFreeSlot(height)
+			if !fit {
+				player.conn.Send(&protocol.ServerError{Code: 4, Message: "inventory is full"})
+				return
+			}
+		}
+	}
+
 	drop.claimed = true
 	player.pendingPickups[drop.groundID] = true
 
-	// Whether this vnum stacks is content, and the transaction needs to know:
-	// a stackable material merges into a slot the character already holds
-	// instead of consuming a new one.
-	stackable := false
-	if proto, ok := z.data.Current().Items[drop.Vnum]; ok {
-		stackable = proto.Stackable
-	}
 	z.wr.Pickup(drop.groundID, player.charID, player.connID, uint32(drop.ID), drop.Name,
-		stackable, z.replies)
+		targetSlot, stackable, z.replies)
 }
 
 // ---------------------------------------------------------------- replies
@@ -985,6 +1051,14 @@ func (z *Zone) handleReply(res persist.Result) {
 		z.onPickupCommitted(r)
 	case persist.ProgressResult:
 		z.onProgressRefused(r)
+	case persist.MoveResult:
+		z.onMoveCommitted(r)
+	case persist.ShopBuyResult:
+		z.onShopBuyCommitted(r)
+	case persist.ShopSellResult:
+		z.onShopSellCommitted(r)
+	case persist.RefineResult:
+		z.onRefineCommitted(r)
 	}
 }
 
@@ -994,7 +1068,7 @@ func (z *Zone) onDropCommitted(r persist.DropResult) {
 		return
 	}
 	e := z.spawnGroundEntity(r.Ground.GroundID, r.Ground.InstanceID, r.Ground.Vnum,
-		r.Ground.Count, r.Name, r.Ground.X, r.Ground.Y, r.Ground.ExpiresAt)
+		r.Ground.Count, r.Name, r.Ground.X, r.Ground.Y, r.Ground.ExpiresAt, r.Ground.IsGold)
 	if e == nil {
 		// The row is durable but the zone has no room to show it. It will
 		// reappear at the next restart via Boot's hydration.
@@ -1039,6 +1113,22 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 	if player == nil {
 		return
 	}
+
+	if r.IsGold {
+		player.gold = r.NewGold
+		if player.conn != nil {
+			player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
+		}
+		return
+	}
+
+	set := z.data.Current()
+	proto := set.Items[r.Item.Vnum]
+	height := 1
+	if proto != nil && proto.Height > 0 {
+		height = proto.Height
+	}
+
 	// A stackable pickup comes back as the stack it merged into, which is
 	// already in the mirror: update it rather than listing the same instance
 	// twice.
@@ -1052,33 +1142,56 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 		}
 	}
 	if !merged {
-		player.inventory = append(player.inventory, InventoryEntry{
-			InstanceID: r.Item.InstanceID, Vnum: r.Item.Vnum,
-			Count: r.Item.Count, Slot: r.Item.Slot,
-		})
+		entry := InventoryEntry{
+			InstanceID:  r.Item.InstanceID,
+			Vnum:        r.Item.Vnum,
+			Count:       r.Item.Count,
+			Window:      r.Item.Window,
+			Slot:        r.Item.Slot,
+			RefineLevel: r.Item.RefineLevel,
+			Sockets:     r.Item.Sockets,
+			Attrs:       r.Item.Attrs,
+			Height:      height,
+		}
+		player.inventory = append(player.inventory, entry)
+		player.MarkGrid(r.Item.Slot, height, r.Item.InstanceID)
 	}
 	if player.conn != nil {
 		player.conn.Send(&protocol.ItemAdd{
-			Slot:       uint16(r.Item.Slot),
-			InstanceID: uint64(r.Item.InstanceID),
-			Vnum:       uint32(r.Item.Vnum),
-			Count:      uint32(r.Item.Count),
-			Name:       r.Name,
+			Window:      uint8(r.Item.Window),
+			Slot:        uint16(r.Item.Slot),
+			InstanceID:  uint64(r.Item.InstanceID),
+			Vnum:        uint32(r.Item.Vnum),
+			Count:       uint32(r.Item.Count),
+			Name:        r.Name,
+			RefineLevel: uint8(r.Item.RefineLevel),
+			Height:      uint8(height),
+			Socket0:     uint32(r.Item.Sockets[0]),
+			Socket1:     uint32(r.Item.Sockets[1]),
+			Socket2:     uint32(r.Item.Sockets[2]),
+			AttrType0:   r.Item.Attrs[0].Type,
+			AttrVal0:    r.Item.Attrs[0].Value,
+			AttrType1:   r.Item.Attrs[1].Type,
+			AttrVal1:    r.Item.Attrs[1].Value,
+			AttrType2:   r.Item.Attrs[2].Type,
+			AttrVal2:    r.Item.Attrs[2].Value,
+			AttrType3:   r.Item.Attrs[3].Type,
+			AttrVal3:    r.Item.Attrs[3].Value,
+			AttrType4:   r.Item.Attrs[4].Type,
+			AttrVal4:    r.Item.Attrs[4].Value,
 		})
 	}
-	z.refreshWeapon(player)
 }
 
-// refreshWeapon re-runs auto-equip and, if the item changed, re-derives the
-// attack numbers and tells everyone who can see this player so their attack
-// animation switches without a respawn. The comparison is on the item, not on
-// the weapon type: two swords of different damage share an animation set but
-// not an attack value.
+// refreshWeapon re-derives the attack numbers and tells everyone who can see this
+// player so their attack animation switches without a respawn.
 func (z *Zone) refreshWeapon(player *Entity) {
 	set := z.data.Current()
 	vnum, next := 0, WeaponUnarmed
-	if item := bestWeaponItem(set, player.inventory); item != nil {
-		vnum, next = item.Vnum, ParseWeaponType(item.WeaponType)
+	if player.equipment[EquipSlotWeapon] != nil {
+		if item := set.Items[player.equipment[EquipSlotWeapon].Vnum]; item != nil {
+			vnum, next = item.Vnum, ParseWeaponType(item.WeaponType)
+		}
 	}
 	if vnum == player.weaponVnum {
 		return
@@ -1132,7 +1245,7 @@ func (z *Zone) removeGroundEntity(e *Entity) {
 // ---------------------------------------------------------------- spawning
 
 func (z *Zone) spawnGroundEntity(groundID, instanceID int64, vnum, count int,
-	name string, x, y float32, expiresAt time.Time) *Entity {
+	name string, x, y float32, expiresAt time.Time, isGold bool) *Entity {
 
 	e := z.slab.Alloc()
 	if e == nil {
@@ -1147,6 +1260,7 @@ func (z *Zone) spawnGroundEntity(groundID, instanceID int64, vnum, count int,
 	e.count = count
 	e.groundID = groundID
 	e.instanceID = instanceID
+	e.isGold = isGold || (vnum == 1)
 	e.X, e.Y = x, y
 	e.cellIdx = z.grid.CellAt(x, y)
 	z.grid.Add(e.cellIdx, e.ID)
@@ -1171,6 +1285,42 @@ func (z *Zone) tickRespawns(now time.Time) {
 func (z *Zone) spawnFromSlot(slotIdx int) {
 	slot := &z.spawns[slotIdx]
 	set := z.data.Current()
+
+	// If this spawn refers to an NPC
+	if npc, okNPC := set.NPCs[slot.spawn.MobVnum]; okNPC {
+		r := slot.spawn.Region
+		x := (r.MinX + r.MaxX) / 2
+		y := (r.MinY + r.MaxY) / 2
+		if !z.coll.Walkable(x, y) {
+			for try := 0; try < maxSpawnPlacementTries; try++ {
+				rx := r.MinX + z.rng.Float32()*(r.MaxX-r.MinX)
+				ry := r.MinY + z.rng.Float32()*(r.MaxY-r.MinY)
+				if z.coll.Walkable(rx, ry) {
+					x, y = rx, ry
+					break
+				}
+			}
+		}
+		e := z.slab.Alloc()
+		if e == nil {
+			slog.Warn("zone: slab full, cannot spawn npc", "map", z.MapID)
+			return
+		}
+		e.Kind = KindNPC
+		e.Vnum = npc.Vnum
+		e.Name = npc.Name
+		e.npcID = npc.Vnum
+		e.HP, e.MaxHP = 1, 1
+		e.X, e.Y = x, y
+		e.homeX, e.homeY = x, y
+		e.spawnSlot = slotIdx
+		e.cellIdx = z.grid.CellAt(x, y)
+		z.grid.Add(e.cellIdx, e.ID)
+		slot.mob = e.ID
+		z.broadcastAround(e, spawnPacketFor(e), 0)
+		return
+	}
+
 	proto, ok := set.Mobs[slot.spawn.MobVnum]
 	if !ok {
 		slog.Error("zone: spawn references unknown mob", "vnum", slot.spawn.MobVnum)

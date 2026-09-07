@@ -145,3 +145,9 @@ func toggle_at(where: Vector2) -> void:
 
 func title_bar() -> Control:
 	return _title_bar
+
+
+func set_window_title(new_title: String) -> void:
+	window_title = new_title
+	if _title_label != null:
+		_title_label.text = new_title

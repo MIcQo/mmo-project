@@ -18,16 +18,32 @@ import (
 )
 
 type Item struct {
-	Vnum      int    `yaml:"vnum"`
-	Name      string `yaml:"name"`
-	Type      string `yaml:"type"`
-	Stackable bool   `yaml:"stackable"`
-	AttackMin int    `yaml:"attack_min"`
-	AttackMax int    `yaml:"attack_max"`
-	Heal      int    `yaml:"heal"`
-	// WeaponType selects the client's attack animation set. Validated at load
-	// time against the known names.
+	Vnum       int    `yaml:"vnum"`
+	Name       string `yaml:"name"`
+	Type       string `yaml:"type"`
+	Stackable  bool   `yaml:"stackable"`
+	AttackMin  int    `yaml:"attack_min"`
+	AttackMax  int    `yaml:"attack_max"`
+	Defense    int    `yaml:"defense"`
+	Heal       int    `yaml:"heal"`
 	WeaponType string `yaml:"weapon_type"`
+	EquipSlot  string `yaml:"equip_slot"`
+	Height     int    `yaml:"height"`
+	BuyPrice   int    `yaml:"buy_price"`
+	SellPrice  int    `yaml:"sell_price"`
+	RefineVnum int    `yaml:"refine_vnum"`
+}
+
+type ShopItem struct {
+	Vnum  int `yaml:"vnum"`
+	Price int `yaml:"price"`
+}
+
+type NPC struct {
+	Vnum      int        `yaml:"vnum"`
+	Name      string     `yaml:"name"`
+	Type      string     `yaml:"type"` // shop, blacksmith, storage
+	ShopItems []ShopItem `yaml:"shop_items"`
 }
 
 type DropEntry struct {
@@ -87,6 +103,8 @@ type Mob struct {
 	Exp           int     `yaml:"exp"`
 	WeaponType    string  `yaml:"weapon_type"`
 	DropTable     string  `yaml:"drop_table"`
+	YangMin       int     `yaml:"yang_min"`
+	YangMax       int     `yaml:"yang_max"`
 
 	// Waves is the summon schedule of a metin stone, ordered by descending
 	// at_hp_pct. Empty and unused for every other rank; validate refuses a
@@ -189,6 +207,7 @@ type classesFile struct {
 type Set struct {
 	Items      map[int]*Item
 	Mobs       map[int]*Mob
+	NPCs       map[int]*NPC
 	DropTables map[string]*DropTable
 	Spawns     []Spawn
 	Warps      []Warp
@@ -262,6 +281,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "mobs.yaml"), &mobs); err != nil {
 		return nil, err
 	}
+	var npcs []NPC
+	if err := readYAML(filepath.Join(dir, "npcs.yaml"), &npcs); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	var tables []DropTable
 	if err := readYAML(filepath.Join(dir, "drops.yaml"), &tables); err != nil {
 		return nil, err
@@ -286,6 +309,7 @@ func Load(dir string) (*Set, error) {
 	set := &Set{
 		Items:                make(map[int]*Item, len(items)),
 		Mobs:                 make(map[int]*Mob, len(mobs)),
+		NPCs:                 make(map[int]*NPC, len(npcs)),
 		DropTables:           make(map[string]*DropTable, len(tables)),
 		Spawns:               spawns,
 		Warps:                warps,
@@ -296,6 +320,12 @@ func Load(dir string) (*Set, error) {
 	}
 	for i := range classes.Classes {
 		set.Classes = append(set.Classes, &classes.Classes[i])
+	}
+	for i := range npcs {
+		if _, dup := set.NPCs[npcs[i].Vnum]; dup {
+			return nil, fmt.Errorf("npcs.yaml: duplicate vnum %d", npcs[i].Vnum)
+		}
+		set.NPCs[npcs[i].Vnum] = &npcs[i]
 	}
 	for i := range items {
 		if _, dup := set.Items[items[i].Vnum]; dup {
@@ -344,15 +374,50 @@ var KnownWeaponTypes = map[string]bool{
 	"axe_2h": true, "staff": true, "crossbow": true,
 }
 
+var KnownEquipSlots = map[string]bool{
+	"": true, "weapon": true, "armor": true, "helmet": true, "shield": true,
+	"earring": true, "necklace": true, "bracelet": true, "shoes": true,
+	"talisman": true, "gloves": true,
+}
+
 // validate catches dangling cross-references at load time rather than at the
 // moment a mob dies with an unknown drop table.
 func (s *Set) validate() error {
 	for _, it := range s.Items {
+		if it.Height <= 0 {
+			it.Height = 1
+		}
+		if it.Height > 3 {
+			return fmt.Errorf("item %d (%s): height %d must be 1..3", it.Vnum, it.Name, it.Height)
+		}
+		if !KnownEquipSlots[it.EquipSlot] {
+			return fmt.Errorf("item %d (%s): unknown equip_slot %q", it.Vnum, it.Name, it.EquipSlot)
+		}
 		if !KnownWeaponTypes[it.WeaponType] {
 			return fmt.Errorf("item %d (%s): unknown weapon_type %q", it.Vnum, it.Name, it.WeaponType)
 		}
 		if it.Type == "weapon" && it.WeaponType == "" {
 			return fmt.Errorf("item %d (%s) is a weapon but has no weapon_type", it.Vnum, it.Name)
+		}
+	}
+	for _, npc := range s.NPCs {
+		if npc.Vnum <= 0 {
+			return fmt.Errorf("npc vnum %d must be positive", npc.Vnum)
+		}
+		switch npc.Type {
+		case "shop":
+			for _, si := range npc.ShopItems {
+				if _, ok := s.Items[si.Vnum]; !ok {
+					return fmt.Errorf("npc %d (%s) shop references unknown item vnum %d", npc.Vnum, npc.Name, si.Vnum)
+				}
+				if si.Price < 0 {
+					return fmt.Errorf("npc %d (%s) shop item %d: price must be non-negative", npc.Vnum, npc.Name, si.Vnum)
+				}
+			}
+		case "blacksmith", "storage":
+			// valid
+		default:
+			return fmt.Errorf("npc %d (%s): unknown type %q", npc.Vnum, npc.Name, npc.Type)
 		}
 	}
 	for _, t := range s.DropTables {
@@ -377,6 +442,9 @@ func (s *Set) validate() error {
 		}
 		if m.Exp < 0 {
 			return fmt.Errorf("mob %d (%s): exp must not be negative", m.Vnum, m.Name)
+		}
+		if m.YangMin < 0 || m.YangMax < m.YangMin {
+			return fmt.Errorf("mob %d (%s): invalid yang range %d..%d", m.Vnum, m.Name, m.YangMin, m.YangMax)
 		}
 		switch m.Rank {
 		case RankNormal:
@@ -422,8 +490,13 @@ func (s *Set) validate() error {
 		}
 	}
 	for i, sp := range s.Spawns {
-		if _, ok := s.Mobs[sp.MobVnum]; !ok {
-			return fmt.Errorf("spawns.yaml entry %d references unknown mob vnum %d", i, sp.MobVnum)
+		isMob := s.Mobs[sp.MobVnum] != nil
+		isNPC := s.NPCs[sp.MobVnum] != nil
+		if !isMob && !isNPC {
+			return fmt.Errorf("spawns.yaml entry %d references unknown mob or npc vnum %d", i, sp.MobVnum)
+		}
+		if isNPC && sp.Count != 1 {
+			return fmt.Errorf("spawns.yaml entry %d: npc count must be 1", i)
 		}
 		if sp.Count <= 0 {
 			return fmt.Errorf("spawns.yaml entry %d: count must be positive", i)

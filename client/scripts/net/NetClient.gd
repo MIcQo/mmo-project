@@ -38,6 +38,10 @@ signal ground_item_spawned(pkt)
 signal ground_item_removed(ground_id: int)
 signal inventory_received(slots: Array)
 signal item_added(pkt)
+signal item_removed(window: int, slot: int)
+signal gold_updated(gold: int)
+signal npc_dialog(pkt)
+signal refine_result(pkt)
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
@@ -308,6 +312,14 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			inventory_received.emit(pkt.slots)
 		Packets.OP_ITEM_ADD:
 			item_added.emit(pkt)
+		Packets.OP_ITEM_REMOVE:
+			item_removed.emit(pkt.window, pkt.slot)
+		Packets.OP_GOLD_UPDATE:
+			gold_updated.emit(pkt.gold)
+		Packets.OP_NPC_DIALOG:
+			npc_dialog.emit(pkt)
+		Packets.OP_REFINE_RESULT:
+			refine_result.emit(pkt)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -390,3 +402,49 @@ func tile_blocked(tx: int, ty: int) -> bool:
 
 func has_map_grid() -> bool:
 	return not map_attrs.is_empty()
+
+
+func send_move_item(src_window: int, src_slot: int, dst_window: int, dst_slot: int) -> void:
+	var pkt := Packets.MoveItem.new()
+	pkt.src_window = src_window
+	pkt.src_slot = src_slot
+	pkt.dst_window = dst_window
+	pkt.dst_slot = dst_slot
+	send(pkt)
+
+
+func send_use_item(window: int, slot: int) -> void:
+	var pkt := Packets.UseItem.new()
+	pkt.window = window
+	pkt.slot = slot
+	send(pkt)
+
+
+func send_npc_interact(npc_id: int) -> void:
+	var pkt := Packets.NpcInteract.new()
+	pkt.npc_id = npc_id
+	send(pkt)
+
+
+func send_shop_buy(npc_id: int, vnum: int, count: int) -> void:
+	var pkt := Packets.ShopBuy.new()
+	pkt.npc_id = npc_id
+	pkt.vnum = vnum
+	pkt.count = count
+	send(pkt)
+
+
+func send_shop_sell(npc_id: int, window: int, slot: int, count: int) -> void:
+	var pkt := Packets.ShopSell.new()
+	pkt.npc_id = npc_id
+	pkt.window = window
+	pkt.slot = slot
+	pkt.count = count
+	send(pkt)
+
+
+func send_refine_item(slot: int, use_scroll: bool) -> void:
+	var pkt := Packets.RefineItem.new()
+	pkt.slot = slot
+	pkt.use_scroll = use_scroll
+	send(pkt)
