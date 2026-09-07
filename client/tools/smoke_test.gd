@@ -156,11 +156,11 @@ func _run(world: Node) -> void:
 	# ---- the rigs are actually animating ----------------------------------
 	failures.append_array(await _check_animation(world))
 
-	# ---- the client turned that grid into something it can path on --------
-	if world.get("_astar") == null:
-		failures.append("no AStarGrid2D was built from the grid")
+	# ---- the client can use that grid to walk on --------------------------
+	if not world.get("_grid_ready"):
+		failures.append("the collision grid was rejected: click-to-move is off")
 	else:
-		failures.append_array(_check_pathing(world))
+		failures.append_array(_check_movement(world))
 
 	# ---- the local player exists -------------------------------------------
 	if world.get("_local") == null:
@@ -291,56 +291,6 @@ func _run(world: Node) -> void:
 		printerr("  FAIL  ", f)
 	printerr("\nclient smoke test: %d failure(s)" % failures.size())
 	get_tree().quit(1)
-
-
-# Click-to-move is the feature the whole wire change exists for, and asserting
-# that an AStarGrid2D was constructed says nothing about whether it works.
-#
-# These drive _walk_to directly rather than synthesising a click: the click path
-# is a camera raycast, which needs a rendered frame that --headless does not
-# produce. What is testable without a renderer is everything downstream of "the
-# player asked to go there".
-func _check_pathing(world: Node) -> Array[String]:
-	var found: Array[String] = []
-	if _landmarks(world) == null:
-		return found  # already reported
-	var start: Vector2 = world.get("_predicted")
-
-	# 1. A reachable destination produces a path.
-	world._walk_to(start + Vector2(10.0, 0.0))
-	var path: PackedVector2Array = world.get("_path")
-	if path.is_empty():
-		found.append("walking to open ground 10 units east produced no path")
-	elif not path[path.size() - 1].is_equal_approx(start + Vector2(10.0, 0.0)):
-		found.append("the path does not end on the point that was clicked")
-
-	# 2. The follower terminates. _path_direction skips every waypoint already
-	#    within one frame's reach, so a destination underfoot must clear the
-	#    path rather than latch and steer at it forever.
-	world._walk_to(start + Vector2(0.02, 0.0))
-	if not world.get("_path").is_empty():
-		var direction: Vector2 = world._path_direction(1.0)
-		if direction != Vector2.ZERO or not world.get("_path").is_empty():
-			found.append("a destination already underfoot did not clear the path")
-
-	# 3. A destination inside a wall is refused. The blocked landmark is the
-	#    same one the e2e suite asserts about.
-	var blocked_tile: Vector2i = _landmarks(world).blocked
-	world._walk_to(Vector2(float(blocked_tile.x) + 0.5, float(blocked_tile.y) + 0.5))
-	if not world.get("_path").is_empty():
-		found.append("a click inside the blocked landmark produced a path into it")
-
-	# 4. Every waypoint of a long path is on walkable ground. This is what the
-	#    diagonal mode is for: a corner cut between two solid tiles yields a
-	#    path whose endpoints are legal and whose middle is not.
-	world._walk_to(Vector2(float(blocked_tile.x) + 14.0, float(blocked_tile.y)))
-	for point in world.get("_path"):
-		if Net.tile_blocked(int(point.x), int(point.y)):
-			found.append("a path routed through the blocked tile %d, %d" % [int(point.x), int(point.y)])
-			break
-
-	world._clear_path()
-	return found
 
 
 # A character standing in its bind pose -- arms straight out, the T-pose -- is
@@ -480,6 +430,71 @@ func _skeleton_of(node: Node) -> Skeleton3D:
 		if found != null:
 			return found
 	return null
+
+
+# Click-to-move is the feature the whole wire change exists for, and asserting
+# that a grid arrived says nothing about whether walking works.
+#
+# These drive the movement functions directly rather than synthesising a click:
+# the click path is a camera raycast, which needs a rendered frame that
+# --headless does not produce. What is testable without a renderer is everything
+# downstream of "the player asked to go there".
+#
+# There is deliberately no pathfinding to test. The reference client walks in a
+# straight line at the destination and stops when something is in the way; a
+# blocked destination is refused outright rather than routed around.
+func _check_movement(world: Node) -> Array[String]:
+	var found: Array[String] = []
+	if _landmarks(world) == null:
+		return found  # already reported
+	var start: Vector2 = world.get("_predicted")
+
+	# 1. Open ground is accepted, exactly as given -- no waypoints, no
+	#    approximation to a tile centre. Two units east, because the map the
+	#    third pass lands on has its own walls in other directions.
+	var open := start + Vector2(2.0, 0.0)
+	world._set_move_target(open)
+	var target = world.get("_move_target")
+	if target == null:
+		found.append("walking to open ground 10 units east was refused")
+	elif not (target as Vector2).is_equal_approx(open):
+		found.append("the destination is %v, but %v was asked for" % [target, open])
+
+	# 2. The character stops on arrival rather than steering at a point it is
+	#    already standing on forever.
+	world._set_move_target(start + Vector2(0.02, 0.0))
+	if world._move_direction(1.0) != Vector2.ZERO or world.get("_move_target") != null:
+		found.append("a destination already underfoot did not clear itself")
+
+	# 3. A destination inside a wall is refused, not approached. Walking at it
+	#    would push into the obstacle forever, which is the bug the reference
+	#    client had to fix.
+	var blocked_tile: Vector2i = _landmarks(world).blocked
+	world._set_move_target(Vector2(float(blocked_tile.x) + 0.5, float(blocked_tile.y) + 0.5))
+	if world.get("_move_target") != null:
+		found.append("a click inside the blocked landmark was accepted as a destination")
+
+	# 4. The direction is toward the destination, and is a unit vector -- the
+	#    caller multiplies it by the frame's travel, so a longer one would
+	#    outrun the server's speed budget.
+	#
+	#    Kept short and checked first: a longer reach lands in the river on
+	#    map01, and a refused destination would fail this as "not a unit vector"
+	#    rather than saying the point was blocked.
+	var reach := start + Vector2(3.0, 4.0)
+	if Net.tile_blocked(int(reach.x), int(reach.y)):
+		found.append("the movement test's own reference point %v is blocked" % reach)
+	else:
+		world._set_move_target(reach)
+		var direction: Vector2 = world._move_direction(0.016)
+		if absf(direction.length() - 1.0) > 0.001:
+			found.append("the steering direction is %.3f long, not a unit vector"
+				% direction.length())
+		elif direction.dot(Vector2(0.6, 0.8)) < 0.999:
+			found.append("the steering direction %v does not point at the destination" % direction)
+
+	world._clear_move_target()
+	return found
 
 
 # _landmarks returns the table for the map the client is actually on, or null.

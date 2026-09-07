@@ -57,13 +57,8 @@ var _send_accum := 0.0
 var _target_id := 0
 var _next_attack_time := 0.0
 
-# Click-to-move. Metin2 is a click-to-move game; WASD stays because its debug
-# value is real, and because a path is the one thing that cannot be steered
-# around an obstacle the server knows about and the path did not.
-#
-# _astar is null when the server sent no usable grid -- an old server, or a
-# grid that disagreed with EnterWorld. Everything here checks for that and the
-# client falls back to keyboard movement rather than refusing to play.
+# Click-to-move, the way the reference client does it: a single destination,
+# walked at in a straight line. WASD stays because its debug value is real.
 # The heightmap terrain, or null when the asset is missing or disagrees with
 # the map. Null is a supported state: the world falls back to a flat plane and
 # everything still plays.
@@ -78,9 +73,15 @@ var _time_of_day := 0.16
 # survives as a debug overlay on F1 rather than being deleted.
 var _tile_overlay: MeshInstance3D = null
 
-var _astar: AStarGrid2D = null
-var _path: PackedVector2Array = PackedVector2Array()
-var _path_index := 0
+# Where the character is walking to, or null when it is not.
+var _move_target = null
+# True while the left button is held on open ground. The destination is re-read
+# from under the cursor every frame until release, which is what makes the
+# character follow the mouse.
+var _mouse_steering := false
+# Whether the collision grid is usable. Without it a click cannot be checked
+# against a wall before it is taken, so click-to-move is refused entirely.
+var _grid_ready := false
 # Held left mouse repeats the attack, which is the other half of the Metin2
 # idiom. It is set when the press lands on something attackable, not on any
 # press, so holding the button while walking does not swing at nothing.
@@ -270,13 +271,21 @@ func _ground_height(x: float, y: float) -> float:
 	return 0.0 if _terrain == null else _terrain.height_at(x, y)
 
 
-# _build_navigation turns the collision grid the server sent into a path graph.
+# _build_navigation checks the collision grid is the one for this map.
 #
-# The grid arrived before EnterWorld and was reassembled onto the Net singleton,
-# so it is already here by the time this scene exists. It is checked against
-# EnterWorld rather than trusted: a grid for another map, or of another size,
-# would produce paths that look plausible and walk into walls, and a silent
-# wrong answer is worse than no click-to-move at all.
+# There is no path graph to build. The reference client does not pathfind: a
+# click walks the character in a straight line at the destination, and an
+# obstacle in the way stops them rather than being routed around. A 2025
+# client-side fix on metin2.dev describes the unfixed behaviour as "the
+# character would keep walking into a wall or object if the destination point
+# was blocked" -- a client that pathfound would route around such a point and
+# could never push into it.
+#
+# What the grid is still for is refusing a click *onto* a wall, which is what
+# that fix added. That is one lookup, not a graph.
+#
+# It is checked against EnterWorld rather than trusted: a grid for another map,
+# or of another size, would refuse open ground and accept walls.
 func _build_navigation() -> void:
 	if not Net.has_map_grid():
 		_log("No collision grid received: click-to-move is off, use WASD.")
@@ -290,37 +299,7 @@ func _build_navigation() -> void:
 		_log("The collision grid does not match this map: click-to-move is off.")
 		return
 
-	var grid := AStarGrid2D.new()
-	grid.region = Rect2i(0, 0, Net.map_width, Net.map_height)
-	grid.cell_size = Vector2(_tile_size, _tile_size)
-	# Waypoints should be tile centres, not corners: a path along the corners
-	# hugs the walls it is meant to clear.
-	grid.offset = Vector2(_tile_size * 0.5, _tile_size * 0.5)
-	# The default diagonal mode will cut the corner between two solid tiles.
-	# Both endpoints of that step are walkable, so the path looks legal -- but
-	# movement is sent ten times a second in sub-tile increments, and an
-	# intermediate position lands inside the wall. The server answers with a
-	# MoveCorrect, the correction cancels the path, and the player re-paths into
-	# the same corner. It reads as lag rather than as a bug.
-	grid.diagonal_mode = AStarGrid2D.DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE
-	grid.update()
-
-	# Indexed straight into the byte array: this runs over every tile on the map
-	# once, and a helper call per tile is the difference between a hitch and a
-	# stall on a 512x512 grid.
-	var attrs := Net.map_attrs
-	var blocked := Packets.TILE_ATTR_BLOCKED
-	var i := 0
-	var solid := 0
-	for ty in Net.map_height:
-		for tx in Net.map_width:
-			if attrs[i] & blocked:
-				grid.set_point_solid(Vector2i(tx, ty))
-				solid += 1
-			i += 1
-
-	_astar = grid
-	print("World: navigation ready, %dx%d tiles, %d blocked" % [Net.map_width, Net.map_height, solid])
+	_grid_ready = true
 
 
 # _tile_of converts a server position to its tile coordinate, the same floor the
@@ -329,56 +308,28 @@ func _tile_of(p: Vector2) -> Vector2i:
 	return Vector2i(int(floor(p.x / _tile_size)), int(floor(p.y / _tile_size)))
 
 
-# _walk_to plots a path to a point and starts following it.
+# _set_move_target points the character at somewhere to walk.
 #
-# A destination inside a wall is refused rather than approximated, and it says
-# so: walking "towards" an unreachable click and stopping short looks like the
-# click was ignored, and so does refusing it in silence. This is the same
-# asymmetry X already handles by reporting "Nothing to pick up nearby."
-func _walk_to(dest: Vector2) -> void:
-	_clear_path()
-	if _astar == null or _local == null or _local.hp <= 0:
+# One point, walked at in a straight line. A destination inside a wall is
+# refused rather than approximated: walking at it would push into the obstacle
+# forever, which is the exact behaviour the reference client had to fix.
+func _set_move_target(dest: Vector2) -> void:
+	if not _grid_ready or _local == null or _local.hp <= 0:
 		return
-	var from := _tile_of(_predicted)
-	var to := _tile_of(dest)
-	if not _astar.is_in_boundsv(to):
-		_log("You cannot walk off the edge of the map.")
-		return
-	if _astar.is_point_solid(to):
+	var tile := _tile_of(dest)
+	if Net.tile_blocked(tile.x, tile.y):
+		# Said out loud. A click that silently does nothing is
+		# indistinguishable from a broken one -- the same reasoning as X
+		# reporting "Nothing to pick up nearby."
+		_move_target = null
 		_log("There is no way through there.")
 		return
-	if not _astar.is_in_boundsv(from):
-		return
-	# Standing inside a solid tile is possible for one frame after a map change
-	# or a correction; AStarGrid2D refuses to path from one.
-	if _astar.is_point_solid(from):
-		return
-
-	var points := _astar.get_point_path(from, to)
-	if points.is_empty():
-		# The destination is walkable but walled off from where we stand.
-		_log("You cannot get there from here.")
-		return
-
-	_path = PackedVector2Array()
-	# Skip the first waypoint: it is the centre of the tile already occupied, and
-	# stepping to it first makes every path start with a small backwards shuffle.
-	for idx in range(1, points.size()):
-		_path.append(Vector2(points[idx].x, points[idx].y))
-	if _path.is_empty():
-		# A click inside the tile already occupied has no second waypoint. Walk
-		# to it anyway: a short step is what was asked for, and refusing it makes
-		# nearby clicks look broken.
-		_path.append(dest)
-	else:
-		# Finish on the point actually clicked, not on the last tile centre.
-		_path[_path.size() - 1] = dest
-	_path_index = 0
+	_move_target = dest
 
 
-func _clear_path() -> void:
-	_path = PackedVector2Array()
-	_path_index = 0
+func _clear_move_target() -> void:
+	_move_target = null
+	_mouse_steering = false
 
 
 # _ground_point projects a screen position onto the ground and returns it in the
@@ -700,9 +651,10 @@ func _predict_local_movement(delta: float) -> void:
 	if direction.length_squared() > 0.0:
 		# The keyboard always wins. A player who reaches for WASD has stopped
 		# agreeing with wherever the path was going.
-		_clear_path()
+		_clear_move_target()
 	else:
-		direction = _path_direction(delta)
+		_steer_to_cursor()
+		direction = _move_direction(delta)
 
 	var moving: bool = direction.length_squared() > 0.0
 	if moving:
@@ -732,25 +684,38 @@ func _predict_local_movement(delta: float) -> void:
 	Net.send(pkt)
 
 
-# _path_direction returns the unit direction to steer in, or a zero vector when
-# the path is finished. It only ever *reports* a direction: the caller owns the
-# step, and moving the predicted position here as well would spend this frame's
-# travel twice and outrun the server's speed budget, which comes straight back
-# as a MoveCorrect.
-#
-# Waypoints already within one frame's reach are skipped rather than steered to,
-# so a run of short segments around a corner does not cost one frame each.
-func _path_direction(delta: float) -> Vector2:
-	if _path.is_empty():
+# _move_direction is the unit direction to walk in, or zero when there is
+# nowhere to be. It only ever *reports* a direction: the caller owns the step,
+# and moving the predicted position here as well would spend this frame's travel
+# twice and outrun the server's speed budget.
+func _move_direction(delta: float) -> Vector2:
+	if _move_target == null:
 		return Vector2.ZERO
-	var reach := maxf(MOVE_SPEED * delta, 0.05)
-	while _path_index < _path.size():
-		var to_target: Vector2 = _path[_path_index] - _predicted
-		if to_target.length() > reach:
-			return to_target.normalized()
-		_path_index += 1
-	_clear_path()
-	return Vector2.ZERO
+	var to_target: Vector2 = _move_target - _predicted
+	# Arrived. The threshold is one frame's travel, so the character stops on
+	# the spot rather than jittering across it.
+	if to_target.length() <= maxf(MOVE_SPEED * delta, 0.05):
+		_move_target = null
+		return Vector2.ZERO
+	return to_target.normalized()
+
+
+# _steer_to_cursor re-reads the ground under the mouse while the button is held.
+#
+# This is what makes the character follow the cursor rather than walk to wherever
+# it was first pressed: the destination is simply updated every frame, so
+# holding the button and moving the mouse drags the character along behind it.
+func _steer_to_cursor() -> void:
+	if not _mouse_steering:
+		return
+	var dest = _ground_point(get_viewport().get_mouse_position())
+	if dest == null:
+		return
+	# Silently, unlike a click: sweeping the cursor over a wall while held would
+	# otherwise fill the chat log with refusals.
+	var tile := _tile_of(dest)
+	if not Net.tile_blocked(tile.x, tile.y):
+		_move_target = dest
 
 
 func _handle_action_keys() -> void:
@@ -893,6 +858,9 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if not mb.pressed:
 		_mouse_attacking = false
+		# The destination survives the release: the character keeps walking to
+		# where the button came up, which is what a single click means.
+		_mouse_steering = false
 		return
 
 	# Three outcomes, in the order Metin2 resolves them: a click on something
@@ -910,15 +878,18 @@ func _unhandled_input(event: InputEvent) -> void:
 		_set_target(picked.entity_id)
 		_mouse_attacking = _is_attackable_kind(picked.kind)
 		if _mouse_attacking:
-			_clear_path()
+			_clear_move_target()
 			_attack_current_target(true)
 		return
 
-	# Nothing under the cursor: walk there.
+	# Nothing under the cursor: walk there, and keep following the cursor for as
+	# long as the button is down. Releasing stops the following but leaves the
+	# destination, so a plain click still walks to where it landed.
 	_set_target(0)
 	var dest = _ground_point(mb.position)
 	if dest != null:
-		_walk_to(dest)
+		_mouse_steering = true
+		_set_move_target(dest)
 
 
 func _set_target(id: int) -> void:
@@ -991,9 +962,10 @@ func _on_move_corrected(pkt) -> void:
 	_predicted = Vector2(pkt.x, pkt.y)
 	_last_correction = _predicted
 	_corrections += 1
-	# The path led somewhere the server would not allow. Following the rest of it
-	# would walk straight back into the same refusal.
-	_clear_path()
+	# The server refused the step: something is in the way. Stop, rather than
+	# walk at it again next frame -- pushing endlessly into an obstacle is the
+	# behaviour the reference client had to fix, not one to reproduce.
+	_clear_move_target()
 	if _local != null:
 		_local.position = _world_pos(_predicted)
 

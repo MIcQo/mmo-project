@@ -222,16 +222,30 @@ Owns prediction, targeting, input and the terrain. Local movement is predicted
 at `MOVE_SPEED` and sent at `MOVE_SEND_HZ` (10) with a monotonic `_seq`, whether
 it came from WASD or from a path.
 
-`AStarGrid2D`'s `diagonal_mode` is `DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE` and
-must stay that way. The default cuts the corner between two solid tiles: both
-endpoints are walkable so the path looks legal, but movement is sent in sub-tile
-increments and an intermediate position lands in the wall. The result is a
-`MoveCorrect`, a cancelled path, and a re-path into the same corner — which
-reads as lag, not as a bug.
+**There is no pathfinding, and adding some would be a regression.** The
+reference client walks in a straight line at the destination and stops when
+something is in the way; a [2025 client fix](https://metin2.dev/topic/33810-small-fix-to-movement/)
+describes the unfixed behaviour as the character "walking into a wall or object
+if the destination point was blocked… pushing endlessly against the obstacle",
+which a client that routed around obstacles could never do. An `AStarGrid2D`
+lived here once and was removed for that reason.
 
-`_path_direction` only *reports* a direction; the caller owns the step.
+So movement is one destination (`_move_target`), and the grid is used for a
+single lookup: refusing a click *onto* a wall, which is what that fix added.
+
+Holding the left button on open ground sets `_mouse_steering`, and
+`_steer_to_cursor` re-reads the ground under the mouse every frame — that is
+what makes the character follow the cursor. Releasing stops the following and
+leaves the destination, so a plain click still walks to where the button came
+up.
+
+`_move_direction` only *reports* a direction; the caller owns the step.
 Consuming the frame's travel in both places moves the player at twice
 `MOVE_SPEED` and rubber-bands against the server's speed budget.
+
+A `MoveCorrect` clears the destination rather than retrying it. Walking at a
+refused step again next frame is the pushing-into-obstacles behaviour above, and
+it is not one to reproduce.
 
 On `MoveCorrect` the client **hard-snaps**. Do not smooth a correction — it
 would hide cheating and make walls feel spongy.

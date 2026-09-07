@@ -62,7 +62,7 @@ var _bars := {}
 
 const HELP := """WASD           move, relative to the camera
 Left click     walk there, or target and attack what you clicked
-Hold left      keep attacking the target
+Hold left      on ground, follow the cursor; on a target, keep attacking
 Q / E          rotate the camera        Right-drag  free look
 Wheel          zoom                     Tab         cycle target
 Space          attack target            X           loot nearest drop

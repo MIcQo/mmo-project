@@ -36,14 +36,22 @@ make client2
 
 ## Controls
 
-Metin2 is a click-to-move game, so it is: click the ground to walk there, click
-a mob to attack it, hold to keep attacking. WASD stays because its debug value
-is real.
+Metin2 is a click-to-move game, so it is: click the ground to walk there, hold
+to have the character follow the cursor, click a mob to attack it. WASD stays
+because its debug value is real.
+
+There is **no pathfinding**, deliberately. The reference client walks in a
+straight line at the destination and stops when something is in the way — a
+[client-side fix from 2025](https://metin2.dev/topic/33810-small-fix-to-movement/)
+describes the unfixed behaviour as the character "walking into a wall or object
+if the destination point was blocked… pushing endlessly against the obstacle",
+which a client that routed around obstacles could never do. A click onto a wall
+is refused outright, and a `MoveCorrect` stops the walk rather than retrying it.
 
 | Input | Action |
 |---|---|
 | **Left click** | Walk to that point; on a mob or a metin stone, target and attack it; on a drop, loot it |
-| **Hold left** | Keep attacking the target |
+| **Hold left** | On the ground, the character follows the cursor until you let go; on a target, it keeps attacking |
 | `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint. Cancels a path |
 | `Q` `E` | Rotate the camera |
 | Right-drag | Free look |
