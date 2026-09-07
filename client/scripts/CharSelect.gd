@@ -5,6 +5,7 @@ var _list: ItemList
 var _name_field: LineEdit
 var _class_pick: OptionButton
 var _gender_pick: OptionButton
+var _empire_pick: OptionButton
 var _status: Label
 var _chars: Array = []
 
@@ -12,6 +13,7 @@ var _chars: Array = []
 # PLAYER_MODELS order in EntityView.gd / world.PlayerAppearanceCount.
 const CLASSES := ["Warrior", "Assassin", "Sura", "Shaman"]
 const GENDERS := ["Male", "Female"]
+const EMPIRES := ["Shinsoo", "Chunjo", "Jinno"]
 
 # The server pushes a character list on login *and* answers the CharListReq this
 # screen sends, so char_list can fire twice. Without this guard the autologin
@@ -62,6 +64,11 @@ func _ready() -> void:
 		_gender_pick.add_item(g)
 	_gender_pick.selected = 0
 	look.add_child(_gender_pick)
+	_empire_pick = OptionButton.new()
+	for e in EMPIRES:
+		_empire_pick.add_item(e)
+	_empire_pick.selected = 0
+	look.add_child(_empire_pick)
 
 	var row := HBoxContainer.new()
 	box.add_child(row)
@@ -92,7 +99,12 @@ func _on_char_list(chars: Array) -> void:
 	_chars = chars
 	_list.clear()
 	for c in chars:
-		_list.add_item("%s   (level %d)   %d/%d HP" % [c.name, c.level, c.hp, c.max_hp])
+		var emp_name := "Shinsoo"
+		if c.empire == 2:
+			emp_name = "Chunjo"
+		elif c.empire == 3:
+			emp_name = "Jinno"
+		_list.add_item("%s   (Lv. %d %s)   %d/%d HP" % [c.name, c.level, emp_name, c.hp, c.max_hp])
 	if not chars.is_empty():
 		_list.select(0)
 	else:
@@ -134,9 +146,10 @@ func _on_create_pressed() -> void:
 	var pkt := Packets.CreateCharacter.new()
 	pkt.name = wanted
 	pkt.appearance = _class_pick.selected * GENDERS.size() + _gender_pick.selected
+	pkt.empire = _empire_pick.selected + 1
 	Net.send(pkt)
-	_status.text = "Creating %s the %s %s..." % [
-		wanted, GENDERS[_gender_pick.selected], CLASSES[_class_pick.selected]]
+	_status.text = "Creating %s the %s %s (%s)..." % [
+		wanted, GENDERS[_gender_pick.selected], CLASSES[_class_pick.selected], EMPIRES[_empire_pick.selected]]
 
 
 func _on_create_result(ok: bool, reason: String) -> void:

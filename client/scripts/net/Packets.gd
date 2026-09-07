@@ -46,6 +46,9 @@ const OP_GUILD_KICK := 0x0128
 const OP_OPEN_PRIVATE_SHOP := 0x0129
 const OP_BUY_PRIVATE_SHOP_ITEM := 0x012A
 const OP_CLOSE_PRIVATE_SHOP := 0x012B
+const OP_SET_P_K_MODE := 0x012C
+const OP_DUEL_REQUEST := 0x012D
+const OP_DUEL_RESPONSE := 0x012E
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -94,6 +97,11 @@ const OP_GUILD_INVITE_NOTICE := 0x022D
 const OP_GUILD_INFO := 0x022E
 const OP_OPEN_PRIVATE_SHOP_RESULT := 0x022F
 const OP_PRIVATE_SHOP_DIALOG := 0x0230
+const OP_P_K_MODE_CHANGED := 0x0231
+const OP_DUEL_REQUEST_NOTICE := 0x0232
+const OP_DUEL_START := 0x0233
+const OP_DUEL_END := 0x0234
+const OP_PV_P_FLAG_UPDATE := 0x0235
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -139,6 +147,9 @@ const OPCODE_NAME := {
 	0x0129: "OpenPrivateShop",
 	0x012A: "BuyPrivateShopItem",
 	0x012B: "ClosePrivateShop",
+	0x012C: "SetPKMode",
+	0x012D: "DuelRequest",
+	0x012E: "DuelResponse",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -187,6 +198,11 @@ const OPCODE_NAME := {
 	0x022E: "GuildInfo",
 	0x022F: "OpenPrivateShopResult",
 	0x0230: "PrivateShopDialog",
+	0x0231: "PKModeChanged",
+	0x0232: "DuelRequestNotice",
+	0x0233: "DuelStart",
+	0x0234: "DuelEnd",
+	0x0235: "PvPFlagUpdate",
 }
 
 # RespawnType
@@ -238,6 +254,26 @@ const TRADE_RESULT_CODE_INSUFFICIENT_GOLD := 3
 const TRADE_RESULT_CODE_DISTANCE_TOO_FAR := 4
 const TRADE_RESULT_CODE_TRADE_ERROR := 5
 
+# EmpireType
+const EMPIRE_TYPE_NONE := 0
+const EMPIRE_TYPE_SHINSOO := 1
+const EMPIRE_TYPE_CHUNJO := 2
+const EMPIRE_TYPE_JINNO := 3
+
+# PKMode
+const P_K_MODE_PEACE := 0
+const P_K_MODE_GUILD := 1
+const P_K_MODE_FREE := 2
+const P_K_MODE_REVENGE := 3
+
+# DuelResultCode
+const DUEL_RESULT_CODE_ACCEPTED := 0
+const DUEL_RESULT_CODE_REJECTED := 1
+const DUEL_RESULT_CODE_CANCELLED := 2
+const DUEL_RESULT_CODE_WON := 3
+const DUEL_RESULT_CODE_LOST := 4
+const DUEL_RESULT_CODE_TIMEOUT := 5
+
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
 	w.put_u16(bytes.size())
@@ -275,6 +311,8 @@ class CharSummary extends RefCounted:
 	var y: float = 0.0
 	var hp: int = 0
 	var max_hp: int = 0
+	var empire: int = 0
+	var alignment: int = 0
 
 	func encode(w: StreamPeerBuffer) -> void:
 		w.put_u64(id)
@@ -285,6 +323,8 @@ class CharSummary extends RefCounted:
 		w.put_float(y)
 		w.put_32(hp)
 		w.put_32(max_hp)
+		w.put_u8(empire)
+		w.put_32(alignment)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		id = r.get_u64()
@@ -295,6 +335,8 @@ class CharSummary extends RefCounted:
 		y = r.get_float()
 		hp = r.get_32()
 		max_hp = r.get_32()
+		empire = r.get_u8()
+		alignment = r.get_32()
 
 class GuildMemberInfo extends RefCounted:
 	var char_id: int = 0
@@ -558,6 +600,7 @@ class CreateCharacter extends RefCounted:
 	const OPCODE := 0x0104
 	var name: String = ""
 	var appearance: int = 0
+	var empire: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -565,10 +608,12 @@ class CreateCharacter extends RefCounted:
 	func encode(w: StreamPeerBuffer) -> void:
 		Packets._put_string(w, name)
 		w.put_u8(appearance)
+		w.put_u8(empire)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		name = Packets._get_string(r)
 		appearance = r.get_u8()
+		empire = r.get_u8()
 
 class CharSelect extends RefCounted:
 	const OPCODE := 0x0105
@@ -1165,6 +1210,48 @@ class ClosePrivateShop extends RefCounted:
 	func decode(r: StreamPeerBuffer) -> void:
 		pass
 
+class SetPKMode extends RefCounted:
+	const OPCODE := 0x012C
+	var pk_mode: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(pk_mode)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pk_mode = r.get_u8()
+
+class DuelRequest extends RefCounted:
+	const OPCODE := 0x012D
+	var target_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(target_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_id = r.get_u32()
+
+class DuelResponse extends RefCounted:
+	const OPCODE := 0x012E
+	var requester_id: int = 0
+	var accept: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(requester_id)
+		w.put_u8(1 if accept else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		requester_id = r.get_u32()
+		accept = r.get_u8() != 0
+
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
 	var ok: bool = false
@@ -1250,6 +1337,9 @@ class EnterWorld extends RefCounted:
 	var hp: int = 0
 	var max_hp: int = 0
 	var channel: int = 0
+	var empire: int = 0
+	var alignment: int = 0
+	var pk_mode: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1267,6 +1357,9 @@ class EnterWorld extends RefCounted:
 		w.put_32(hp)
 		w.put_32(max_hp)
 		w.put_u8(channel)
+		w.put_u8(empire)
+		w.put_32(alignment)
+		w.put_u8(pk_mode)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		map_id = r.get_u16()
@@ -1281,6 +1374,9 @@ class EnterWorld extends RefCounted:
 		hp = r.get_32()
 		max_hp = r.get_32()
 		channel = r.get_u8()
+		empire = r.get_u8()
+		alignment = r.get_32()
+		pk_mode = r.get_u8()
 
 class Spawn extends RefCounted:
 	const OPCODE := 0x0206
@@ -1295,6 +1391,10 @@ class Spawn extends RefCounted:
 	var max_hp: int = 0
 	var weapon: int = 0
 	var invisible: bool = false
+	var empire: int = 0
+	var alignment: int = 0
+	var pk_mode: int = 0
+	var pvp_flag: bool = false
 
 	func opcode() -> int:
 		return OPCODE
@@ -1311,6 +1411,10 @@ class Spawn extends RefCounted:
 		w.put_32(max_hp)
 		w.put_u8(weapon)
 		w.put_u8(1 if invisible else 0)
+		w.put_u8(empire)
+		w.put_32(alignment)
+		w.put_u8(pk_mode)
+		w.put_u8(1 if pvp_flag else 0)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		id = r.get_u32()
@@ -1324,6 +1428,10 @@ class Spawn extends RefCounted:
 		max_hp = r.get_32()
 		weapon = r.get_u8()
 		invisible = r.get_u8() != 0
+		empire = r.get_u8()
+		alignment = r.get_32()
+		pk_mode = r.get_u8()
+		pvp_flag = r.get_u8() != 0
 
 class Despawn extends RefCounted:
 	const OPCODE := 0x0207
@@ -1675,6 +1783,8 @@ class StatusUpdate extends RefCounted:
 	var attack_min: int = 0
 	var attack_max: int = 0
 	var defense: int = 0
+	var alignment: int = 0
+	var pk_mode: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1691,6 +1801,8 @@ class StatusUpdate extends RefCounted:
 		w.put_32(attack_min)
 		w.put_32(attack_max)
 		w.put_32(defense)
+		w.put_32(alignment)
+		w.put_u8(pk_mode)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		level = r.get_u16()
@@ -1704,6 +1816,8 @@ class StatusUpdate extends RefCounted:
 		attack_min = r.get_32()
 		attack_max = r.get_32()
 		defense = r.get_32()
+		alignment = r.get_32()
+		pk_mode = r.get_u8()
 
 class ServerError extends RefCounted:
 	const OPCODE := 0x0211
@@ -2242,6 +2356,86 @@ class PrivateShopDialog extends RefCounted:
 			item.decode(r)
 			items.append(item)
 
+class PKModeChanged extends RefCounted:
+	const OPCODE := 0x0231
+	var char_id: int = 0
+	var pk_mode: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u64(char_id)
+		w.put_u8(pk_mode)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		char_id = r.get_u64()
+		pk_mode = r.get_u8()
+
+class DuelRequestNotice extends RefCounted:
+	const OPCODE := 0x0232
+	var requester_id: int = 0
+	var requester_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(requester_id)
+		Packets._put_string(w, requester_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		requester_id = r.get_u32()
+		requester_name = Packets._get_string(r)
+
+class DuelStart extends RefCounted:
+	const OPCODE := 0x0233
+	var partner_id: int = 0
+	var partner_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(partner_id)
+		Packets._put_string(w, partner_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		partner_id = r.get_u32()
+		partner_name = Packets._get_string(r)
+
+class DuelEnd extends RefCounted:
+	const OPCODE := 0x0234
+	var winner_id: int = 0
+	var loser_id: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(winner_id)
+		w.put_u32(loser_id)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		winner_id = r.get_u32()
+		loser_id = r.get_u32()
+
+class PvPFlagUpdate extends RefCounted:
+	const OPCODE := 0x0235
+	var id: int = 0
+	var pvp_flag: bool = false
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(id)
+		w.put_u8(1 if pvp_flag else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		id = r.get_u32()
+		pvp_flag = r.get_u8() != 0
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -2329,6 +2523,12 @@ static func new_by_opcode(op: int):
 		return Packets.BuyPrivateShopItem.new()
 	elif op == 0x012B:
 		return Packets.ClosePrivateShop.new()
+	elif op == 0x012C:
+		return Packets.SetPKMode.new()
+	elif op == 0x012D:
+		return Packets.DuelRequest.new()
+	elif op == 0x012E:
+		return Packets.DuelResponse.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -2425,4 +2625,14 @@ static func new_by_opcode(op: int):
 		return Packets.OpenPrivateShopResult.new()
 	elif op == 0x0230:
 		return Packets.PrivateShopDialog.new()
+	elif op == 0x0231:
+		return Packets.PKModeChanged.new()
+	elif op == 0x0232:
+		return Packets.DuelRequestNotice.new()
+	elif op == 0x0233:
+		return Packets.DuelStart.new()
+	elif op == 0x0234:
+		return Packets.DuelEnd.new()
+	elif op == 0x0235:
+		return Packets.PvPFlagUpdate.new()
 	return null

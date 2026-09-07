@@ -85,6 +85,29 @@ enums:
       {name: distance_too_far, value: 4},
       {name: trade_error, value: 5}]}
 
+  # EmpireType: none (0), shinsoo (1), chunjo (2), jinno (3)
+  - {name: EmpireType, values: [
+      {name: none, value: 0},
+      {name: shinsoo, value: 1},
+      {name: chunjo, value: 2},
+      {name: jinno, value: 3}]}
+
+  # PKMode: peace (0), guild (1), free (2), revenge (3)
+  - {name: PKMode, values: [
+      {name: peace, value: 0},
+      {name: guild, value: 1},
+      {name: free, value: 2},
+      {name: revenge, value: 3}]}
+
+  # DuelResultCode: accepted (0), rejected (1), cancelled (2), won (3), lost (4), timeout (5)
+  - {name: DuelResultCode, values: [
+      {name: accepted, value: 0},
+      {name: rejected, value: 1},
+      {name: cancelled, value: 2},
+      {name: won, value: 3},
+      {name: lost, value: 4},
+      {name: timeout, value: 5}]}
+
 
 
 structs:
@@ -97,6 +120,8 @@ structs:
     - {name: y, type: f32}
     - {name: hp, type: i32}
     - {name: max_hp, type: i32}
+    - {name: empire, type: u8, enum: EmpireType}
+    - {name: alignment, type: i32}
 
   InvSlot:
     - {name: window, type: u8, enum: WindowType}
@@ -188,7 +213,8 @@ packets:
   # EnterWorld/Spawn as the entity vnum. See world.PlayerAppearanceCount.
   - {name: CreateCharacter, opcode: 0x0104, dir: c2s, fields: [
       {name: name, type: string},
-      {name: appearance, type: u8}]}
+      {name: appearance, type: u8},
+      {name: empire, type: u8, enum: EmpireType}]}
 
   - {name: CharSelect, opcode: 0x0105, dir: c2s, fields: [
       {name: char_id, type: u64}]}
@@ -335,6 +361,17 @@ packets:
       {name: slot, type: u8}]}
 
   - {name: ClosePrivateShop, opcode: 0x012B, dir: c2s, fields: []}
+ 
+  # Phase 8: PvP & Empires
+  - {name: SetPKMode, opcode: 0x012C, dir: c2s, fields: [
+      {name: pk_mode, type: u8, enum: PKMode}]}
+
+  - {name: DuelRequest, opcode: 0x012D, dir: c2s, fields: [
+      {name: target_id, type: u32}]}
+
+  - {name: DuelResponse, opcode: 0x012E, dir: c2s, fields: [
+      {name: requester_id, type: u32},
+      {name: accept, type: bool}]}
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -367,7 +404,10 @@ packets:
       {name: weapon, type: u8},
       {name: hp, type: i32},
       {name: max_hp, type: i32},
-      {name: channel, type: u8}]}
+      {name: channel, type: u8},
+      {name: empire, type: u8, enum: EmpireType},
+      {name: alignment, type: i32},
+      {name: pk_mode, type: u8, enum: PKMode}]}
 
   # kind selects what the client draws: a character rig, or a metin stone.
   # vnum is the entity's content identity and selects its model: a mob proto
@@ -388,7 +428,11 @@ packets:
       {name: hp, type: i32},
       {name: max_hp, type: i32},
       {name: weapon, type: u8},
-      {name: invisible, type: bool}]}
+      {name: invisible, type: bool},
+      {name: empire, type: u8, enum: EmpireType},
+      {name: alignment, type: i32},
+      {name: pk_mode, type: u8, enum: PKMode},
+      {name: pvp_flag, type: bool}]}
 
   - {name: Despawn, opcode: 0x0207, dir: s2c, fields: [
       {name: id, type: u32}]}
@@ -510,7 +554,9 @@ packets:
       {name: points, type: u16},
       {name: attack_min, type: i32},
       {name: attack_max, type: i32},
-      {name: defense, type: i32}]}
+      {name: defense, type: i32},
+      {name: alignment, type: i32},
+      {name: pk_mode, type: u8, enum: PKMode}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per
   # packet, and `Error` is a built-in global enum in GDScript.
@@ -661,4 +707,25 @@ packets:
       {name: stall_id, type: u32},
       {name: title, type: string},
       {name: items, array: PrivateShopItem}]}
+
+  # Phase 8: PvP & Empires
+  - {name: PKModeChanged, opcode: 0x0231, dir: s2c, fields: [
+      {name: char_id, type: u64},
+      {name: pk_mode, type: u8, enum: PKMode}]}
+
+  - {name: DuelRequestNotice, opcode: 0x0232, dir: s2c, fields: [
+      {name: requester_id, type: u32},
+      {name: requester_name, type: string}]}
+
+  - {name: DuelStart, opcode: 0x0233, dir: s2c, fields: [
+      {name: partner_id, type: u32},
+      {name: partner_name, type: string}]}
+
+  - {name: DuelEnd, opcode: 0x0234, dir: s2c, fields: [
+      {name: winner_id, type: u32},
+      {name: loser_id, type: u32}]}
+
+  - {name: PvPFlagUpdate, opcode: 0x0235, dir: s2c, fields: [
+      {name: id, type: u32},
+      {name: pvp_flag, type: bool}]}
 

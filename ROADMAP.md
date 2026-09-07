@@ -433,17 +433,28 @@ an item before the transaction commits is a duping bug waiting to be found.
 
 ---
 
-### Phase 8 — PvP and empires
+### Phase 8 — PvP and empires — **done**
 
-**PvP is currently prevented in exactly one named place:** `mobsInReach`
-(`world/zone_combat.go`) collects only `KindMob`. That is the hole to open, and
-opening it means everything the safezone flag currently implies has to become
-real — PK flags, duel invitations, protection below a low level, kingdom-locked
-maps and border maps where empire PvP is free, and guild war state.
+The hole is open: `targetsInReach` and `targetsInRadius` include eligible player
+targets via `canAttackPvP`, respecting Invariant 1 (zone actor model) and Invariant 10
+(zero heap allocations in `applyDamage`). Three empires (Shinsoo, Chunjo, Jinno),
+beginner protection, consent-based duels, PK modes, and classic Metin2 alignment titles.
 
-Empires want a `characters.empire` column, which is cheap now and expensive once
-there is content to retrofit. **Consider adding the column in Phase 1** even if
-nothing reads it until here.
+| Item | Detail | Landed as |
+|---|---|---|
+| Migration `0009` | Empire, alignment, and PK mode persistence. | `server/migrations/0009_pvp_empires_phase8.sql` adds `empire`, `alignment`, `pk_mode` to `characters` table with an index on `(empire)`. |
+| DB Layer | Character creation and progress persistence. | `server/internal/db/characters.go`: `NewCharacter` and `CreateCharacter` default to Empire 1 (Shinsoo) if unspecified; `CharacterProgress` and `SaveCharacterProgress` persist alignment and PK mode across checkpoints and logouts. |
+| Schema & Wire | Enums, packets, and codegen. | `schema/packets.yaml`: `EmpireType` (0 None, 1 Shinsoo, 2 Chunjo, 3 Jinno), `PKMode` (0 Peace, 1 Guild, 2 Free, 3 Revenge), `DuelResultCode`. Packets: c2s `SetPKMode` (0x012C), `DuelRequest` (0x012D), `DuelResponse` (0x012E); s2c `PKModeChanged` (0x0231), `DuelRequestNotice` (0x0232), `DuelStart` (0x0233), `DuelEnd` (0x0234), `PvPFlagUpdate` (0x0235). `EnterWorld`, `Spawn`, `StatusUpdate`, and `CharSummary` enriched with empire/alignment. `make gen` generated `packets_gen.go` and `Packets.gd`. |
+| Combat Layer | PvP targeting, rules, and alignment. | `server/internal/world/zone_combat.go`: `canAttackPvP` enforcing safezone immunity (`z.coll.IsSafezone`), beginner protection (same empire players < level 15 immune), opposing empires freely attackable outside safezones, guild protection, PK modes, and active duels. `applyDamage` flags attackers aggressive for 30s (`PvPFlagUpdate`) and deducts alignment for friendly attacks. `onPlayerDeath` awards/deducts alignment and concludes duels with zero penalty. |
+| 1v1 Duels | Consent-based dueling anywhere outside safezones. | `onDuelRequest` & `onDuelResponse` state machine: max distance 15 units, safezone check, 5-minute timeout, clean conclusion on player death/disconnect (`DuelEnd`), and zero alignment penalty for duel kills. |
+| Client UI | Empire selection, alignment titles, and chat commands. | `CharSelect.gd` (empire dropdown for Shinsoo, Chunjo, Jinno; empire displayed in character list), `EntityView.gd` (empire name colors: Red, Yellow, Blue; alignment titles `[Noble]`, `[Cruel]`, `[Aggressive]`), `World.gd` (PvP targeting integration in `_cycle_target`, `_nearest_attackable`, and mouse click; duel notices and signals), `ChatLog.gd` (chat commands `/duel <name|accept|decline>` and `/pkmode <peace|guild|free|revenge>`). |
+
+**Acceptance (e2e):** `TestPhase8PvPAcceptance` verifies:
+1. Cross-empire PvP between opposing kingdom players outside safezone deals damage.
+2. Beginner protection prevents damage between same-empire players below level 15.
+3. Consent-based 1v1 duel lifecycle (`DuelRequest`, `DuelRequestNotice`, `DuelResponse`, `DuelStart`, damage allowed inside duel).
+4. Absolute safezone immunity inside town (`coll.IsSafezone`) where attacks are refused and deal no damage.
+5. Headless client smoke test (`make client-test`) passes cleanly with empire selection and PvP entity rendering.
 
 ---
 

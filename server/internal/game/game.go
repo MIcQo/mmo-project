@@ -292,6 +292,24 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 	case *protocol.ClosePrivateShop:
 		s.forward(c, sess, world.CmdClosePrivateShop{ConnID: c.ID})
 
+	// Phase 8: PvP & Empires
+	case *protocol.SetPKMode:
+		s.forward(c, sess, world.CmdSetPKMode{
+			ConnID: c.ID,
+			PKMode: pkt.PkMode,
+		})
+	case *protocol.DuelRequest:
+		s.forward(c, sess, world.CmdDuelRequest{
+			ConnID:   c.ID,
+			TargetID: pkt.TargetID,
+		})
+	case *protocol.DuelResponse:
+		s.forward(c, sess, world.CmdDuelResponse{
+			ConnID:      c.ID,
+			RequesterID: pkt.RequesterID,
+			Accept:      pkt.Accept,
+		})
+
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
 	}
@@ -453,6 +471,7 @@ func (s *Server) sendCharList(c *inet.Conn, sess *session) {
 		out = append(out, protocol.CharSummary{
 			ID: uint64(ch.ID), Name: ch.Name, Level: uint16(ch.Level), MapID: uint16(ch.MapID),
 			X: ch.X, Y: ch.Y, HP: int32(ch.HP), MaxHP: int32(ch.MaxHP),
+			Empire: uint8(ch.Empire), Alignment: int32(ch.Alignment),
 		})
 	}
 	c.Send(&protocol.CharList{Chars: out})
@@ -479,13 +498,18 @@ func (s *Server) handleCreateCharacter(c *inet.Conn, sess *session, pkt *protoco
 	}
 	spawnX, spawnY := z.SpawnPoint()
 
+	emp := int(pkt.Empire)
+	if emp <= 0 {
+		emp = 1
+	}
+
 	// A fresh character is its class base at level 1: the starting status
 	// points from classes.yaml and the maxima derived from them. The row is the
 	// authority from here on; a later tuning change does not rewrite it.
 	cls, stats := world.StarterStats(s.data.Current(), int(pkt.Appearance))
 	_, err := db.CreateCharacter(s.ctx, s.pool, db.NewCharacter{
 		AccountID: sess.accountID, Name: pkt.Name, MapID: s.DefaultMapID,
-		X: spawnX, Y: spawnY, Appearance: int(pkt.Appearance),
+		X: spawnX, Y: spawnY, Appearance: int(pkt.Appearance), Empire: emp,
 		ST: cls.ST, HT: cls.HT, DX: cls.DX, IQ: cls.IQ,
 		MaxHP: stats.MaxHP, MaxSP: stats.MaxSP,
 	})

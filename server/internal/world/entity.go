@@ -166,6 +166,14 @@ type Entity struct {
 	shopTitle     string
 	shopItems     []protocol.PrivateShopItem
 
+	// --- PvP & empires (Phase 8) ---
+	empire        int
+	alignment     int
+	pkMode        int
+	pvpFlagUntil  time.Time
+	duelPartnerID EntityID
+	duelExpireAt  time.Time
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32

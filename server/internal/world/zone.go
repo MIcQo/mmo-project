@@ -253,6 +253,29 @@ func (CmdClosePrivateShop) isCmd()   {}
 func (CmdTradeCheckDistance) isCmd() {}
 func (CmdTradeApply) isCmd()         {}
 
+// Phase 8: PvP & Empires
+type CmdSetPKMode struct {
+	ConnID uint64
+	PKMode uint8
+}
+
+func (CmdSetPKMode) isCmd() {}
+
+type CmdDuelRequest struct {
+	ConnID   uint64
+	TargetID uint32
+}
+
+func (CmdDuelRequest) isCmd() {}
+
+type CmdDuelResponse struct {
+	ConnID      uint64
+	RequesterID uint32
+	Accept      bool
+}
+
+func (CmdDuelResponse) isCmd() {}
+
 // ---------------------------------------------------------------- zone
 
 // warpReq is a queued departure. The warp is copied rather than referenced
@@ -655,6 +678,12 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onTradeCheckDistance(c)
 	case CmdTradeApply:
 		z.onTradeApply(c)
+	case CmdSetPKMode:
+		z.onSetPKMode(c)
+	case CmdDuelRequest:
+		z.onDuelRequest(c)
+	case CmdDuelResponse:
+		z.onDuelResponse(c)
 	}
 }
 
@@ -748,6 +777,12 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.lastSaveAt = time.Now()
 
 	e.gold = c.Char.Gold
+	e.empire = c.Char.Empire
+	if e.empire <= 0 {
+		e.empire = 1
+	}
+	e.alignment = c.Char.Alignment
+	e.pkMode = c.Char.PKMode
 	set := z.data.Current()
 	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
 	for _, it := range c.Inv {
@@ -809,18 +844,21 @@ func (z *Zone) onEnter(c CmdEnter) {
 	z.emptySince = time.Time{}
 
 	c.Conn.Send(&protocol.EnterWorld{
-		MapID:    uint16(z.MapID),
-		SelfID:   uint32(e.ID),
-		X:        e.X,
-		Y:        e.Y,
-		MapW:     uint16(z.coll.Width),
-		MapH:     uint16(z.coll.Height),
-		TileSize: z.coll.TileSize,
-		Vnum:     uint32(e.Vnum),
-		Weapon:   uint8(e.Weapon),
-		HP:       int32(e.HP),
-		MaxHP:    int32(e.MaxHP),
-		Channel:  uint8(z.ChannelID),
+		MapID:     uint16(z.MapID),
+		SelfID:    uint32(e.ID),
+		X:         e.X,
+		Y:         e.Y,
+		MapW:      uint16(z.coll.Width),
+		MapH:      uint16(z.coll.Height),
+		TileSize:  z.coll.TileSize,
+		Vnum:      uint32(e.Vnum),
+		Weapon:    uint8(e.Weapon),
+		HP:        int32(e.HP),
+		MaxHP:     int32(e.MaxHP),
+		Channel:   uint8(z.ChannelID),
+		Empire:    uint8(e.empire),
+		Alignment: int32(e.alignment),
+		PkMode:    uint8(e.pkMode),
 	})
 
 	// Inventory is sent before anything else so the bag is populated the moment
@@ -972,6 +1010,14 @@ func (z *Zone) removeEntity(id EntityID, closeConn bool) {
 		// them would drop everything since the last checkpoint.
 		if !e.warpSaved {
 			z.saveProgress(e)
+		}
+		if e.duelPartnerID != 0 {
+			if partner := z.slab.Get(e.duelPartnerID); partner != nil && partner.duelPartnerID == e.ID {
+				partner.duelPartnerID = 0
+				partner.duelExpireAt = time.Time{}
+				z.broadcastAround(partner, &protocol.DuelEnd{WinnerID: uint32(partner.ID), LoserID: uint32(e.ID)}, 0)
+			}
+			e.duelPartnerID = 0
 		}
 		delete(z.byConn, e.connID)
 		delete(z.byChar, e.charID)
@@ -1191,6 +1237,10 @@ func spawnPacketFor(e *Entity) protocol.Packet {
 		// started it, so the spawn has to carry the state rather than assume
 		// everyone was watching when it changed.
 		Invisible: e.invisible(time.Now()),
+		Empire:    uint8(e.empire),
+		Alignment: int32(e.alignment),
+		PkMode:    uint8(e.pkMode),
+		PvpFlag:   !e.pvpFlagUntil.IsZero() && time.Now().Before(e.pvpFlagUntil),
 	}
 }
 
@@ -1293,6 +1343,8 @@ func (z *Zone) saveProgressTo(e *Entity, mapID int) {
 		Gold:        e.gold,
 		Job:         e.job,
 		SkillPoints: e.skillPoints,
+		Alignment:   e.alignment,
+		PKMode:      e.pkMode,
 	}, z.replies)
 	e.progressDirty = !ok
 }
@@ -1349,7 +1401,9 @@ func (z *Zone) sendStatus(e *Entity) {
 		ST: uint16(e.st), HT: uint16(e.ht), DX: uint16(e.dx), IQ: uint16(e.iq),
 		Points:    uint16(e.statusPoints),
 		AttackMin: int32(e.stats.AttackMin), AttackMax: int32(e.stats.AttackMax),
-		Defense: int32(e.stats.Defense),
+		Defense:   int32(e.stats.Defense),
+		Alignment: int32(e.alignment),
+		PkMode:    uint8(e.pkMode),
 	})
 }
 

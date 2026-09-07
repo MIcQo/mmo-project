@@ -64,6 +64,12 @@ signal guild_info_received(guild_id: int, name: String, level: int, master_id: i
 signal open_private_shop_result(ok: bool, reason: String)
 signal private_shop_dialog(stall_id: int, title: String, items: Array)
 
+signal pk_mode_changed(char_id: int, pk_mode: int)
+signal duel_request_received(requester_id: int, requester_name: String)
+signal duel_started(partner_id: int, partner_name: String)
+signal duel_ended(winner_id: int, loser_id: int)
+signal pvp_flag_updated(id: int, pvp_flag: bool)
+
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
@@ -382,6 +388,16 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			open_private_shop_result.emit(pkt.ok, pkt.reason)
 		Packets.OP_PRIVATE_SHOP_DIALOG:
 			private_shop_dialog.emit(pkt.stall_id, pkt.title, pkt.items)
+		Packets.OP_P_K_MODE_CHANGED:
+			pk_mode_changed.emit(pkt.char_id, pkt.pk_mode)
+		Packets.OP_DUEL_REQUEST_NOTICE:
+			duel_request_received.emit(pkt.requester_id, pkt.requester_name)
+		Packets.OP_DUEL_START:
+			duel_started.emit(pkt.partner_id, pkt.partner_name)
+		Packets.OP_DUEL_END:
+			duel_ended.emit(pkt.winner_id, pkt.loser_id)
+		Packets.OP_PV_P_FLAG_UPDATE:
+			pvp_flag_updated.emit(pkt.id, pkt.pvp_flag)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -670,4 +686,23 @@ func send_buy_private_shop_item(stall_id: int, slot: int) -> void:
 
 func send_close_private_shop() -> void:
 	send(Packets.ClosePrivateShop.new())
+
+
+func send_set_pk_mode(pk_mode: int) -> void:
+	var pkt := Packets.SetPKMode.new()
+	pkt.pk_mode = pk_mode
+	send(pkt)
+
+
+func send_duel_request(target_id: int) -> void:
+	var pkt := Packets.DuelRequest.new()
+	pkt.target_id = target_id
+	send(pkt)
+
+
+func send_duel_response(requester_id: int, accept: bool) -> void:
+	var pkt := Packets.DuelResponse.new()
+	pkt.requester_id = requester_id
+	pkt.accept = accept
+	send(pkt)
 

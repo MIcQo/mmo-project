@@ -57,6 +57,8 @@ var _seq := 0
 var _send_accum := 0.0
 var _target_id := 0
 var _next_attack_time := 0.0
+var _duel_partner_id := 0
+var _pending_duel_requester_id := 0
 
 # Click-to-move, the way the reference client does it: a single destination,
 # walked at in a straight line. WASD stays because its debug value is real.
@@ -143,6 +145,11 @@ func _ready() -> void:
 
 	_local = _make_entity(_local_id, KIND_PLAYER, "You", enter_packet.hp, enter_packet.max_hp, _predicted, 0.0, true)
 	_local.set_appearance(enter_packet.vnum, enter_packet.weapon)
+	_local.empire = enter_packet.empire
+	_local.alignment = enter_packet.alignment
+	_local.pk_mode = enter_packet.pk_mode
+	_local.pvp_flag = false
+	_local._refresh_label()
 	if enter_packet.hp <= 0:
 		_local.play_death()
 		_show_respawn_ui()
@@ -188,6 +195,11 @@ func _ready() -> void:
 	Net.guild_info_received.connect(_on_guild_info_received)
 	Net.open_private_shop_result.connect(_on_open_private_shop_result)
 	Net.private_shop_dialog.connect(_on_private_shop_dialog)
+	Net.pk_mode_changed.connect(_on_pk_mode_changed)
+	Net.duel_request_received.connect(_on_duel_request_received)
+	Net.duel_started.connect(_on_duel_started)
+	Net.duel_ended.connect(_on_duel_ended)
+	Net.pvp_flag_updated.connect(_on_pvp_flag_updated)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -814,17 +826,17 @@ func _loot_nearest() -> void:
 
 
 func _cycle_target() -> void:
-	var mobs: Array[int] = []
+	var targets: Array[int] = []
 	for id in _entities:
 		var view = _entities[id]
-		if _is_attackable_kind(view.kind) and view.visible:
-			mobs.append(id)
-	if mobs.is_empty():
+		if _is_attackable_entity(view) and view.visible:
+			targets.append(id)
+	if targets.is_empty():
 		_target_id = 0
 		return
-	mobs.sort()
-	var index := mobs.find(_target_id)
-	_set_target(mobs[(index + 1) % mobs.size()])
+	targets.sort()
+	var index := targets.find(_target_id)
+	_set_target(targets[(index + 1) % targets.size()])
 
 
 # _within_reach reports whether a live entity is close enough for a swing to
@@ -854,28 +866,44 @@ func _nearest_of_kind(wanted_kind: int, max_range: float) -> int:
 	return best_id
 
 
+func _is_attackable_entity(view) -> bool:
+	if view == null:
+		return false
+	if view.kind == KIND_MOB or view.kind == KIND_METIN:
+		return true
+	if view.kind == KIND_PLAYER:
+		if view.entity_id == _local_id:
+			return false
+		if _duel_partner_id != 0 and _duel_partner_id == view.entity_id:
+			return true
+		if _local != null and _local.empire != 0 and view.empire != 0 and _local.empire != view.empire:
+			return true
+		if _local != null and _local.pk_mode == 2: # Free
+			return true
+		if view.pvp_flag or view.alignment < 0:
+			return true
+	return false
+
+
 # _is_attackable_kind mirrors world.targetsInReach on the server: a swing lands
-# on mobs and on metin stones, and on nothing else. Players are excluded there
-# too, which is what keeps the MVP free of PvP.
+# on mobs and on metin stones.
 func _is_attackable_kind(k: int) -> bool:
 	return k == KIND_MOB or k == KIND_METIN
 
 
-# _nearest_attackable is _nearest_of_kind over both attackable kinds. A stone
-# that could not be picked as a target would be unhittable with the keyboard,
-# because the swing is gated on having something in reach.
+# _nearest_attackable finds nearest mob, metin stone, or PvP enemy in range.
 func _nearest_attackable(max_range: float) -> int:
-	var mob := _nearest_of_kind(KIND_MOB, max_range)
-	var metin := _nearest_of_kind(KIND_METIN, max_range)
-	if mob == 0:
-		return metin
-	if metin == 0:
-		return mob
-	var mob_view = _entities[mob]
-	var metin_view = _entities[metin]
-	var mob_gap := _predicted.distance_to(Vector2(mob_view.position.x, mob_view.position.z))
-	var metin_gap := _predicted.distance_to(Vector2(metin_view.position.x, metin_view.position.z))
-	return mob if mob_gap <= metin_gap else metin
+	var best_id := 0
+	var best := max_range
+	for id in _entities:
+		var view = _entities[id]
+		if not _is_attackable_entity(view) or not view.visible or view.hp <= 0:
+			continue
+		var d := _predicted.distance_to(Vector2(view.position.x, view.position.z))
+		if d < best:
+			best = d
+			best_id = id
+	return best_id
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -921,7 +949,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 	if picked != null and picked.entity_id != _local_id:
 		_set_target(picked.entity_id)
-		_mouse_attacking = _is_attackable_kind(picked.kind)
+		_mouse_attacking = _is_attackable_entity(picked)
 		if _mouse_attacking:
 			_clear_move_target()
 			_attack_current_target(true)
@@ -974,6 +1002,11 @@ func _on_entity_spawned(pkt) -> void:
 	var view := _make_entity(pkt.id, pkt.kind, pkt.name, pkt.hp, pkt.max_hp,
 		Vector2(pkt.x, pkt.y), pkt.yaw, false)
 	view.set_appearance(pkt.vnum, pkt.weapon)
+	view.empire = pkt.empire
+	view.alignment = pkt.alignment
+	view.pk_mode = pkt.pk_mode
+	view.pvp_flag = pkt.pvp_flag
+	view._refresh_label()
 	# Someone who was already invisible when they came into range: the
 	# SetInvisible that started their grace period went out before this client
 	# could see them, so Spawn carries the state instead.
@@ -1061,6 +1094,10 @@ func _on_entity_vitals(pkt) -> void:
 
 func _on_status_updated(pkt) -> void:
 	_status = pkt
+	if _local != null:
+		_local.alignment = pkt.alignment
+		_local.pk_mode = pkt.pk_mode
+		_local._refresh_label()
 	_refresh_status()
 
 
@@ -1457,6 +1494,8 @@ func _build_hud() -> void:
 	for line in _log_lines:
 		_hud.log_line(line)
 	_log_lines.clear()
+	if _hud.chat() != null and _hud.chat().has_signal("command_entered"):
+		_hud.chat().command_entered.connect(_on_chat_command)
 	_refresh_status()
 
 
@@ -1608,3 +1647,81 @@ func _tick_minimap(delta: float) -> void:
 	var big = _hud.big_map()
 	if big.visible and big.has_map():
 		big.mark(_predicted, "Map %d" % enter_packet.map_id)
+
+
+func _on_chat_command(cmd: String, args: String) -> void:
+	if cmd == "duel":
+		if args == "accept":
+			if _pending_duel_requester_id != 0:
+				Net.send_duel_response(_pending_duel_requester_id, true)
+				_pending_duel_requester_id = 0
+			else:
+				_log("[PvP] No pending duel request to accept", "Server")
+		elif args == "decline":
+			if _pending_duel_requester_id != 0:
+				Net.send_duel_response(_pending_duel_requester_id, false)
+				_pending_duel_requester_id = 0
+			else:
+				_log("[PvP] No pending duel request to decline", "Server")
+		elif args != "":
+			var target_id := 0
+			for id in _entities:
+				var view = _entities[id]
+				if view.kind == KIND_PLAYER and view.entity_name.to_lower() == args.to_lower():
+					target_id = id
+					break
+			if target_id != 0:
+				Net.send_duel_request(target_id)
+				_log("[PvP] Sent duel request to %s" % args)
+			else:
+				_log("[PvP] Player '%s' not found nearby" % args, "Server")
+		else:
+			if _target_id != 0 and _entities.has(_target_id) and _entities[_target_id].kind == KIND_PLAYER:
+				Net.send_duel_request(_target_id)
+				_log("[PvP] Sent duel request to %s" % _entities[_target_id].entity_name)
+			else:
+				_log("Usage: /duel <name|accept|decline>", "Server")
+
+
+func _on_pk_mode_changed(char_id: int, mode: int) -> void:
+	var mode_name := "Peace"
+	match mode:
+		0: mode_name = "Peace"
+		1: mode_name = "Guild"
+		2: mode_name = "Free"
+		3: mode_name = "Revenge"
+	_log("[PvP] PK Mode is now: %s" % mode_name)
+	if _local != null:
+		_local.pk_mode = mode
+
+
+func _on_duel_request_received(requester_id: int, requester_name: String) -> void:
+	_pending_duel_requester_id = requester_id
+	_log("[PvP] %s challenged you to a duel! Type /duel accept or /duel decline" % requester_name)
+
+
+func _on_duel_started(partner_id: int, partner_name: String) -> void:
+	_duel_partner_id = partner_id
+	_log("[PvP] Duel started against %s!" % partner_name)
+
+
+func _on_duel_ended(winner_id: int, _loser_id: int) -> void:
+	var winner_name := "Opponent"
+	if winner_id == _local_id:
+		winner_name = "You"
+	elif _entities.has(winner_id):
+		winner_name = _entities[winner_id].entity_name
+	_log("[PvP] Duel ended! Winner: %s" % winner_name)
+	_duel_partner_id = 0
+
+
+func _on_pvp_flag_updated(id: int, pvp_flag: bool) -> void:
+	if id == _local_id:
+		if _local != null:
+			_local.pvp_flag = pvp_flag
+			_local._refresh_label()
+		_log("[PvP] You are aggressive!" if pvp_flag else "[PvP] Aggressive flag cleared.")
+	elif _entities.has(id):
+		_entities[id].pvp_flag = pvp_flag
+		_entities[id]._refresh_label()
+

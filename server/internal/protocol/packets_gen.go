@@ -47,6 +47,9 @@ const (
 	OpOpenPrivateShop       uint16 = 0x0129
 	OpBuyPrivateShopItem    uint16 = 0x012A
 	OpClosePrivateShop      uint16 = 0x012B
+	OpSetPKMode             uint16 = 0x012C
+	OpDuelRequest           uint16 = 0x012D
+	OpDuelResponse          uint16 = 0x012E
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -95,6 +98,11 @@ const (
 	OpGuildInfo             uint16 = 0x022E
 	OpOpenPrivateShopResult uint16 = 0x022F
 	OpPrivateShopDialog     uint16 = 0x0230
+	OpPKModeChanged         uint16 = 0x0231
+	OpDuelRequestNotice     uint16 = 0x0232
+	OpDuelStart             uint16 = 0x0233
+	OpDuelEnd               uint16 = 0x0234
+	OpPvPFlagUpdate         uint16 = 0x0235
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -145,6 +153,9 @@ var clientOpcodes = map[uint16]bool{
 	OpOpenPrivateShop:     true,
 	OpBuyPrivateShopItem:  true,
 	OpClosePrivateShop:    true,
+	OpSetPKMode:           true,
+	OpDuelRequest:         true,
+	OpDuelResponse:        true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -194,6 +205,9 @@ var OpcodeName = map[uint16]string{
 	OpOpenPrivateShop:       "OpenPrivateShop",
 	OpBuyPrivateShopItem:    "BuyPrivateShopItem",
 	OpClosePrivateShop:      "ClosePrivateShop",
+	OpSetPKMode:             "SetPKMode",
+	OpDuelRequest:           "DuelRequest",
+	OpDuelResponse:          "DuelResponse",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -242,6 +256,11 @@ var OpcodeName = map[uint16]string{
 	OpGuildInfo:             "GuildInfo",
 	OpOpenPrivateShopResult: "OpenPrivateShopResult",
 	OpPrivateShopDialog:     "PrivateShopDialog",
+	OpPKModeChanged:         "PKModeChanged",
+	OpDuelRequestNotice:     "DuelRequestNotice",
+	OpDuelStart:             "DuelStart",
+	OpDuelEnd:               "DuelEnd",
+	OpPvPFlagUpdate:         "PvPFlagUpdate",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -382,15 +401,72 @@ var TradeResultCodeName = map[uint8]string{
 	TradeResultCodeTradeError:       "trade_error",
 }
 
+// EmpireType values. Used by: CreateCharacter.empire, EnterWorld.empire, Spawn.empire, CharSummary.empire.
+const (
+	EmpireTypeNone    uint8 = 0
+	EmpireTypeShinsoo uint8 = 1
+	EmpireTypeChunjo  uint8 = 2
+	EmpireTypeJinno   uint8 = 3
+)
+
+// EmpireTypeName maps a EmpireType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var EmpireTypeName = map[uint8]string{
+	EmpireTypeNone:    "none",
+	EmpireTypeShinsoo: "shinsoo",
+	EmpireTypeChunjo:  "chunjo",
+	EmpireTypeJinno:   "jinno",
+}
+
+// PKMode values. Used by: SetPKMode.pk_mode, EnterWorld.pk_mode, Spawn.pk_mode, StatusUpdate.pk_mode, PKModeChanged.pk_mode.
+const (
+	PKModePeace   uint8 = 0
+	PKModeGuild   uint8 = 1
+	PKModeFree    uint8 = 2
+	PKModeRevenge uint8 = 3
+)
+
+// PKModeName maps a PKMode value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var PKModeName = map[uint8]string{
+	PKModePeace:   "peace",
+	PKModeGuild:   "guild",
+	PKModeFree:    "free",
+	PKModeRevenge: "revenge",
+}
+
+// DuelResultCode values. Used by: (nothing yet).
+const (
+	DuelResultCodeAccepted  uint8 = 0
+	DuelResultCodeRejected  uint8 = 1
+	DuelResultCodeCancelled uint8 = 2
+	DuelResultCodeWon       uint8 = 3
+	DuelResultCodeLost      uint8 = 4
+	DuelResultCodeTimeout   uint8 = 5
+)
+
+// DuelResultCodeName maps a DuelResultCode value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var DuelResultCodeName = map[uint8]string{
+	DuelResultCodeAccepted:  "accepted",
+	DuelResultCodeRejected:  "rejected",
+	DuelResultCodeCancelled: "cancelled",
+	DuelResultCodeWon:       "won",
+	DuelResultCodeLost:      "lost",
+	DuelResultCodeTimeout:   "timeout",
+}
+
 type CharSummary struct {
-	ID    uint64
-	Name  string
-	Level uint16
-	MapID uint16
-	X     float32
-	Y     float32
-	HP    int32
-	MaxHP int32
+	ID        uint64
+	Name      string
+	Level     uint16
+	MapID     uint16
+	X         float32
+	Y         float32
+	HP        int32
+	MaxHP     int32
+	Empire    uint8
+	Alignment int32
 }
 
 func (v *CharSummary) encode(w *Writer) {
@@ -402,6 +478,8 @@ func (v *CharSummary) encode(w *Writer) {
 	w.F32(v.Y)
 	w.I32(v.HP)
 	w.I32(v.MaxHP)
+	w.U8(v.Empire)
+	w.I32(v.Alignment)
 }
 
 func (v *CharSummary) decode(r *Reader) {
@@ -413,6 +491,8 @@ func (v *CharSummary) decode(r *Reader) {
 	v.Y = r.F32()
 	v.HP = r.I32()
 	v.MaxHP = r.I32()
+	v.Empire = r.U8()
+	v.Alignment = r.I32()
 }
 
 type GuildMemberInfo struct {
@@ -707,6 +787,7 @@ func (p *CharListReq) Decode(r *Reader) error {
 type CreateCharacter struct {
 	Name       string
 	Appearance uint8
+	Empire     uint8
 }
 
 func (p *CreateCharacter) Op() uint16 { return OpCreateCharacter }
@@ -714,11 +795,13 @@ func (p *CreateCharacter) Op() uint16 { return OpCreateCharacter }
 func (p *CreateCharacter) Encode(w *Writer) {
 	w.String(p.Name)
 	w.U8(p.Appearance)
+	w.U8(p.Empire)
 }
 
 func (p *CreateCharacter) Decode(r *Reader) error {
 	p.Name = r.String()
 	p.Appearance = r.U8()
+	p.Empire = r.U8()
 	return r.Err()
 }
 
@@ -1417,6 +1500,57 @@ func (p *ClosePrivateShop) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// SetPKMode is sent client to server.
+type SetPKMode struct {
+	PkMode uint8
+}
+
+func (p *SetPKMode) Op() uint16 { return OpSetPKMode }
+
+func (p *SetPKMode) Encode(w *Writer) {
+	w.U8(p.PkMode)
+}
+
+func (p *SetPKMode) Decode(r *Reader) error {
+	p.PkMode = r.U8()
+	return r.Err()
+}
+
+// DuelRequest is sent client to server.
+type DuelRequest struct {
+	TargetID uint32
+}
+
+func (p *DuelRequest) Op() uint16 { return OpDuelRequest }
+
+func (p *DuelRequest) Encode(w *Writer) {
+	w.U32(p.TargetID)
+}
+
+func (p *DuelRequest) Decode(r *Reader) error {
+	p.TargetID = r.U32()
+	return r.Err()
+}
+
+// DuelResponse is sent client to server.
+type DuelResponse struct {
+	RequesterID uint32
+	Accept      bool
+}
+
+func (p *DuelResponse) Op() uint16 { return OpDuelResponse }
+
+func (p *DuelResponse) Encode(w *Writer) {
+	w.U32(p.RequesterID)
+	w.Bool(p.Accept)
+}
+
+func (p *DuelResponse) Decode(r *Reader) error {
+	p.RequesterID = r.U32()
+	p.Accept = r.Bool()
+	return r.Err()
+}
+
 // CreateAccountResult is sent server to client.
 type CreateAccountResult struct {
 	OK     bool
@@ -1503,18 +1637,21 @@ func (p *CreateCharacterResult) Decode(r *Reader) error {
 
 // EnterWorld is sent server to client.
 type EnterWorld struct {
-	MapID    uint16
-	SelfID   uint32
-	X        float32
-	Y        float32
-	MapW     uint16
-	MapH     uint16
-	TileSize float32
-	Vnum     uint32
-	Weapon   uint8
-	HP       int32
-	MaxHP    int32
-	Channel  uint8
+	MapID     uint16
+	SelfID    uint32
+	X         float32
+	Y         float32
+	MapW      uint16
+	MapH      uint16
+	TileSize  float32
+	Vnum      uint32
+	Weapon    uint8
+	HP        int32
+	MaxHP     int32
+	Channel   uint8
+	Empire    uint8
+	Alignment int32
+	PkMode    uint8
 }
 
 func (p *EnterWorld) Op() uint16 { return OpEnterWorld }
@@ -1532,6 +1669,9 @@ func (p *EnterWorld) Encode(w *Writer) {
 	w.I32(p.HP)
 	w.I32(p.MaxHP)
 	w.U8(p.Channel)
+	w.U8(p.Empire)
+	w.I32(p.Alignment)
+	w.U8(p.PkMode)
 }
 
 func (p *EnterWorld) Decode(r *Reader) error {
@@ -1547,6 +1687,9 @@ func (p *EnterWorld) Decode(r *Reader) error {
 	p.HP = r.I32()
 	p.MaxHP = r.I32()
 	p.Channel = r.U8()
+	p.Empire = r.U8()
+	p.Alignment = r.I32()
+	p.PkMode = r.U8()
 	return r.Err()
 }
 
@@ -1563,6 +1706,10 @@ type Spawn struct {
 	MaxHP     int32
 	Weapon    uint8
 	Invisible bool
+	Empire    uint8
+	Alignment int32
+	PkMode    uint8
+	PvpFlag   bool
 }
 
 func (p *Spawn) Op() uint16 { return OpSpawn }
@@ -1579,6 +1726,10 @@ func (p *Spawn) Encode(w *Writer) {
 	w.I32(p.MaxHP)
 	w.U8(p.Weapon)
 	w.Bool(p.Invisible)
+	w.U8(p.Empire)
+	w.I32(p.Alignment)
+	w.U8(p.PkMode)
+	w.Bool(p.PvpFlag)
 }
 
 func (p *Spawn) Decode(r *Reader) error {
@@ -1593,6 +1744,10 @@ func (p *Spawn) Decode(r *Reader) error {
 	p.MaxHP = r.I32()
 	p.Weapon = r.U8()
 	p.Invisible = r.Bool()
+	p.Empire = r.U8()
+	p.Alignment = r.I32()
+	p.PkMode = r.U8()
+	p.PvpFlag = r.Bool()
 	return r.Err()
 }
 
@@ -1992,6 +2147,8 @@ type StatusUpdate struct {
 	AttackMin int32
 	AttackMax int32
 	Defense   int32
+	Alignment int32
+	PkMode    uint8
 }
 
 func (p *StatusUpdate) Op() uint16 { return OpStatusUpdate }
@@ -2008,6 +2165,8 @@ func (p *StatusUpdate) Encode(w *Writer) {
 	w.I32(p.AttackMin)
 	w.I32(p.AttackMax)
 	w.I32(p.Defense)
+	w.I32(p.Alignment)
+	w.U8(p.PkMode)
 }
 
 func (p *StatusUpdate) Decode(r *Reader) error {
@@ -2022,6 +2181,8 @@ func (p *StatusUpdate) Decode(r *Reader) error {
 	p.AttackMin = r.I32()
 	p.AttackMax = r.I32()
 	p.Defense = r.I32()
+	p.Alignment = r.I32()
+	p.PkMode = r.U8()
 	return r.Err()
 }
 
@@ -2647,6 +2808,101 @@ func (p *PrivateShopDialog) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// PKModeChanged is sent server to client.
+type PKModeChanged struct {
+	CharID uint64
+	PkMode uint8
+}
+
+func (p *PKModeChanged) Op() uint16 { return OpPKModeChanged }
+
+func (p *PKModeChanged) Encode(w *Writer) {
+	w.U64(p.CharID)
+	w.U8(p.PkMode)
+}
+
+func (p *PKModeChanged) Decode(r *Reader) error {
+	p.CharID = r.U64()
+	p.PkMode = r.U8()
+	return r.Err()
+}
+
+// DuelRequestNotice is sent server to client.
+type DuelRequestNotice struct {
+	RequesterID   uint32
+	RequesterName string
+}
+
+func (p *DuelRequestNotice) Op() uint16 { return OpDuelRequestNotice }
+
+func (p *DuelRequestNotice) Encode(w *Writer) {
+	w.U32(p.RequesterID)
+	w.String(p.RequesterName)
+}
+
+func (p *DuelRequestNotice) Decode(r *Reader) error {
+	p.RequesterID = r.U32()
+	p.RequesterName = r.String()
+	return r.Err()
+}
+
+// DuelStart is sent server to client.
+type DuelStart struct {
+	PartnerID   uint32
+	PartnerName string
+}
+
+func (p *DuelStart) Op() uint16 { return OpDuelStart }
+
+func (p *DuelStart) Encode(w *Writer) {
+	w.U32(p.PartnerID)
+	w.String(p.PartnerName)
+}
+
+func (p *DuelStart) Decode(r *Reader) error {
+	p.PartnerID = r.U32()
+	p.PartnerName = r.String()
+	return r.Err()
+}
+
+// DuelEnd is sent server to client.
+type DuelEnd struct {
+	WinnerID uint32
+	LoserID  uint32
+}
+
+func (p *DuelEnd) Op() uint16 { return OpDuelEnd }
+
+func (p *DuelEnd) Encode(w *Writer) {
+	w.U32(p.WinnerID)
+	w.U32(p.LoserID)
+}
+
+func (p *DuelEnd) Decode(r *Reader) error {
+	p.WinnerID = r.U32()
+	p.LoserID = r.U32()
+	return r.Err()
+}
+
+// PvPFlagUpdate is sent server to client.
+type PvPFlagUpdate struct {
+	ID      uint32
+	PvpFlag bool
+}
+
+func (p *PvPFlagUpdate) Op() uint16 { return OpPvPFlagUpdate }
+
+func (p *PvPFlagUpdate) Encode(w *Writer) {
+	w.U32(p.ID)
+	w.Bool(p.PvpFlag)
+}
+
+func (p *PvPFlagUpdate) Decode(r *Reader) error {
+	p.ID = r.U32()
+	p.PvpFlag = r.Bool()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -2736,6 +2992,12 @@ func NewByOpcode(op uint16) Packet {
 		return &BuyPrivateShopItem{}
 	case OpClosePrivateShop:
 		return &ClosePrivateShop{}
+	case OpSetPKMode:
+		return &SetPKMode{}
+	case OpDuelRequest:
+		return &DuelRequest{}
+	case OpDuelResponse:
+		return &DuelResponse{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -2832,6 +3094,16 @@ func NewByOpcode(op uint16) Packet {
 		return &OpenPrivateShopResult{}
 	case OpPrivateShopDialog:
 		return &PrivateShopDialog{}
+	case OpPKModeChanged:
+		return &PKModeChanged{}
+	case OpDuelRequestNotice:
+		return &DuelRequestNotice{}
+	case OpDuelStart:
+		return &DuelStart{}
+	case OpDuelEnd:
+		return &DuelEnd{}
+	case OpPvPFlagUpdate:
+		return &PvPFlagUpdate{}
 	}
 	return nil
 }

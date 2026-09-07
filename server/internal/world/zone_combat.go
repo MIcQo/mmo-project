@@ -2,6 +2,7 @@ package world
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"time"
@@ -433,6 +434,8 @@ func (z *Zone) onAttack(c CmdAttack) {
 		def := 0
 		if proto, ok := set.Mobs[target.Vnum]; ok {
 			def = proto.Defense
+		} else if target.Kind == KindPlayer {
+			def = target.stats.Defense
 		}
 		// Rolled per victim. Defenses differ, and one roll shared across a pack
 		// would turn a swing into a single lucky or unlucky event.
@@ -445,16 +448,55 @@ func (z *Zone) onAttack(c CmdAttack) {
 	}
 }
 
-// targetsInReach appends everything a swing would land on: mobs and metin
-// stones. PlayerAttackRange is well inside GuaranteedVisionRadius, so the 3x3
-// neighbourhood is certain to hold all of them; a longer reach would need a
-// wider scan.
-//
-// Players are not collected, which is what keeps the MVP free of PvP: without
-// that, two players could kill each other and the safezone flag would mean
-// nothing. A stone is collected from its centre with no footprint of its own --
-// a model wider than PlayerAttackRange is a Phase 3 art problem, not a hitbox
-// the server knows about.
+// canAttackPvP reports whether attacker is permitted to deal damage to target in PvP.
+func (z *Zone) canAttackPvP(attacker, target *Entity) bool {
+	if attacker == nil || target == nil || attacker.ID == target.ID {
+		return false
+	}
+	if attacker.Kind != KindPlayer || target.Kind != KindPlayer {
+		return false
+	}
+	if attacker.HP <= 0 || target.HP <= 0 {
+		return false
+	}
+	// Safezones offer absolute protection
+	if z.coll.IsSafezone(attacker.X, attacker.Y) || z.coll.IsSafezone(target.X, target.Y) {
+		return false
+	}
+	now := time.Now()
+	// 1. Active mutual duel
+	if attacker.duelPartnerID == target.ID && target.duelPartnerID == attacker.ID && now.Before(attacker.duelExpireAt) {
+		return true
+	}
+	// 2. Party members cannot damage each other
+	if attacker.partyID != 0 && attacker.partyID == target.partyID {
+		return false
+	}
+	// 3. Opposing empires: combat allowed on all shared/border maps and invasions
+	if attacker.empire > 0 && target.empire > 0 && attacker.empire != target.empire {
+		return true
+	}
+	// 4. Same empire: beginner protection (level < 15)
+	if attacker.level < 15 || target.level < 15 {
+		return false
+	}
+	// 5. Guild protection (cannot attack guild mates unless in free mode)
+	if attacker.guildID != 0 && attacker.guildID == target.guildID && attacker.pkMode != int(protocol.PKModeFree) {
+		return false
+	}
+	// 6. Free PK mode: attack anyone >= 15 outside safezone
+	if attacker.pkMode == int(protocol.PKModeFree) {
+		return true
+	}
+	// 7. Revenge PK mode: attack hostile or aggressive players
+	if attacker.pkMode == int(protocol.PKModeRevenge) {
+		return target.alignment < 0 || now.Before(target.pvpFlagUntil)
+	}
+	return false
+}
+
+// targetsInReach appends everything a swing would land on: mobs, metin
+// stones, and eligible PvP targets.
 func (z *Zone) targetsInReach(attacker *Entity, out []EntityID) []EntityID {
 	out = out[:0]
 	z.cellsA = z.grid.Neighbourhood(attacker.cellIdx, z.cellsA)
@@ -463,18 +505,20 @@ func (z *Zone) targetsInReach(attacker *Entity, out []EntityID) []EntityID {
 		if e == nil || e.HP <= 0 {
 			return
 		}
-		if e.Kind != KindMob && e.Kind != KindMetin {
-			return
-		}
-		// A mob standing in a safezone is unattackable, which is also what stops
-		// one spawned inside a town from being farmed there.
 		if z.coll.IsSafezone(e.X, e.Y) {
 			return
 		}
 		if dist2D(attacker.X, attacker.Y, e.X, e.Y) > PlayerAttackRange {
 			return
 		}
-		out = append(out, id)
+		if e.Kind == KindMob || e.Kind == KindMetin {
+			out = append(out, id)
+			return
+		}
+		if e.Kind == KindPlayer && z.canAttackPvP(attacker, e) {
+			out = append(out, id)
+			return
+		}
 	})
 	return out
 }
@@ -509,6 +553,20 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	}, 0)
 
 	if target.HP > 0 {
+		if attacker != nil && attacker.Kind == KindPlayer && target.Kind == KindPlayer {
+			now := time.Now()
+			isDuel := attacker.duelPartnerID == target.ID && target.duelPartnerID == attacker.ID && now.Before(attacker.duelExpireAt)
+			isEnemyEmpire := attacker.empire > 0 && target.empire > 0 && attacker.empire != target.empire
+			if !isDuel && !isEnemyEmpire && attacker.pkMode == int(protocol.PKModeFree) {
+				attacker.pvpFlagUntil = now.Add(30 * time.Second)
+				z.broadcastAround(attacker, &protocol.PvPFlagUpdate{ID: uint32(attacker.ID), PvpFlag: true}, 0)
+				attacker.alignment -= 20
+				if attacker.alignment < -20000 {
+					attacker.alignment = -20000
+				}
+				z.sendStatus(attacker)
+			}
+		}
 		switch target.Kind {
 		case KindMob:
 			// Being hit is itself an aggro trigger, so a player cannot whittle a
@@ -526,7 +584,7 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 	case KindMetin:
 		z.onMetinDeath(target, attacker)
 	case KindPlayer:
-		z.onPlayerDeath(target)
+		z.onPlayerDeath(target, attacker)
 	}
 }
 
@@ -869,9 +927,43 @@ func (z *Zone) claimRespawnSlot(e *Entity) {
 	}
 }
 
-func (z *Zone) onPlayerDeath(p *Entity) {
+func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
+	now := time.Now()
+	if killer != nil && killer.Kind == KindPlayer {
+		isDuel := killer.duelPartnerID == p.ID && p.duelPartnerID == killer.ID && now.Before(killer.duelExpireAt)
+		if isDuel {
+			z.broadcastAround(p, &protocol.DuelEnd{WinnerID: uint32(killer.ID), LoserID: uint32(p.ID)}, 0)
+			killer.duelPartnerID = 0
+			killer.duelExpireAt = time.Time{}
+			p.duelPartnerID = 0
+			p.duelExpireAt = time.Time{}
+			z.broadcastAround(p, &protocol.ChatBroadcast{
+				Type:       uint8(protocol.ChatTypeNotice),
+				SenderName: "System",
+				Message:    fmt.Sprintf("%s has defeated %s in a duel!", killer.Name, p.Name),
+			}, 0)
+		} else {
+			isEnemyEmpire := killer.empire > 0 && p.empire > 0 && killer.empire != p.empire
+			if isEnemyEmpire {
+				killer.alignment += 100
+				if killer.alignment > 20000 {
+					killer.alignment = 20000
+				}
+				z.sendStatus(killer)
+			} else if killer.pkMode == int(protocol.PKModeFree) {
+				killer.alignment -= 2000
+				if killer.alignment < -20000 {
+					killer.alignment = -20000
+				}
+				z.sendStatus(killer)
+			}
+		}
+	}
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
 	z.checkpoint(p)
+	if killer != nil && killer.Kind == KindPlayer {
+		z.checkpoint(killer)
+	}
 }
 
 func (z *Zone) onRespawnReq(c CmdRespawnReq) {
@@ -1494,6 +1586,7 @@ func (z *Zone) targetsInRadius(cx, cy, radius float32, exclude EntityID) []Entit
 	r2 := radius * radius
 
 	var victims []EntityID
+	attacker := z.slab.Get(exclude)
 	z.grid.ForEach(z.cellsA, func(id EntityID) {
 		if id == exclude {
 			return
@@ -1502,16 +1595,21 @@ func (z *Zone) targetsInRadius(cx, cy, radius float32, exclude EntityID) []Entit
 		if target == nil || target.HP <= 0 {
 			return
 		}
-		if target.Kind != KindMob && target.Kind != KindMetin {
-			return
-		}
 		if z.coll.IsSafezone(target.X, target.Y) {
 			return
 		}
 		dx := target.X - cx
 		dy := target.Y - cy
-		if dx*dx+dy*dy <= r2 {
+		if dx*dx+dy*dy > r2 {
+			return
+		}
+		if target.Kind == KindMob || target.Kind == KindMetin {
 			victims = append(victims, id)
+			return
+		}
+		if target.Kind == KindPlayer && attacker != nil && z.canAttackPvP(attacker, target) {
+			victims = append(victims, id)
+			return
 		}
 	})
 	return victims
@@ -1528,6 +1626,8 @@ func (z *Zone) applySkillDamageToVictims(attacker *Entity, victims []EntityID, p
 		def := 0
 		if mobProto, ok := set.Mobs[target.Vnum]; ok {
 			def = mobProto.Defense
+		} else if target.Kind == KindPlayer {
+			def = target.stats.Defense
 		}
 		spread := attacker.stats.AttackMax - attacker.stats.AttackMin
 		bonus := 0
@@ -1757,4 +1857,111 @@ func (z *Zone) onSkillUse(c CmdSkillUse) {
 		}, 0)
 		z.applySkillDamageToVictims(p, victims, proto, skEntry.Level, statVal)
 	}
+}
+
+// ---------------------------------------------------------------- Phase 8: PvP & Empires
+
+func (z *Zone) onSetPKMode(c CmdSetPKMode) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	p := z.slab.Get(id)
+	if p == nil || p.Kind != KindPlayer || p.HP <= 0 {
+		return
+	}
+	if c.PKMode > uint8(protocol.PKModeRevenge) {
+		return
+	}
+	if c.PKMode == uint8(protocol.PKModeFree) && p.level < 15 {
+		z.refuse(p, 41, "Beginner protection: Free PK mode requires level 15")
+		return
+	}
+	p.pkMode = int(c.PKMode)
+	z.broadcastAround(p, &protocol.PKModeChanged{CharID: uint64(p.charID), PkMode: c.PKMode}, 0)
+	z.sendStatus(p)
+}
+
+func (z *Zone) onDuelRequest(c CmdDuelRequest) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	requester := z.slab.Get(id)
+	if requester == nil || requester.Kind != KindPlayer || requester.HP <= 0 {
+		return
+	}
+	target := z.slab.Get(EntityID(c.TargetID))
+	if target == nil || target.Kind != KindPlayer || target.HP <= 0 || target.ID == requester.ID {
+		z.refuse(requester, 42, "invalid duel target")
+		return
+	}
+	if z.coll.IsSafezone(requester.X, requester.Y) || z.coll.IsSafezone(target.X, target.Y) {
+		z.refuse(requester, 43, "cannot duel inside a safezone")
+		return
+	}
+	if dist2D(requester.X, requester.Y, target.X, target.Y) > 15.0 {
+		z.refuse(requester, 44, "target is too far away")
+		return
+	}
+	now := time.Now()
+	if requester.duelPartnerID != 0 && now.Before(requester.duelExpireAt) {
+		z.refuse(requester, 45, "you are already in a duel")
+		return
+	}
+	if target.duelPartnerID != 0 && now.Before(target.duelExpireAt) {
+		z.refuse(requester, 46, "target is already in a duel")
+		return
+	}
+	if target.conn != nil {
+		target.conn.Send(&protocol.DuelRequestNotice{
+			RequesterID:   uint32(requester.ID),
+			RequesterName: requester.Name,
+		})
+	}
+}
+
+func (z *Zone) onDuelResponse(c CmdDuelResponse) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	responder := z.slab.Get(id)
+	if responder == nil || responder.Kind != KindPlayer || responder.HP <= 0 {
+		return
+	}
+	requester := z.slab.Get(EntityID(c.RequesterID))
+	if requester == nil || requester.Kind != KindPlayer || requester.HP <= 0 {
+		z.refuse(responder, 47, "duel requester no longer available")
+		return
+	}
+	if !c.Accept {
+		z.refuse(requester, 48, responder.Name+" declined the duel")
+		return
+	}
+	if z.coll.IsSafezone(responder.X, responder.Y) || z.coll.IsSafezone(requester.X, requester.Y) {
+		z.refuse(responder, 43, "cannot duel inside a safezone")
+		return
+	}
+	if dist2D(responder.X, responder.Y, requester.X, requester.Y) > 15.0 {
+		z.refuse(responder, 44, "target is too far away")
+		return
+	}
+	expire := time.Now().Add(5 * time.Minute)
+	requester.duelPartnerID = responder.ID
+	requester.duelExpireAt = expire
+	responder.duelPartnerID = requester.ID
+	responder.duelExpireAt = expire
+
+	if requester.conn != nil {
+		requester.conn.Send(&protocol.DuelStart{PartnerID: uint32(responder.ID), PartnerName: responder.Name})
+	}
+	if responder.conn != nil {
+		responder.conn.Send(&protocol.DuelStart{PartnerID: uint32(requester.ID), PartnerName: requester.Name})
+	}
+	z.broadcastAround(responder, &protocol.ChatBroadcast{
+		Type:       uint8(protocol.ChatTypeNotice),
+		SenderName: "System",
+		Message:    fmt.Sprintf("Duel between %s and %s has begun!", requester.Name, responder.Name),
+	}, 0)
 }

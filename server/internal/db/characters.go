@@ -34,17 +34,21 @@ type Character struct {
 	Gold            int64
 	Job             int
 	SkillPoints     int
+	Empire          int
+	Alignment       int
+	PKMode          int
 }
 
 const characterColumns = `id, account_id, name, map_id, x, y, level, hp, max_hp, exp, appearance,
-	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold, job, skill_points`
+	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold, job, skill_points,
+	empire, alignment, pk_mode`
 
 func scanCharacter(row pgx.Row) (Character, error) {
 	var c Character
 	err := row.Scan(&c.ID, &c.AccountID, &c.Name, &c.MapID, &c.X, &c.Y,
 		&c.Level, &c.HP, &c.MaxHP, &c.Exp, &c.Appearance,
 		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold,
-		&c.Job, &c.SkillPoints)
+		&c.Job, &c.SkillPoints, &c.Empire, &c.Alignment, &c.PKMode)
 	return c, err
 }
 
@@ -77,6 +81,7 @@ type NewCharacter struct {
 	MapID      int
 	X, Y       float32
 	Appearance int
+	Empire     int
 
 	ST, HT, DX, IQ int
 	MaxHP, MaxSP   int
@@ -92,17 +97,23 @@ func CreateCharacter(ctx context.Context, pool *pgxpool.Pool, nc NewCharacter) (
 		return Character{}, errors.New("character slots are full")
 	}
 
+	emp := nc.Empire
+	if emp <= 0 {
+		emp = 1 // default to Shinsoo
+	}
+
 	c := Character{
 		AccountID: nc.AccountID, Name: nc.Name, MapID: nc.MapID,
 		X: nc.X, Y: nc.Y, Level: 1, HP: nc.MaxHP, MaxHP: nc.MaxHP, Appearance: nc.Appearance,
 		ST: nc.ST, HT: nc.HT, DX: nc.DX, IQ: nc.IQ, SP: nc.MaxSP, MaxSP: nc.MaxSP,
+		Empire: emp, Alignment: 0, PKMode: 0,
 	}
 	err := pool.QueryRow(ctx, `
 		INSERT INTO characters (account_id, name, map_id, x, y, level, hp, max_hp, appearance,
-			st, ht, dx, iq, status_points, sp, max_sp)
-		VALUES ($1, $2, $3, $4, $5, 1, $6, $6, $7, $8, $9, $10, $11, 0, $12, $12) RETURNING id`,
+			st, ht, dx, iq, status_points, sp, max_sp, empire, alignment, pk_mode)
+		VALUES ($1, $2, $3, $4, $5, 1, $6, $6, $7, $8, $9, $10, $11, 0, $12, $12, $13, 0, 0) RETURNING id`,
 		nc.AccountID, nc.Name, nc.MapID, nc.X, nc.Y, nc.MaxHP, nc.Appearance,
-		nc.ST, nc.HT, nc.DX, nc.IQ, nc.MaxSP).Scan(&c.ID)
+		nc.ST, nc.HT, nc.DX, nc.IQ, nc.MaxSP, emp).Scan(&c.ID)
 	if isUniqueViolation(err) {
 		return Character{}, ErrDuplicateCharName
 	}
@@ -176,6 +187,8 @@ type CharacterProgress struct {
 	Gold           int64
 	Job            int
 	SkillPoints    int
+	Alignment      int
+	PKMode         int
 }
 
 // SaveCharacterProgress writes the snapshot if, and only if, its version is
@@ -203,13 +216,15 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 			gold = $17,
 			job = $18,
 			skill_points = $19,
+			alignment = $20,
+			pk_mode = $21,
 			progress_version = $2,
 			last_played = now()
 		WHERE id = $1 AND progress_version < $2`,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
 		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold,
-		p.Job, p.SkillPoints)
+		p.Job, p.SkillPoints, p.Alignment, p.PKMode)
 	if err != nil {
 		return false, 0, err
 	}

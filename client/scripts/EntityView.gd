@@ -156,6 +156,10 @@ var max_hp := 0
 var is_local := false
 var weapon := WEAPON_UNARMED
 var appearance := 0
+var empire := 0
+var alignment := 0
+var pk_mode := 0
+var pvp_flag := false
 
 var target_position := Vector3.ZERO
 var target_yaw := 0.0
@@ -804,6 +808,26 @@ func current_animation() -> String:
 	return "" if _anim == null else _anim.current_animation
 
 
+static func alignment_title(val: int) -> String:
+	if val >= 12000:
+		return "[Chivalric] "
+	elif val >= 8000:
+		return "[Noble] "
+	elif val >= 4000:
+		return "[Good] "
+	elif val >= 1000:
+		return "[Friendly] "
+	elif val <= -12000:
+		return "[Cruel] "
+	elif val <= -8000:
+		return "[Malicious] "
+	elif val <= -4000:
+		return "[Roguelike] "
+	elif val <= -1000:
+		return "[Aggressive] "
+	return ""
+
+
 func _refresh_label() -> void:
 	if _label == null:
 		return
@@ -814,6 +838,21 @@ func _refresh_label() -> void:
 	if kind == KIND_NPC:
 		_label.text = entity_name
 		_label.modulate = Color(0.3, 0.85, 1.0)
+		return
+	if kind == KIND_PLAYER:
+		var title := alignment_title(alignment)
+		var prefix := "[Aggressive] " if pvp_flag else ""
+		_label.text = "%s%s%s\n%d/%d" % [prefix, title, entity_name, hp, max_hp]
+		var col := Color(1.0, 1.0, 1.0)
+		if pvp_flag or alignment < -1000:
+			col = Color(1.0, 0.25, 0.25)
+		elif empire == 1:
+			col = Color(1.0, 0.45, 0.45) # Shinsoo (Red)
+		elif empire == 2:
+			col = Color(1.0, 0.95, 0.35) # Chunjo (Yellow)
+		elif empire == 3:
+			col = Color(0.45, 0.75, 1.0) # Jinno (Blue)
+		_label.modulate = col
 		return
 
 	_label.text = "%s\n%d/%d" % [entity_name, hp, max_hp]

@@ -11,7 +11,11 @@
 #   /w Name msg -> whisper to Name
 #   #      -> party chat
 #   %      -> guild chat
+#   /pkmode <peace|guild|free|revenge> -> PK mode
+#   /duel <name|accept|decline> -> duel request / response
 extends GameWindow
+
+signal command_entered(command: String, args: String)
 
 # Wiki colours: white normal, blue group, yellow guild and server, green call,
 # red info.
@@ -132,6 +136,21 @@ func _on_input_submitted(text: String) -> void:
 		var msg := text.substr(1).strip_edges()
 		if not msg.is_empty():
 			Net.send_chat_message(Packets.CHAT_TYPE_GUILD, "", msg)
+	elif text.begins_with("/pkmode ") or text == "/pkmode":
+		var mode_str := text.substr(7).strip_edges().to_lower()
+		var mode := -1
+		match mode_str:
+			"peace": mode = 0
+			"guild": mode = 1
+			"free": mode = 2
+			"revenge": mode = 3
+			_:
+				log_line("Usage: /pkmode <peace|guild|free|revenge>", "Server")
+		if mode >= 0:
+			Net.send_set_pk_mode(mode)
+	elif text.begins_with("/duel ") or text == "/duel":
+		var args := text.substr(5).strip_edges()
+		command_entered.emit("duel", args)
 	else:
 		Net.send_chat_message(Packets.CHAT_TYPE_NORMAL, "", text)
 
