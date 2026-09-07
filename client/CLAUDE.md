@@ -107,6 +107,7 @@ did not turn the suite red -- which is how it was found.
 | Fast access field, one row of eight (`1-4`, `F1-F4`) and a page selector | `Root/Quickslots` | 28 |
 | Round radar, side buttons, zoom, server line | `Root/Radar` | 10 |
 | Window toggles, bottom-right | `Root/WindowButtons` | 16/29/38 |
+| Frame counter, top-left | `Root/Fps` | - |
 | Character, Inventory, Equipment, Chat-log, World Map | `Root/Windows` | 16, 29, 30, 4, 7 |
 
 The character window follows a client screenshot rather than the wiki's
@@ -136,6 +137,12 @@ Only elements this game has data for are built. The reference documents 42;
 roughly thirty are windows for systems that do not exist here (pets, alchemy,
 guilds, groups, titles, relics, monster cards, auto-hunt, the premium set), and
 they are **absent rather than present-and-empty**.
+
+The frame counter redraws on a quarter-second timer, not per frame.
+`Engine.get_frames_per_second()` is already averaged over a second, so reading
+it every frame would re-lay-out the Label sixty times a second to show almost
+the same number -- the counter would be part of what it was measuring. The F1
+debug overlay sits below it rather than under it.
 
 ### Windows
 

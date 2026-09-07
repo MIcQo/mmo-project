@@ -73,6 +73,10 @@ static var ELEMENTS := {
 		"path": "Root/WindowButtons", "wiki": "16/29/38",
 		"size": Vector2(104, 24), "buttons": 3,
 	},
+	"fps": {
+		"path": "Root/Fps", "wiki": "-",
+		"size": Vector2(80, 16),
+	},
 	"target_frame": {
 		"path": "Root/TargetFrame", "wiki": "-",
 		"size": Vector2(220, 34),

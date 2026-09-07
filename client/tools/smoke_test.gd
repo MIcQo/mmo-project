@@ -217,6 +217,13 @@ func _run(world: Node) -> void:
 		elif String(bars["hp"].tooltip_text) == "-":
 			failures.append("the HP bar still reads a dash: VitalsUpdate never reached the HUD")
 
+		# A counter that never ticks is a label. By now the world has been up for
+		# more than the counter's own quarter-second interval, so it should be
+		# showing a number rather than its placeholder.
+		var fps := String(hud.get_node("Root/Fps").text)
+		if fps.contains("-") or not fps.ends_with("fps"):
+			failures.append("the frame counter still reads '%s'" % fps)
+
 		# The character window is where a stat point is spent, and a focused
 		# Button would take Space -- the attack key -- as a click on itself.
 		hud.toggle_character_window()

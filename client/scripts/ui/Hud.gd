@@ -46,6 +46,7 @@ signal minimap_zoom(delta: int)
 @onready var _exp_pearls: HBoxContainer = $Root/ExpPearls
 @onready var _quickslots: HBoxContainer = $Root/Quickslots
 @onready var _window_buttons: HBoxContainer = $Root/WindowButtons
+@onready var _fps: Label = $Root/Fps
 @onready var _debug: Label = $Root/Debug
 @onready var _help: PanelContainer = $Root/Help
 @onready var _help_text: Label = $Root/Help/Text
@@ -120,6 +121,22 @@ func _ready() -> void:
 	_add_window_button("U", "Equipment", toggle_equipment)
 
 	_help_text.text = HELP
+
+
+# How often the frame counter redraws. Engine.get_frames_per_second() is already
+# averaged over a second, so reading it every frame would only make the Label
+# re-lay-out sixty times a second to show almost the same number -- the counter
+# itself would be part of what it was measuring.
+const FPS_INTERVAL := 0.25
+var _fps_accum := 0.0
+
+
+func _process(delta: float) -> void:
+	_fps_accum += delta
+	if _fps_accum < FPS_INTERVAL:
+		return
+	_fps_accum = 0.0
+	_fps.text = "%d fps" % Engine.get_frames_per_second()
 
 
 # ---------------------------------------------------------------- construction

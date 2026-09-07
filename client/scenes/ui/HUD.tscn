@@ -168,14 +168,24 @@ grow_horizontal = 0
 grow_vertical = 0
 theme_override_constants/separation = 2
 
+[node name="Fps" type="Label" parent="Root"]
+layout_mode = 1
+anchors_preset = 0
+offset_left = 10.0
+offset_top = 4.0
+offset_right = 90.0
+offset_bottom = 20.0
+theme_override_colors/font_color = Color(0.72, 0.92, 0.68, 1)
+text = "-- fps"
+
 [node name="Debug" type="Label" parent="Root"]
 visible = false
 layout_mode = 1
 anchors_preset = 0
 offset_left = 12.0
-offset_top = 12.0
+offset_top = 24.0
 offset_right = 340.0
-offset_bottom = 250.0
+offset_bottom = 262.0
 theme_override_colors/font_color = Color(0.68, 0.88, 1, 1)
 
 [node name="Help" type="PanelContainer" parent="Root"]
