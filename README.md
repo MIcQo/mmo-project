@@ -8,7 +8,7 @@ A Metin2-style MMO built to a deliberately narrow MVP:
 Everything else — skills, quests, guilds, trade, party, chat, shops — is content
 layered on this spine later.
 
-**Stack:** Go server (authoritative), Godot 4 client (3D; CC0 KayKit mobs/weapons,
+**Stack:** Go server (authoritative), Godot 4.7 client (3D; CC0 KayKit mobs/weapons,
 8 Metin2 class-gender player bodies),
 Postgres (the only thing authoritative at rest), Redis (cache only).
 
@@ -36,19 +36,56 @@ make client2
 
 ## Controls
 
-| Key | Action |
+Metin2 is a click-to-move game, so it is: click the ground to walk there, hold
+to have the character follow the cursor, click a mob to attack it. WASD stays
+because its debug value is real.
+
+There is **no pathfinding**, deliberately. The reference client walks in a
+straight line at the destination and stops when something is in the way — a
+[client-side fix from 2025](https://metin2.dev/topic/33810-small-fix-to-movement/)
+describes the unfixed behaviour as the character "walking into a wall or object
+if the destination point was blocked… pushing endlessly against the obstacle",
+which a client that routed around obstacles could never do. A click onto a wall
+is refused outright, and a `MoveCorrect` stops the walk rather than retrying it.
+
+| Input | Action |
 |---|---|
-| `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint |
-| `Q` / `E` | Rotate the camera left / right around your character |
-| Right-drag | Free look (yaw and pitch) |
-| Mouse wheel | Zoom in / out |
-| `Space` | Attack your target, or acquire the nearest mob if you have none |
-| `X` | Loot the nearest drop in range |
+| **Left click** | Walk to that point; on a mob or a metin stone, target and attack it; on a drop, loot it |
+| **Hold left** | On the ground, the character follows the cursor until you let go; on a target, it keeps attacking |
+| `W` `A` `S` `D` | Move — **relative to the camera**, so W always walks away from the viewpoint. Cancels a path |
+| `Q` `E` | Rotate the camera |
+| Right-drag | Free look |
+| Wheel / pinch | Zoom |
+| `Space` | Attack the target, or acquire the nearest one |
+| `X` | Loot the nearest drop |
 | `Tab` | Cycle targets |
-| Left click | Select a target, or loot a drop directly |
-| `C` | Toggle the status window: level, EXP, status points and the `+` buttons that spend them |
-| `F1` | Toggle the debug overlay |
+| `C` | Character window, Status tab: level, EXP, status points and the `+` buttons that spend them |
+| `V` | Character window, Skills tab |
+| `B` | Character window, Emotions tab |
+| `N` | Character window, Quests tab |
+| `I` | Inventory |
+| `U` | Equipment window |
+| `M` | World map |
+| `L` | Chat log |
+| `H` | Keybind list |
+| `F1` | Debug overlay, and the tile grid lined up with the server's collision map |
 | `F2` | Save a screenshot to the Godot user data directory |
+
+The UI is measured off the official reference screenshot
+([wiki](https://en-wiki.metin2.gameforge.com/index.php/User_Interface)): three
+thin HP/SP/stamina bars and four round experience pearls in the bottom-left
+corner, the fast access field bottom-centre, a round radar top-right, and the
+character, inventory, equipment, chat-log and world-map windows draggable by
+their title bars. `ui/layout_spec.gd` holds that geometry and the headless test
+asserts against it.
+
+Only elements this game has data for are built. The reference documents 42;
+about thirty are windows for systems that do not exist here — pets, alchemy,
+guilds, groups, titles, the premium shop set — and those are absent rather than
+present-and-empty.
+
+It is laid out once against 1280×720 and scaled by the engine, so a bigger
+window means a bigger UI rather than one stranded in a corner.
 
 The camera orbits the character rather than sitting at a fixed offset behind it,
 and camera yaw is independent of facing — you can circle round to look at your
@@ -68,6 +105,7 @@ character's face while still walking forward.
 | `make e2e` | The acceptance test (see below) |
 | `make loadtest` | 150 bot clients random-walking one zone |
 | `make check-assets` | Verify every animation the client asks for exists in every model |
+| `make client-test` | Boot the client headless against a live server, three times: unarmed, armed, and across a warp |
 | `make client` / `make client2` | Launch one or two Godot clients |
 
 ## Architecture
@@ -134,6 +172,50 @@ packets per tick so a client cannot spend the whole banked budget in one burst
 of tiny hops. A failure sends
 `MoveCorrect`, and the client hard-snaps — smoothing a correction would hide
 cheating and make walls feel spongy.
+
+### Two maps, and a portal between them
+
+`world.Registry` owns the zones. Which maps exist comes from content — every map
+id named in `spawns.yaml` and `warps.yaml` gets a zone, and its grid is loaded
+from `server/data/maps/mapNN.grid` — so adding a field map is a content change.
+
+A warp is a pad on the ground with a radius, a destination and a level gate
+(`warps.yaml`), which is how Metin2 joins its maps: you walk onto it. The
+crossing is checked against the position the server *accepted*, so a move the
+collision map or the speed budget refused cannot carry anyone through.
+
+The handoff is split deliberately. The zone decides that a warp happens and gets
+the player out of itself, on the tick, queued like every other thing that frees
+a slab slot. One goroutine off the tick then performs the arrival, because it
+needs a database read and a zone may not block on one — and because a single
+performer is what stops two zones ever holding the same character.
+
+**A crash mid-warp leaves the character on exactly one map.** `map_id` travels
+with `x`/`y` in the same progress snapshot — they are one fact, not two — and
+the snapshot is written at the destination before the entity leaves. The entity
+id changes across a warp, because it is a new slab slot on a new zone, so the
+client is sent a fresh `EnterWorld` and rebuilds its world around it.
+
+### The client gets the collision map, and draws terrain from it
+
+The server sends its collision grid — one attribute byte per tile, zlib'd and
+chunked across `MapData` frames — immediately **before** `EnterWorld`. The
+client needs a walkable path before it can honour a click-to-move, and it has no
+business reading the server's data directory.
+
+That one buffer pays for three things: `AStarGrid2D` pathfinding, the minimap,
+and the terrain's splat control map. So the map a player reads, the map they can
+walk on, and the ground they see are literally the same bytes.
+
+Terrain is **client-only**. The server's world is 2D and stays 2D; `cmd/mapgen`
+emits a heightmap beside the `.grid` as a client asset, generated from the same
+landmark constants, so the rock cluster is a mound because it is blocked and the
+river is a channel because it is water. What stops a player is something they
+can see. The server would behave identically if none of it existed.
+
+Handing the client the collision map tells a cheater where the walls are. That
+changes nothing: the server has always been the only authority on movement and
+still validates every `Move` against the collision byte and the speed budget.
 
 ### World representation
 
@@ -313,6 +395,14 @@ the broadcast path.
 Measured at 150 concurrent clients in a single zone on an M3 Max, spread across
 roughly 100 cells: **0.16 ms average tick, 10.1 ms worst case against a 50 ms
 budget, 41 MB RSS**, with ~1.45 M packets delivered over 45 s.
+
+Re-measured after Phase 3 added the collision-grid handshake: **0.17–0.23 ms
+average, 2.4 ms worst case, 47 MB RSS**, 920 k packets over 90 s, no failed
+connections. The interesting window is the one where all 150 clients arrive at
+once — it peaked at **0.56 ms**. The grid is deflated *and encoded into frames*
+once at zone construction and sent with `SendRaw`, so a login costs a queue push
+rather than a 262 KB re-encode on the zone goroutine; `Conn.Send` would have
+done the latter.
 
 ---
 

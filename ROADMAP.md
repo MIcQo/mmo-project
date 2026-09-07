@@ -47,27 +47,35 @@ removes it.
 | `bestWeapon` auto-equip on every pickup | `world/weapon.go` | Real equipment slots and an equip UI — **Phase 4** |
 | ~~The `Damage` packet carrying a *negative* value to mean regen or resurrection~~ | ~~`world/zone_combat.go` (`tickRegen`, `onRespawnReq`)~~ | **Done in Phase 1** — `VitalsUpdate` carries HP/SP and both maxima; `Damage` is always a hit |
 | ~~`RespawnReq.type` as a bare `u8` with `1 = town` in a comment~~ | ~~`schema/packets.yaml`~~ | **Done in Phase 1** — the schema has an `enums:` section and both codecs get named constants |
-| Code-built `Label` HUD, `_build_hud()` | `client/scripts/World.gd:156` | `.tscn` UI scenes: orbs, quickslots, grid inventory, minimap, chat — **Phase 3** |
-| `PlaneMesh` + grid shader for the ground | `client/scripts/World.gd:102` | Heightmap terrain with texture splatting — **Phase 3** |
+| ~~Code-built `Label` HUD, `_build_hud()`~~ | ~~`client/scripts/World.gd`~~ | **Done in Phase 3** — `scenes/ui/HUD.tscn` and friends, a `Theme`, orbs, minimap and a message log. The *grid* inventory is still a list and lands in **Phase 4**; chat is **Phase 7** |
+| ~~`PlaneMesh` + grid shader for the ground~~ | ~~`client/scripts/World.gd`~~ | **Done in Phase 3** — heightmap terrain with 4-layer splatting. The grid shader survives as the F1 debug overlay, on purpose |
 | `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
 | ~~Passwords sent in the clear over TCP~~ | ~~`game/game.go`, `net/conn.go`~~ | **Done in Phase 0** — the listener is TLS-only (`net/tls.go`) |
 
-### 1.3 The one structural hole
+### 1.3 The one structural hole — **half filled**
 
-**There is no zone lifecycle.** `zones map[int]*world.Zone` is built once at boot
-in `cmd/gameserver/main.go` and never mutated. There is no cross-zone handoff,
-no runtime zone creation, no zone teardown.
+**There was no zone lifecycle.** `zones map[int]*world.Zone` was built once at
+boot in `cmd/gameserver/main.go` and never mutated. `world.Registry` replaced it
+in Phase 6: maps come from content, warps hand players between them, and the
+progress snapshot carries the map so a crash mid-crossing lands on exactly one.
+
+What is still missing is the *dynamic* half — zones created and destroyed at
+runtime — which is what instanced dungeons and channels need.
 
 Everything in the back half of this roadmap sits on that one missing piece:
 
-- **Warps** between maps need handoff (leave zone A, flush state, enter zone B).
+- ~~**Warps** between maps need handoff (leave zone A, flush state, enter zone B).~~
+  **Done** — `world.Registry`, and a departure queued on the tick and performed
+  by one goroutine off it.
 - **Channels** need the same zone content instantiated more than once.
 - **Instanced dungeons** need zones created on demand and destroyed when empty.
 - **Guild land / boss instances** are the same thing again.
 
-It is the only genuinely new *architecture* in this document. Everything else is
-new systems inside an architecture that already fits them. It is scheduled at
-**Phase 6**, and nothing before it needs it — which is why it is not first.
+It was the only genuinely new *architecture* in this document. Everything else
+is new systems inside an architecture that already fits them. The static half
+landed early, out of order, because portals are what make a second map worth
+having; the three remaining rows all need the same thing, which is zones with a
+runtime lifetime.
 
 ---
 
@@ -212,7 +220,7 @@ as its HP falls. Breaking it rolls a drop table.
 | Content | `rank: metin` in `mobs.yaml` plus a wave schedule. | A `waves:` list on the `Mob` proto — `at_hp_pct`, `mob_vnum`, `count` — and `RankMetin`. Two stones ship: 2001 Metin of Sorrow (1200 HP, four rungs at 80/55/30/10, its own `metin_sorrow` drop table) and 2099 Cracked Metin, the e2e fixture. `validate()` gained nine rules, the load-bearing one being that a wave mob must have `move_speed > 0 && chase_range > 0` — without it `tickMobBrain`'s passive early-out leaves the wave standing where it spawned, and a field of statues reads as an AI bug rather than as bad content. Spawns are fixed points (`min == max` regions): a stone is a landmark. |
 | `world/entity.go` | `KindMetin = 4` on the wire. | A kind rather than a rank, because the client draws from `Spawn.kind` and because a stone has to stay out of `tickRegen` and the mob brain. `Entity` gained `nextWave` and `summons`. |
 | `world/zone_combat.go` | Threshold crossing and summoning. | `queueMetinWaves` walks the schedule and can cross several rungs in one hit, the structural twin of `awardExp` crossing several levels. `tick` has an explicit **empty** `case KindMetin:`: a stone that regenerated 1.5% of its maximum every three seconds would be unbreakable at low levels, and `TestAMetinDoesNotRegenerate` fails if anyone folds that arm into `KindMob`. `mobsInReach` became `targetsInReach` and collects stones too; `respawnMob` became `spawnFromSlot` and picks the kind from the rank. |
-| Deferred work | New. | Waves are **queued** in `applyDamage` and applied at the end of `tick()`, beside `expireGroundItems` and `tickRespawns`. `applyDamage` is reachable from inside `slab.Each` — a mob's own swing runs there — and `Slab.Each` forbids alloc and free from inside the walk. See [§5](#5-invariants-no-phase-may-break) 9. |
+| Deferred work | New. | Waves are **queued** in `applyDamage` and applied at the end of `tick()`, beside `expireGroundItems` and `tickRespawns`. `applyDamage` is reachable from inside `slab.Each` — a mob's own swing runs there — and `Slab.Each` forbids alloc and free from inside the walk. See [§5](#5-invariants-no-phase-may-break) 10. |
 | `world/aoi.go` | Nothing, as predicted. | The grid is kind-agnostic by construction; even the packet builders needed no arm, since a metin falls through to the generic `Spawn`. |
 | Schema | No new packet. | An `EntityKind` enum instead, so `Spawn.kind` stopped being a bare `u8` with a prose comment and the constants duplicated across `entity.go`, `EntityView.gd` and `World.gd` collapsed onto the generated ones. `TestMirroredConstantsAgree` pins the pair. No c2s packet and no new attacker-controlled field, so the phase needed **zone-actor-reviewer** but not **protocol-authority-reviewer**. |
 | Client | Procedural, not an asset. | A tapered obelisk from primitives that pulses, flashes when hit and shatters into debris. `tools/check_assets.py` requires the generic idle clips in every `.glb` under `assets/models/mobs`, and a rock has no animations at all — shipping one would break `make check-assets` for nothing. `World.gd` targets stones as well as mobs, or the stone would be unclickable. |
@@ -250,47 +258,61 @@ lootable.
 
 ---
 
-### Phase 3 — Client feel: input, camera, HUD, terrain
+### Phase 3 — Client feel: input, camera, HUD, terrain — **done**
 
-Everything a player perceives in the first ten seconds. Almost entirely
-client-side, and it can run in parallel with any server phase.
+Everything a player perceives in the first ten seconds. The roadmap called this
+"almost entirely client-side"; it was almost right. Click-to-move needs a
+walkable path, the client had no collision data, and the schema had no way to
+ship any — so the phase opened with a wire change, and earned an e2e assertion
+for it.
 
-**3a. Input** — Metin2 is click-to-move and hold-left-to-attack, not WASD.
+| Item | Detail | Landed as |
+|---|---|---|
+| Wire | The schema had no `bytes` type. | `Writer.Blob` / `Reader.Blob` in `protocol/codec.go`, and `bytes` in both `packetgen` emitters. The codec method is **Blob**, not Bytes: `Writer.Bytes()` already means "the frame so far", so `goScalar{"bytes": {..., "Bytes"}}` would not have compiled. Three deliberate differences from `String`, all because these blobs are map data and a short read is a *wrong map*: `Blob` sets a sticky error instead of truncating, `EncodeFrame` refuses the frame, and `Reader.Blob` **copies** — `take` returns a view into the per-connection read buffer that the next packet overwrites. `packetgen` also gained a startup check that the Go and GDScript scalar tables cover the same types; only the Go table was consulted by `checkField` and only the Go output is parse-checked, so a type added to one and not the other produced a compiling server and a `.gd` file of empty substitutions read out of the nil map. |
+| **3a** Input | Click-to-move, and the grid it needs. | `MapData` (opcode `0x0218`), sent **before** `EnterWorld` — the client reassembles it while still on character select, so the chunks carry their own `width`/`height` and the grid is state on the `Net` autoload rather than a signal payload, which would have fired into nothing. Built once in `NewZone` as finished frames, not packets: `Conn.Send` re-encodes on the *calling* goroutine, so pre-built packets would still have re-encoded 262 KB on the zone goroutine at every login. `AStarGrid2D` does the pathing with `DIAGONAL_MODE_AT_LEAST_ONE_WALKABLE` — see the gotcha below. WASD stays and always wins. |
+| **3b** Camera | Metin2's framing, not a debug camera's. | Further back (11 at −32°), aiming at chest height, tilting to nearly overhead, near limit out to 4. Eased zoom. The camera pulls in when terrain would occlude it, sampling along the ray rather than raycasting — the heights are already on the CPU. |
+| **3c** Terrain | Client-only, as predicted. | `cmd/mapgen` grows `-height-out`, a float32 field with the same magic-and-version header idiom as the `.grid`, generated from the **same landmark constants**: the rock cluster is a mound because it is blocked, the river a channel because it is water, the town flat because it is the safezone. A subdivided `PlaneMesh` displaced in the vertex shader; `Terrain.gd` samples the same floats for entity placement, so one source of truth for the ground. Four procedural splat layers keyed off slope, height and the collision grid. Procedural sky, distance fog, an eight-minute day/night cycle, a water plane, and a primitive town around the safezone. |
+| **3d** HUD | `.tscn` scenes, a `Theme`, orbs. | `HUD.tscn` plus `StatusWindow` and `RespawnDialog`, a `theme.tres` of procedural chrome, HP/SP orbs as a shader, eight quickslots wired to nothing (skills are Phase 5), a minimap built from the collision grid, a target frame, a message log, pooled floating damage numbers, a `GPUParticles3D` spark on every landed hit, and `Sfx.gd` — hit, pickup, level-up and a low ambient bed, all synthesised, as the level-up chime already was. None of the effects get an `ANIM_*` constant: `check_assets.py` requires every one of those to exist in every GLB, and an impact burst is not something a GLB carries. |
+| Acceptance | Two halves. | `TestTheCollisionGridArrivesBeforeEnterWorld` for the wire, and `make client-test` for everything Go cannot reach. |
 
-- Click-to-move needs a walkable path on the client. The client does not have
-  the collision grid: `map01.grid` lives in the server's data directory, and the
-  client should not be reading the server's files. Send it once at enter.
-- **`schema/packets.yaml` has no `bytes` type.** Adding a length-prefixed byte
-  array to `tools/packetgen/main.go` (both emitters) is a prerequisite for this,
-  and for anything else that ships a blob. 512×512 raw is 262 KB — send it
-  compressed, in chunks, before `EnterWorld`.
-- Keep WASD. It costs nothing and its debug value is real.
+**The compression pairing, which nothing in the repo could have told us.** Go's
+`compress/flate` writes a *raw* deflate stream; Godot's `COMPRESSION_DEFLATE`
+runs zlib at windowBits 15 and wants the header and the adler32. Handed a raw
+stream it returns an empty array and no error the client can distinguish from an
+empty map. Every Go test passed against a stream no client could read, because
+`compress/flate` round-trips its own output perfectly. The server uses
+`compress/zlib` now, `TestTheStreamIsZlibWrapped` checks the header bytes, and
+the Godot smoke test is the only thing that proves the two inflaters agree.
 
-**3b. Camera and world** — the orbit camera already has the right *shape*; it
-needs Metin2's height, pitch limits and zoom feel.
+**The gotcha this phase hit, which the roadmap did not predict.**
+`AStarGrid2D`'s default diagonal mode cuts the corner between two solid tiles.
+Both endpoints of that step are walkable so the path looks legal — but movement
+is sent at 10 Hz in sub-tile increments, and an intermediate position lands
+inside the wall. `MoveCorrect`, path cancelled, re-path into the same corner. It
+is position-dependent and reads as lag rather than as a bug, which is
+[§5](#5-invariants-no-phase-may-break) 3 in a new costume: a radius or a step
+that is *usually* fine.
 
-**3c. Terrain** — **this is a client-only change, and saying so de-risks it.**
-The server's world is 2D and stays 2D: `map01.grid` is one attribute byte per
-tile, collision is 2D, and nothing about a heightmap changes either. The client
-samples a heightmap for render Y only. `cmd/mapgen` grows a second output (the
-heightmap) that ships with the client as an asset.
+**Two things kept rather than replaced.** The tile-grid shader existed so a
+`MoveCorrect` was "visibly explainable rather than mysterious", and terrain took
+that away — so it moved onto the F1 overlay and now displaces with the same
+heightmap. And WASD stays, because its debug value is real.
 
-- Heightmap terrain mesh, 4-layer texture splatting, a water plane at a fixed
-  height, distance fog, day/night lighting.
-- Environment props, and a town worth standing in around the safezone.
+**Where `Attrs()` ended up.** `CollisionMap.Attrs()` returns a copy, so no
+caller can edit the live map by accident. That does **not** make the grid
+immutable: `SetAttr` after a zone has packed its chunks desynchronises every
+connected client silently, and the symptom is a client walking into an invisible
+wall. Nothing outside `cmd/mapgen` writes to a map today; anything that ever
+needs to must rebuild `Zone.mapFrames` in the same change.
 
-**3d. HUD** — replace `_build_hud()` entirely with `.tscn` scenes: bottom bar
-with HP/SP orbs, quickslot row, chat box bottom-left, minimap top-right, target
-frame with the target's HP, floating damage numbers, hit VFX, level-up aura, BGM
-and hit sounds.
-
-**Acceptance:** not e2e-shaped. Add a headless Godot smoke test
-(`make client-test`) that boots the world scene against a live server and asserts
-the HUD nodes exist and the local player receives a spawn — cheap insurance
-against a UI refactor silently breaking the scene tree, in the same spirit as
-`make check-assets`.
-
----
+**Acceptance:** `TestTheCollisionGridArrivesBeforeEnterWorld` asserts the chunks
+arrive ahead of `EnterWorld`, that the reassembled and inflated payload equals
+`map01.grid` byte for byte, and that spawn, the rock cluster and the river are
+what the client was told. `make client-test` boots the real client headless
+against a live server and asserts the grid inflated on the Godot side, the
+landmarks are where they should be, the terrain and HUD nodes exist, and the
+level and HP orb are actually *populated* — an existence check would pass
+against a HUD nothing ever reaches.
 
 ### Phase 4 — Economy: Yang, equipment, the item grid, NPCs, refinement
 
@@ -382,29 +404,46 @@ inside the radius and none outside it; assert the cooldown refuses a second cast
 
 ---
 
-### Phase 6 — Zone lifecycle: warps, channels, dungeons
+### Phase 6 — Zone lifecycle: warps, channels, dungeons — **half done**
 
 The structural piece. Everything after this depends on it.
 
-- **A zone registry** that creates and destroys zones at runtime, replacing the
-  fixed `zones map[int]*world.Zone`.
-- **Cross-zone handoff.** The session layer owns the transition: the player is
-  removed from zone A, their state is **flushed synchronously** — a warp is not a
-  lossy checkpoint, and losing 30 seconds of position across a warp is losing the
-  warp — and then submitted to zone B as a `CmdEnter`. The player's entity ID
-  changes, so the client is told (`s2c Warp` followed by a fresh `EnterWorld`).
-- **Warp points** as content, and teleporter NPCs.
-- **Instanced dungeons:** zones created on demand keyed by party, destroyed when
-  empty or on a timer.
-- **Channels:** the same map content instantiated more than once. Single-process
-  first; multi-process is Phase 10.
+**Done: the registry and the handoff.** The fixed `zones map[int]*world.Zone`,
+built once in `main` and never mutated — "the one structural hole" — is now
+`world.Registry`. The set of maps comes from content: `LoadRegistry` reads every
+map id named in `spawns.yaml` and `warps.yaml`, loads `mapNN.grid` for each, and
+checks both ends of every warp against the collision maps. Adding a field map is
+a content change.
 
-**Acceptance (e2e):** walk into a warp; assert `EnterWorld` for the new map;
-assert entities from the old map are gone and the new map's mobs arrive;
-`kill -9` mid-warp and assert the character is on exactly one of the two maps
-with no duplicated inventory.
+| Item | Detail | Landed as |
+|---|---|---|
+| Content | Two maps, and portals between them. | `cmd/mapgen` became data-driven (`maps.go`): one `mapDef` produces both the grid and the heightmap, so a blocked circle is a mound and a water band is a channel on *any* map. **map02, the highlands** — a mountain massif across the middle, a lake with a ford, a corner safezone. Its own mobs (Highland Revenant, Marauder, and a Metin of Stone whose waves are Revenants). `warps.yaml` is a pad, a radius and a destination, validated at boot. |
+| Handoff | The zone decides, the session layer performs. | A warp is checked against the position the server *accepted*, never what the packet asked for. The departure is **queued and drained at the end of `tick()`** beside the other deferred work, because it frees a slab slot. By the time the request is posted the entity is gone from the origin zone, so there is no window where a character is on two maps. |
+| Durability | The map travels with the position. | `db.CharacterProgress` gained `MapID`, written in the same `UPDATE` as x/y — they are one fact. The snapshot is taken **at the destination** before the entity leaves, and `removeEntity` skips its usual logout save for a warping entity: writing again would carry a newer version with the origin map's id and undo the crossing. A crash mid-warp therefore lands the character on exactly one map, at coordinates that belong to it. |
+| Progression | Carried live, not re-read. | The row can lag the zone by a checkpoint interval, so a handoff that re-read it would roll back whatever was earned since — the same reason a reconnect carries the evicted entity's state over. Inventory *is* re-read, because items are owned by the character rather than by the map and the rows are authoritative. |
+| Concurrency | One goroutine performs every transition. | `game.runWarps` drains a buffered channel every zone writes to. It is off the tick because arriving needs a database read, and it is single because that is what stops two zones holding one character. `session.mapID` became an `atomic.Int64`: it is the one session field a second goroutine touches, and it is read on every forwarded packet. |
+| Gate | Level, checked server-side. | Metin2 gates its maps by level and so does this. Checked on the zone goroutine against the level the zone believes, never against anything the client said, and refused *once* rather than ten times a second for as long as someone stands on the pad. |
+| Client | A second `EnterWorld` builds a second world. | It is handled by `Main` now, not by the character-select screen that used to own it and is freed long before a warp happens. The old world is freed with it, which is what drops the previous map's entities, terrain and navigation graph. |
 
----
+**The gotcha, which the acceptance test found:** a character whose stored
+position is *on* a pad has to cross on arrival. Warps were checked only on
+movement, so anyone who logged out standing on one was stuck: their first step
+took them off it, and stepping back on was the only way through.
+
+**Still to do:** warp points as clickable content rather than pads underfoot,
+teleporter NPCs (they are the same content read from a dialog, and want Phase
+4e's NPCs), instanced dungeons created on demand per party, and channels. The
+registry is where all four go — it is a type rather than a map precisely because
+those need a lock and a lifetime, and callers already go through a method.
+
+**Acceptance (e2e):** `TestWalkingIntoAWarpCrossesToTheOtherMap` — the level
+gate refuses and no crossing happens; levelled up, the same pad sends
+`EnterWorld` for the new map with a **new entity id**; the highlands' own grid
+and mobs arrive and nothing from the starter field follows; the row says the new
+map before anything else is asserted; then `kill -9`, restart, and the character
+is still on the map they warped to, at the coordinates they arrived at, exactly
+once. `make client-test` crosses the same warp with a real client and asserts
+the grid, terrain and navigation graph all belong to the new map.
 
 ### Phase 7 — Social: chat, party, guild, trade, private shops
 
@@ -461,9 +500,9 @@ right signal — nobody is watching it), backup and restore, and a real deploy.
 Phase 0  Hardening ──────────────┐
 Phase 1  Progression ────────────┼──> Phase 4  Economy ──> Phase 5  Skills ──┐
 Phase 2  Metin stones (done) ────┤                                           │
-Phase 3  Client feel ────────────┘                                           │
+Phase 3  Client feel (done) ─────┘                                           │
                                                                              │
-Phase 6  Zone lifecycle ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
+Phase 6  Lifecycle (warps) ──> Phase 7  Social ──> Phase 8  PvP <───────────────┘
                         └──> Phase 9  Content ──> Phase 10  Ops
 ```
 
@@ -503,18 +542,23 @@ The things a future implementer is most likely to get silently wrong.
    in the same literal, not in each caller. `TestSlabAllocHandsOutNoSpawnSlot`
    pins it — the Phase 2 version of this rule said summons must set it
    themselves, which was the wrong place for it.
-8. **Every phase lands with an e2e assertion.** This repo's culture is
+8. **Anything shared between the Go server and the Godot client that Go alone
+   can round-trip is not proven by a Go test.** Compression is the worked
+   example: `compress/flate` decoded its own output perfectly while no client
+   could read a byte of it. A format both sides must agree on needs an assertion
+   that runs *in Godot* — `make client-test` is where that goes.
+9. **Every phase lands with an e2e assertion.** This repo's culture is
    verification-first, and the acceptance criteria above are the roadmap's actual
    definition of done.
-9. **`applyDamage` may not allocate or free a slab slot.** It is reachable from
-   inside `slab.Each` — a mob's own swing runs on the tick — and `Slab.Each`
-   forbids both from inside the walk. Work that needs either is queued on the
-   zone (`pendingWaves`, `pendingDespawns`) and drained at the end of `tick()`
-   beside `expireGroundItems` and `tickRespawns`. Phase 5's AoE skills add a
-   caller here and inherit the rule. Keeping `applyDamage` free of scratch
-   buffers is the other half: `onAttack` iterates `z.idsBuf` while calling it,
-   and anything that re-ran `targetsInReach` would overwrite entries the loop
-   had not reached yet.
+10. **`applyDamage` may not allocate or free a slab slot.** It is reachable from
+    inside `slab.Each` — a mob's own swing runs on the tick — and `Slab.Each`
+    forbids both from inside the walk. Work that needs either is queued on the
+    zone (`pendingWaves`, `pendingDespawns`) and drained at the end of `tick()`
+    beside `expireGroundItems` and `tickRespawns`. Phase 5's AoE skills add a
+    caller here and inherit the rule. Keeping `applyDamage` free of scratch
+    buffers is the other half: `onAttack` iterates `z.idsBuf` while calling it,
+    and anything that re-ran `targetsInReach` would overwrite entries the loop
+    had not reached yet.
 
 ---
 

@@ -37,6 +37,7 @@ const OP_LEVEL_UP := 0x0215
 const OP_VITALS_UPDATE := 0x0216
 const OP_STATUS_UPDATE := 0x0217
 const OP_SERVER_ERROR := 0x0211
+const OP_MAP_DATA := 0x0218
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -73,6 +74,7 @@ const OPCODE_NAME := {
 	0x0216: "VitalsUpdate",
 	0x0217: "StatusUpdate",
 	0x0211: "ServerError",
+	0x0218: "MapData",
 }
 
 # RespawnType
@@ -91,6 +93,11 @@ const ENTITY_KIND_MOB := 2
 const ENTITY_KIND_GROUND := 3
 const ENTITY_KIND_METIN := 4
 
+# TileAttr
+const TILE_ATTR_BLOCKED := 1
+const TILE_ATTR_WATER := 2
+const TILE_ATTR_SAFEZONE := 4
+
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
 	w.put_u16(bytes.size())
@@ -104,6 +111,20 @@ static func _get_string(r: StreamPeerBuffer) -> String:
 	if res[0] != OK:
 		return ""
 	return (res[1] as PackedByteArray).get_string_from_utf8()
+
+static func _put_bytes(w: StreamPeerBuffer, b: PackedByteArray) -> void:
+	w.put_u16(b.size())
+	if b.size() > 0:
+		w.put_data(b)
+
+static func _get_bytes(r: StreamPeerBuffer) -> PackedByteArray:
+	var n := r.get_u16()
+	if n == 0:
+		return PackedByteArray()
+	var res := r.get_data(n)
+	if res[0] != OK:
+		return PackedByteArray()
+	return res[1] as PackedByteArray
 
 class CharSummary extends RefCounted:
 	var id: int = 0
@@ -819,6 +840,37 @@ class ServerError extends RefCounted:
 		code = r.get_u16()
 		message = Packets._get_string(r)
 
+class MapData extends RefCounted:
+	const OPCODE := 0x0218
+	var map_id: int = 0
+	var width: int = 0
+	var height: int = 0
+	var chunk: int = 0
+	var chunk_count: int = 0
+	var total_len: int = 0
+	var data: PackedByteArray = PackedByteArray()
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(map_id)
+		w.put_u16(width)
+		w.put_u16(height)
+		w.put_u16(chunk)
+		w.put_u16(chunk_count)
+		w.put_u32(total_len)
+		Packets._put_bytes(w, data)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		map_id = r.get_u16()
+		width = r.get_u16()
+		height = r.get_u16()
+		chunk = r.get_u16()
+		chunk_count = r.get_u16()
+		total_len = r.get_u32()
+		data = Packets._get_bytes(r)
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -888,4 +940,6 @@ static func new_by_opcode(op: int):
 		return Packets.StatusUpdate.new()
 	elif op == 0x0211:
 		return Packets.ServerError.new()
+	elif op == 0x0218:
+		return Packets.MapData.new()
 	return null

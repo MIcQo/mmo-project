@@ -6,8 +6,15 @@ description: Add or change game content — items, mobs, drop tables, spawns, th
 # Adding content
 
 Content lives in `server/data/protos/`: `items.yaml`, `mobs.yaml`,
-`drops.yaml`, `spawns.yaml`, `levels.yaml`, `classes.yaml`. They load into an
-immutable `gamedata.Set` published behind an `atomic.Pointer`.
+`drops.yaml`, `spawns.yaml`, `warps.yaml`, `levels.yaml`, `classes.yaml`. They
+load into an immutable `gamedata.Set` published behind an `atomic.Pointer`.
+
+**Which maps exist is content too.** `world.LoadRegistry` builds a zone for
+every map id named in `spawns.yaml` or `warps.yaml`, and loads
+`server/data/maps/mapNN.grid` for it. A new map therefore needs three things in
+one change: a `mapDef` in `server/cmd/mapgen/maps.go` (which produces both the
+collision grid and the client's heightmap), spawns for it, and a warp to reach
+it. `make seed` regenerates the grids and heightmaps.
 
 Everything here is validated at **load time** by `gamedata.Set.validate()`. A
 dangling reference fails at boot, not at the moment something dies. That is the
@@ -180,6 +187,41 @@ someone else's aggro range is fighting two things at once.
 - Mob instances are never persisted. They are recreated from this file on every
   boot, which is why a restart repopulates the world.
 
+## Warps
+
+A warp is a pad you walk onto: a circle on one map and a fixed point on another.
+
+```yaml
+- id: field_to_highlands
+  map_id: 1
+  x: 176.0
+  y: 176.0
+  radius: 2.5
+  target_map: 2
+  target_x: 80.0
+  target_y: 64.0
+  min_level: 3
+```
+
+Validated in two places, because neither half can see the other:
+
+- `gamedata.validateWarps` checks the shape — a unique id, a radius that is
+  positive and no wider than `MaxAggroRange`, a destination that is a different
+  map and one with spawns.
+- `world.Registry.validateWarps` checks it against the **collision maps**: both
+  the pad and the landing point must be walkable, and a warp may not land inside
+  another pad, which would bounce the player straight back.
+
+Write both legs. A one-way warp loads and is almost never what anyone meant.
+
+Two things worth knowing when placing one:
+
+- The landing point wants to be **outside the ring of huts** the client draws
+  around a safezone (radius ~16), or the player arrives inside a building.
+- Mobs near the landing point should be a short walk away rather than in aggro
+  range of it. Arriving inside a pack that aggros on sight gives a player no
+  moment to work out where they are.
+
 ## Levels and classes
 
 `levels.yaml` is the experience table: one row per level, the `exp` a character
@@ -243,6 +285,10 @@ depends on for its kill → drop → loot → restart sequence.
 - [ ] `cursed`/`boss` have positive `aggro_range`, `move_speed`, `chase_range`
 - [ ] `aggro_range` ≤ 8
 - [ ] Spawn region non-inverted and on walkable ground
+- [ ] Warps written in pairs; both pad and landing walkable; landing not inside
+      another pad, and outside the town ring at a safezone
+- [ ] New map? `mapDef` in `cmd/mapgen/maps.go`, spawns, a warp to reach it, and
+      `make seed` rerun
 - [ ] Levels contiguous from 1, cap row last, `exp > 0` below the cap
 - [ ] Exactly four classes, ids 0..3, positive bases, positive `div`
 - [ ] New field? Its rule added to `gamedata.Set.validate()`

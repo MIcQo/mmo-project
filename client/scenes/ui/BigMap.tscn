@@ -1,0 +1,32 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/BigMap.gd" id="1_bigmap"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="BigMap" type="Control"]
+visible = false
+custom_minimum_size = Vector2(380, 420)
+offset_right = 380.0
+offset_bottom = 420.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_bigmap")
+window_title = "World Map"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="View" type="TextureRect" parent="Body/Box"]
+custom_minimum_size = Vector2(352, 352)
+layout_mode = 2
+size_flags_vertical = 3
+expand_mode = 1
+stretch_mode = 5
+
+[node name="Footer" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "-"
+horizontal_alignment = 1

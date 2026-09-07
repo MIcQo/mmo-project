@@ -156,6 +156,11 @@ func SaveCharacterState(ctx context.Context, pool *pgxpool.Pool, s CharacterStat
 type CharacterProgress struct {
 	CharID  int64
 	Version int64
+	// MapID travels with the position because a warp changes both at once. A
+	// snapshot that wrote the new coordinates against the old map would put the
+	// character at highland coordinates on the starter field after a crash --
+	// the two are one fact, not two.
+	MapID   int
 	X, Y    float32
 	Level   int
 	Exp     int64
@@ -182,6 +187,7 @@ type CharacterProgress struct {
 func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterProgress) (applied bool, rowVersion int64, err error) {
 	tag, err := pool.Exec(ctx, `
 		UPDATE characters SET
+			map_id = $16,
 			x = $3, y = $4,
 			level = $5,
 			exp = CASE WHEN level = $5 THEN GREATEST(exp, $6) ELSE $6 END,
@@ -192,7 +198,7 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 		WHERE id = $1 AND progress_version < $2`,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
-		p.MaxHP, p.MaxSP, p.HP, p.SP)
+		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID)
 	if err != nil {
 		return false, 0, err
 	}

@@ -109,6 +109,41 @@ settled zone allocates nothing, and both re-resolve their `EntityID`s rather
 than holding pointers across the gap -- a slot freed in between comes back as
 `nil` instead of as a stranger.
 
+## Warps, and the two goroutines that share a session
+
+`world.Registry` owns the zones; `s.zones` is not a map any more. Look a zone up
+with `Get(mapID)`, which returns nil rather than a comma-ok pair.
+
+A warp is the one place a player crosses between zones, and it is split in two
+on purpose:
+
+- **The zone decides.** `warpAt` is checked against the position `onMove` just
+  *accepted* — never against the packet — and against the level the zone
+  believes. The departure is queued and drained at the end of `tick()` beside
+  the waves and the despawns, because `removeEntity` frees a slab slot.
+- **One goroutine performs.** `game.runWarps` drains a buffered channel every
+  zone writes to. It is off the tick because arriving reads inventory from
+  Postgres, and it is *single* because that is what stops two zones holding one
+  character.
+
+Three rules that are easy to break:
+
+1. **`map_id` travels with `x`/`y`.** They are one fact. `saveProgressTo` writes
+   the snapshot against the **destination** map before the entity leaves, and
+   `removeEntity` skips its usual logout save when `e.warping` — writing again
+   would carry a newer version with the origin map's id and silently undo the
+   crossing.
+2. **`session.mapID` is atomic.** It is the only field in `session` a second
+   goroutine touches; everything else belongs to that connection's read
+   goroutine and needs no synchronisation. Do not add a second shared field
+   without deciding how it is synchronised.
+3. **A warp is queued once.** `e.warping` gates it, because a player standing on
+   a pad sends ten movement packets a second. The level refusal is gated
+   separately by `e.warpRefusedFor`, for the same reason.
+
+Warps are checked on `onEnter` as well as on movement: a character whose stored
+position is on a pad has to cross on arrival, or logging out on one strands them.
+
 ## Entity identity
 
 `EntityID` packs a slab index with a generation counter, so an ID captured

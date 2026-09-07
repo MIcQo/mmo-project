@@ -7,7 +7,11 @@
 #   server/internal/protocol/packets_gen.go   (Go)
 #   client/scripts/net/Packets.gd             (GDScript)
 #
-# Scalar types: u8 u16 u32 u64 i16 i32 i64 f32 bool string
+# Scalar types: u8 u16 u32 u64 i16 i32 i64 f32 bool string bytes
+# `bytes` is a u16-length-prefixed blob (Go []byte, GDScript
+# PackedByteArray). Like every field it lives inside one frame, so a
+# payload larger than MaxFrameSize must be chunked by its sender rather
+# than handed to one packet -- see MapData.
 # `array: <StructName>` is a u16-length-prefixed list of a struct declared below.
 # `enum: <EnumName>` on a u8 field ties it to one of the enums declared below.
 # It changes nothing on the wire; both codecs get named constants for the values
@@ -37,6 +41,17 @@ enums:
       {name: mob, value: 2},
       {name: ground, value: 3},
       {name: metin, value: 4}]}
+
+  # The attribute bits in one tile of the collision grid MapData ships, mirroring
+  # world.AttrBlocked / AttrWater / AttrSafezone. Unlike the enums above this is
+  # a *bit mask*: a river tile is blocked|water = 3, so `TileAttrName` is a name
+  # table and emphatically not a validity check. Nothing puts it on the wire as a
+  # field -- it is declared here so the client stops hand-copying the constants,
+  # and world.TestMirroredConstantsAgree pins the pair.
+  - {name: TileAttr, values: [
+      {name: blocked, value: 1},
+      {name: water, value: 2},
+      {name: safezone, value: 4}]}
 
 structs:
   CharSummary:
@@ -269,3 +284,25 @@ packets:
   - {name: ServerError, opcode: 0x0211, dir: s2c, fields: [
       {name: code, type: u16},
       {name: message, type: string}]}
+
+  # The zone's collision grid: one attribute byte per tile, deflated once at
+  # zone construction and split across as many frames as it takes. Sent
+  # immediately BEFORE EnterWorld, because the client needs a walkable path
+  # before it can accept a click-to-move, and reassembly has to be finished by
+  # the time the world scene exists.
+  #
+  # width/height ride on the packet rather than being read from EnterWorld,
+  # which has not arrived yet. total_len is the *uncompressed* byte count, which
+  # is what Godot's PackedByteArray.decompress requires; it always equals
+  # width*height and world.TestMapChunksRoundTrip pins that.
+  #
+  # data is the chunk of the deflate stream, not of the grid: the client
+  # concatenates every chunk in order and inflates once.
+  - {name: MapData, opcode: 0x0218, dir: s2c, fields: [
+      {name: map_id, type: u16},
+      {name: width, type: u16},
+      {name: height, type: u16},
+      {name: chunk, type: u16},
+      {name: chunk_count, type: u16},
+      {name: total_len, type: u32},
+      {name: data, type: bytes}]}

@@ -39,6 +39,12 @@ signal ground_item_removed(ground_id: int)
 signal inventory_received(slots: Array)
 signal item_added(pkt)
 
+# Emitted once the whole collision grid has arrived and inflated. Nothing has
+# to listen: the grid is state on this singleton, not an event, because it
+# arrives before the world scene that would consume it exists. The signal is
+# for anything already alive that wants to react, such as a loading screen.
+signal map_grid_ready(width: int, height: int)
+
 signal server_error(code: int, message: String)
 signal latency_updated(rtt_ms: int)
 
@@ -75,9 +81,35 @@ var _ping_accum := 0.0
 var rtt_ms := 0
 var self_entity_id := 0
 
+# The zone's collision grid: one attribute byte per tile, row major, indexed
+# `y * map_width + x`. Test a tile with the TILE_ATTR_* constants.
+#
+# This is deliberately state on the autoload rather than a signal payload. The
+# server sends it immediately *before* EnterWorld, which is while the client is
+# still on the character-select screen -- World.gd does not exist yet, and a
+# signal emitted with no listener is thrown away silently. World reads it in
+# _ready instead.
+#
+# Empty until the last chunk lands, and empty again after a disconnect: a stale
+# grid from a previous session is worse than none, because pathing would look
+# like it worked.
+var map_attrs := PackedByteArray()
+var map_width := 0
+var map_height := 0
+var map_id := 0
+
+# Reassembly scratch. _map_stream accumulates the deflate stream across chunks;
+# _map_next is the chunk index expected next, so an out-of-order or duplicated
+# chunk is dropped rather than silently corrupting the grid.
+var _map_stream := PackedByteArray()
+var _map_next := 0
+var _map_expected := 0
+var _map_total_len := 0
+
 
 func connect_to_server(host: String = DEFAULT_HOST, port: int = DEFAULT_PORT) -> void:
 	_rx.clear()
+	_clear_map()
 	_wrapped = false
 	_was_connected = false
 	_tls_status = StreamPeerTLS.STATUS_DISCONNECTED
@@ -100,6 +132,7 @@ func disconnect_from_server() -> void:
 	_was_connected = false
 	_tls_status = StreamPeerTLS.STATUS_DISCONNECTED
 	self_entity_id = 0
+	_clear_map()
 
 
 func is_online() -> bool:
@@ -238,6 +271,8 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			char_list.emit(pkt.chars)
 		Packets.OP_CREATE_CHARACTER_RESULT:
 			create_character_result.emit(pkt.ok, pkt.reason)
+		Packets.OP_MAP_DATA:
+			_absorb_map_chunk(pkt)
 		Packets.OP_ENTER_WORLD:
 			self_entity_id = pkt.self_id
 			entered_world.emit(pkt)
@@ -278,3 +313,80 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			latency_updated.emit(rtt_ms)
 		Packets.OP_SERVER_ERROR:
 			server_error.emit(pkt.code, pkt.message)
+
+
+# ---------------------------------------------------------------- collision grid
+
+func _clear_map() -> void:
+	map_attrs = PackedByteArray()
+	map_width = 0
+	map_height = 0
+	map_id = 0
+	_map_stream = PackedByteArray()
+	_map_next = 0
+	_map_expected = 0
+	_map_total_len = 0
+
+
+# _absorb_map_chunk reassembles the deflate stream and inflates it once the last
+# chunk lands. The chunks carry the map dimensions themselves rather than
+# borrowing them from EnterWorld, which has not arrived yet.
+func _absorb_map_chunk(pkt) -> void:
+	if pkt.chunk == 0:
+		# A first chunk always restarts reassembly. Anything half-received was
+		# from a session that is not coming back.
+		_map_stream = PackedByteArray()
+		_map_next = 0
+		_map_expected = pkt.chunk_count
+		_map_total_len = pkt.total_len
+		map_width = pkt.width
+		map_height = pkt.height
+		map_id = pkt.map_id
+	elif pkt.chunk != _map_next or _map_expected == 0:
+		push_warning("NetClient: map chunk %d arrived out of order (expected %d); discarding the grid"
+			% [pkt.chunk, _map_next])
+		_clear_map()
+		return
+
+	_map_stream.append_array(pkt.data)
+	_map_next += 1
+	if _map_next < _map_expected:
+		return
+
+	# COMPRESSION_DEFLATE is zlib at windowBits 15: it wants the zlib header and
+	# the adler32 trailer, which is why the server uses Go's compress/zlib and
+	# not compress/flate. Handed a raw deflate stream this returns an empty
+	# array and no error, which is indistinguishable from an empty map -- hence
+	# the size check below, and hence this being the assertion the headless
+	# client test exists for.
+	#
+	# The uncompressed size has to be supplied, and it is total_len. That is the
+	# only reason the field is on the wire.
+	var inflated := _map_stream.decompress(_map_total_len, FileAccess.COMPRESSION_DEFLATE)
+	_map_stream = PackedByteArray()
+	if inflated.size() != map_width * map_height:
+		push_warning("NetClient: the collision grid inflated to %d bytes, expected %d (%dx%d)"
+			% [inflated.size(), map_width * map_height, map_width, map_height])
+		_clear_map()
+		return
+
+	map_attrs = inflated
+	map_grid_ready.emit(map_width, map_height)
+
+
+# tile_attr returns the attribute byte for a tile, treating out of bounds and a
+# missing grid as blocked. That mirrors CollisionMap.AttrAt on the server, and it
+# is what lets callers skip the bounds check -- and what keeps a client with no
+# grid from pathing anywhere at all rather than pathing through walls.
+func tile_attr(tx: int, ty: int) -> int:
+	if map_attrs.is_empty() or tx < 0 or ty < 0 or tx >= map_width or ty >= map_height:
+		return Packets.TILE_ATTR_BLOCKED
+	return map_attrs[ty * map_width + tx]
+
+
+func tile_blocked(tx: int, ty: int) -> bool:
+	return (tile_attr(tx, ty) & Packets.TILE_ATTR_BLOCKED) != 0
+
+
+func has_map_grid() -> bool:
+	return not map_attrs.is_empty()

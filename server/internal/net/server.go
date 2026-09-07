@@ -100,24 +100,29 @@ var (
 	rateLimited atomic.Uint64
 	oversize    atomic.Uint64
 	queueFull   atomic.Uint64
+	// badDirection counts clients that sent a server-to-client opcode. Nothing
+	// legitimate does, so a non-zero value is somebody probing the protocol.
+	badDirection atomic.Uint64
 )
 
 // Metrics is a snapshot of connection-level counters. Every field is an atomic
 // read, so it is safe to gather from the metrics endpoint's goroutine.
 type Metrics struct {
-	Accepted    uint64 `json:"accepted"`
-	Active      int64  `json:"active"`
-	RateLimited uint64 `json:"rate_limited"`
-	Oversize    uint64 `json:"oversize_frames"`
-	QueueFull   uint64 `json:"outbound_queue_full"`
+	Accepted     uint64 `json:"accepted"`
+	Active       int64  `json:"active"`
+	RateLimited  uint64 `json:"rate_limited"`
+	Oversize     uint64 `json:"oversize_frames"`
+	QueueFull    uint64 `json:"outbound_queue_full"`
+	BadDirection uint64 `json:"wrong_direction_opcodes"`
 }
 
 func Snapshot() Metrics {
 	return Metrics{
-		Accepted:    accepted.Load(),
-		Active:      active.Load(),
-		RateLimited: rateLimited.Load(),
-		Oversize:    oversize.Load(),
-		QueueFull:   queueFull.Load(),
+		Accepted:     accepted.Load(),
+		Active:       active.Load(),
+		RateLimited:  rateLimited.Load(),
+		Oversize:     oversize.Load(),
+		QueueFull:    queueFull.Load(),
+		BadDirection: badDirection.Load(),
 	}
 }

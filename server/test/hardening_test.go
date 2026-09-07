@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"crypto/tls"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -144,6 +145,52 @@ func TestPacketRateCeilingDropsAFlood(t *testing.T) {
 		var ne net.Error
 		if errors.As(err, &ne) && ne.Timeout() {
 			t.Fatal("the connection survived a 5000-packet flood")
+		}
+		return // closed, as required
+	}
+}
+
+// A client has no business sending a server-to-client opcode. Before the
+// direction table existed, one decoded normally and was thrown away with a log
+// line in the session layer's default case -- which meant a probe could reach
+// the decoder and make it allocate a frame-sized buffer, up to the packet rate
+// ceiling, on nothing but a two-byte opcode.
+//
+// MapData is the sharpest example, because it is the packet that carries a
+// bytes field: decoding one allocates and copies its blob. The refusal happens
+// before the body is read at all now, and costs the prober its connection.
+func TestAServerToClientOpcodeDropsTheConnection(t *testing.T) {
+	srv := StartServer(t)
+
+	conn, err := tls.Dial("tcp", srv.Addr, &tls.Config{InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	// Hand-framed rather than encoded, because the point is a frame no client
+	// codec would ever produce: an s2c opcode with a plausible payload.
+	payload := make([]byte, 64)
+	frame := make([]byte, 0, protocol.HeaderSize+len(payload))
+	frame = binary.LittleEndian.AppendUint16(frame, uint16(len(payload)))
+	frame = binary.LittleEndian.AppendUint16(frame, protocol.OpMapData)
+	frame = append(frame, payload...)
+
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := conn.Write(frame); err != nil {
+		return // hung up before the write completed, which is also a refusal
+	}
+
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	buf := make([]byte, 1024)
+	for {
+		_, err := conn.Read(buf)
+		if err == nil {
+			continue
+		}
+		var ne net.Error
+		if errors.As(err, &ne) && ne.Timeout() {
+			t.Fatal("the connection survived a server-to-client opcode")
 		}
 		return // closed, as required
 	}

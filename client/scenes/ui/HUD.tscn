@@ -1,0 +1,216 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/Hud.gd" id="1_hud"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+[ext_resource type="Script" path="res://scripts/ui/Minimap.gd" id="3_minimap"]
+[ext_resource type="Script" path="res://scripts/ui/DamageNumbers.gd" id="4_damage"]
+[ext_resource type="Script" path="res://scripts/ui/ExpPearls.gd" id="5_pearls"]
+
+[node name="HUD" type="CanvasLayer"]
+script = ExtResource("1_hud")
+
+[node name="Root" type="Control" parent="."]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+theme = ExtResource("2_theme")
+
+[node name="DamageNumbers" type="Control" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("4_damage")
+
+[node name="TargetFrame" type="PanelContainer" parent="Root"]
+visible = false
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_right = 0.5
+offset_left = -110.0
+offset_top = 10.0
+offset_right = 110.0
+offset_bottom = 44.0
+grow_horizontal = 2
+
+[node name="Rows" type="VBoxContainer" parent="Root/TargetFrame"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="Name" type="Label" parent="Root/TargetFrame/Rows"]
+layout_mode = 2
+text = "Target"
+horizontal_alignment = 1
+
+[node name="Health" type="ProgressBar" parent="Root/TargetFrame/Rows"]
+custom_minimum_size = Vector2(0, 9)
+layout_mode = 2
+max_value = 1.0
+value = 1.0
+show_percentage = false
+
+[node name="Radar" type="Control" parent="Root"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -150.0
+offset_top = 12.0
+offset_right = -22.0
+offset_bottom = 140.0
+grow_horizontal = 0
+
+[node name="View" type="TextureRect" parent="Root/Radar"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+expand_mode = 1
+stretch_mode = 5
+script = ExtResource("3_minimap")
+
+[node name="SideButtons" type="VBoxContainer" parent="Root/Radar"]
+layout_mode = 1
+anchors_preset = 0
+offset_left = -20.0
+offset_right = -2.0
+offset_bottom = 60.0
+theme_override_constants/separation = 2
+
+[node name="Zoom" type="VBoxContainer" parent="Root/Radar"]
+layout_mode = 1
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = 2.0
+offset_top = -38.0
+offset_right = 20.0
+grow_horizontal = 0
+grow_vertical = 0
+theme_override_constants/separation = 2
+
+[node name="Server" type="Label" parent="Root"]
+layout_mode = 1
+anchors_preset = 1
+anchor_left = 1.0
+anchor_right = 1.0
+offset_left = -150.0
+offset_top = 142.0
+offset_right = -22.0
+offset_bottom = 158.0
+grow_horizontal = 0
+text = "-"
+horizontal_alignment = 1
+
+[node name="Vitals" type="VBoxContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 12.0
+offset_top = -64.0
+offset_right = 124.0
+offset_bottom = -25.0
+grow_vertical = 0
+theme_override_constants/separation = 2
+
+[node name="ExpPearls" type="HBoxContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 2
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_left = 132.0
+offset_top = -58.0
+offset_right = 248.0
+offset_bottom = -32.0
+grow_vertical = 0
+script = ExtResource("5_pearls")
+
+[node name="Quickslots" type="HBoxContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 7
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -148.0
+offset_top = -44.0
+offset_right = 148.0
+offset_bottom = -8.0
+grow_horizontal = 2
+grow_vertical = 0
+theme_override_constants/separation = 2
+
+[node name="WindowButtons" type="HBoxContainer" parent="Root"]
+layout_mode = 1
+anchors_preset = 3
+anchor_left = 1.0
+anchor_top = 1.0
+anchor_right = 1.0
+anchor_bottom = 1.0
+offset_left = -116.0
+offset_top = -32.0
+offset_right = -12.0
+offset_bottom = -8.0
+grow_horizontal = 0
+grow_vertical = 0
+theme_override_constants/separation = 2
+
+[node name="Fps" type="Label" parent="Root"]
+layout_mode = 1
+anchors_preset = 0
+offset_left = 10.0
+offset_top = 4.0
+offset_right = 90.0
+offset_bottom = 20.0
+theme_override_colors/font_color = Color(0.72, 0.92, 0.68, 1)
+text = "-- fps"
+
+[node name="Debug" type="Label" parent="Root"]
+visible = false
+layout_mode = 1
+anchors_preset = 0
+offset_left = 12.0
+offset_top = 24.0
+offset_right = 340.0
+offset_bottom = 262.0
+theme_override_colors/font_color = Color(0.68, 0.88, 1, 1)
+
+[node name="Help" type="PanelContainer" parent="Root"]
+visible = false
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -270.0
+offset_top = -120.0
+offset_right = 270.0
+offset_bottom = 120.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Text" type="Label" parent="Root/Help"]
+layout_mode = 2
+
+[node name="Windows" type="Control" parent="Root"]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2

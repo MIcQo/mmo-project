@@ -2,7 +2,7 @@ GODOT ?= $(shell command -v godot 2>/dev/null || echo /Applications/Godot.app/Co
 DB_URL ?= postgres://mmo:mmo@localhost:5433/mmo?sslmode=disable
 REDIS_ADDR ?= localhost:6380
 
-.PHONY: up down reset migrate seed gen run build test e2e client client2 loadtest check-assets fmt vet
+.PHONY: up down reset migrate seed gen run build test e2e client client-test client2 loadtest check-assets fmt vet
 
 up:
 	docker compose up -d
@@ -22,7 +22,9 @@ migrate:
 	cd server && go run ./cmd/gameserver -migrate-only
 
 seed:
-	cd server && go run ./cmd/mapgen -out data/maps/map01.grid
+	cd server && go run ./cmd/mapgen \
+		-grid-dir data/maps \
+		-height-dir ../client/assets/maps
 
 gen:
 	cd tools/packetgen && go run . \
@@ -55,6 +57,9 @@ loadtest: build
 
 client:
 	$(GODOT) --path client
+
+client-test: build
+	GODOT="$(GODOT)" tools/client_test.sh
 
 client2:
 	$(GODOT) --path client & sleep 2 && $(GODOT) --path client

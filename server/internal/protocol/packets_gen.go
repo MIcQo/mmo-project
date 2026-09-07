@@ -38,9 +38,30 @@ const (
 	OpVitalsUpdate          uint16 = 0x0216
 	OpStatusUpdate          uint16 = 0x0217
 	OpServerError           uint16 = 0x0211
+	OpMapData               uint16 = 0x0218
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
+// clientOpcodes is every opcode declared `dir: c2s`. The server refuses
+// anything else *before* decoding it: an s2c opcode arriving from a client
+// is not a packet, it is a probe, and decoding one would allocate for it.
+var clientOpcodes = map[uint16]bool{
+	OpCreateAccount:   true,
+	OpLogin:           true,
+	OpCharListReq:     true,
+	OpCreateCharacter: true,
+	OpCharSelect:      true,
+	OpMove:            true,
+	OpAttack:          true,
+	OpPickup:          true,
+	OpRespawnReq:      true,
+	OpAllocStatPoint:  true,
+	OpPing:            true,
+}
+
+// IsClientPacket reports whether op is one a client is allowed to send.
+func IsClientPacket(op uint16) bool { return clientOpcodes[op] }
+
 var OpcodeName = map[uint16]string{
 	OpCreateAccount:         "CreateAccount",
 	OpLogin:                 "Login",
@@ -76,6 +97,7 @@ var OpcodeName = map[uint16]string{
 	OpVitalsUpdate:          "VitalsUpdate",
 	OpStatusUpdate:          "StatusUpdate",
 	OpServerError:           "ServerError",
+	OpMapData:               "MapData",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -123,6 +145,21 @@ var EntityKindName = map[uint8]string{
 	EntityKindMob:    "mob",
 	EntityKindGround: "ground",
 	EntityKindMetin:  "metin",
+}
+
+// TileAttr values. Used by: (nothing yet).
+const (
+	TileAttrBlocked  uint8 = 1
+	TileAttrWater    uint8 = 2
+	TileAttrSafezone uint8 = 4
+)
+
+// TileAttrName maps a TileAttr value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var TileAttrName = map[uint8]string{
+	TileAttrBlocked:  "blocked",
+	TileAttrWater:    "water",
+	TileAttrSafezone: "safezone",
 }
 
 type CharSummary struct {
@@ -946,6 +983,40 @@ func (p *ServerError) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// MapData is sent server to client.
+type MapData struct {
+	MapID      uint16
+	Width      uint16
+	Height     uint16
+	Chunk      uint16
+	ChunkCount uint16
+	TotalLen   uint32
+	Data       []byte
+}
+
+func (p *MapData) Op() uint16 { return OpMapData }
+
+func (p *MapData) Encode(w *Writer) {
+	w.U16(p.MapID)
+	w.U16(p.Width)
+	w.U16(p.Height)
+	w.U16(p.Chunk)
+	w.U16(p.ChunkCount)
+	w.U32(p.TotalLen)
+	w.Blob(p.Data)
+}
+
+func (p *MapData) Decode(r *Reader) error {
+	p.MapID = r.U16()
+	p.Width = r.U16()
+	p.Height = r.U16()
+	p.Chunk = r.U16()
+	p.ChunkCount = r.U16()
+	p.TotalLen = r.U32()
+	p.Data = r.Blob()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -1017,6 +1088,8 @@ func NewByOpcode(op uint16) Packet {
 		return &StatusUpdate{}
 	case OpServerError:
 		return &ServerError{}
+	case OpMapData:
+		return &MapData{}
 	}
 	return nil
 }

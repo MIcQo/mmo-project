@@ -67,6 +67,9 @@ var goScalar = map[string][2]string{
 	"f32":    {"float32", "F32"},
 	"bool":   {"bool", "Bool"},
 	"string": {"string", "String"},
+	// bytes is a u16-length-prefixed blob. The codec method is Blob, not
+	// Bytes: Writer.Bytes() already means "the encoded frame so far".
+	"bytes": {"[]byte", "Blob"},
 }
 
 // gdScalar maps a schema type to (StreamPeerBuffer put, get, GDScript type, zero).
@@ -81,6 +84,26 @@ var gdScalar = map[string][4]string{
 	"f32":    {"put_float", "get_float", "float", "0.0"},
 	"bool":   {"put_u8", "get_u8", "bool", "false"},
 	"string": {"_put_string", "_get_string", "String", "\"\""},
+	"bytes":  {"_put_bytes", "_get_bytes", "PackedByteArray", "PackedByteArray()"},
+}
+
+// The two scalar tables must cover exactly the same set of schema types.
+// checkField consults only goScalar, and only the Go output is parse-checked
+// (format.Source in main); a type in one table and not the other therefore
+// yields a compiling server and a GDScript file full of empty substitutions
+// read out of the nil map -- silently broken, and the drift check in
+// `make test` only prints a note. Fail at startup instead.
+func init() {
+	for t := range goScalar {
+		if _, ok := gdScalar[t]; !ok {
+			fatal("scalar %q is in goScalar but missing from gdScalar", t)
+		}
+	}
+	for t := range gdScalar {
+		if _, ok := goScalar[t]; !ok {
+			fatal("scalar %q is in gdScalar but missing from goScalar", t)
+		}
+	}
 }
 
 func main() {
@@ -279,6 +302,23 @@ func genGo(s *Schema) []byte {
 	p("")
 
 	p("// OpcodeName maps an opcode to its schema name, for logging.")
+	// Direction is in the schema; without it on the Go side the server has no
+	// way to tell a packet a client may send from one only it may send.
+	p("// clientOpcodes is every opcode declared `dir: c2s`. The server refuses")
+	p("// anything else *before* decoding it: an s2c opcode arriving from a client")
+	p("// is not a packet, it is a probe, and decoding one would allocate for it.")
+	p("var clientOpcodes = map[uint16]bool{")
+	for _, pk := range s.Packets {
+		if pk.Dir == "c2s" {
+			p("\tOp%s: true,", pk.Name)
+		}
+	}
+	p("}")
+	p("")
+	p("// IsClientPacket reports whether op is one a client is allowed to send.")
+	p("func IsClientPacket(op uint16) bool { return clientOpcodes[op] }")
+	p("")
+
 	p("var OpcodeName = map[uint16]string{")
 	for _, pk := range s.Packets {
 		p("\tOp%s: %q,", pk.Name, pk.Name)
@@ -442,6 +482,20 @@ func genGD(s *Schema) []byte {
 	p("\t\treturn \"\"")
 	p("\treturn (res[1] as PackedByteArray).get_string_from_utf8()")
 	p("")
+	p("static func _put_bytes(w: StreamPeerBuffer, b: PackedByteArray) -> void:")
+	p("\tw.put_u16(b.size())")
+	p("\tif b.size() > 0:")
+	p("\t\tw.put_data(b)")
+	p("")
+	p("static func _get_bytes(r: StreamPeerBuffer) -> PackedByteArray:")
+	p("\tvar n := r.get_u16()")
+	p("\tif n == 0:")
+	p("\t\treturn PackedByteArray()")
+	p("\tvar res := r.get_data(n)")
+	p("\tif res[0] != OK:")
+	p("\t\treturn PackedByteArray()")
+	p("\treturn res[1] as PackedByteArray")
+	p("")
 
 	for _, name := range sortedStructNames(s) {
 		fields := s.Structs[name]
@@ -530,6 +584,8 @@ func gdPut(f Field, w, expr string) string {
 	switch f.Type {
 	case "string":
 		return fmt.Sprintf("Packets._put_string(%s, %s)", w, expr)
+	case "bytes":
+		return fmt.Sprintf("Packets._put_bytes(%s, %s)", w, expr)
 	case "bool":
 		return fmt.Sprintf("%s.put_u8(1 if %s else 0)", w, expr)
 	default:
@@ -541,6 +597,8 @@ func gdGet(f Field, r string) string {
 	switch f.Type {
 	case "string":
 		return fmt.Sprintf("Packets._get_string(%s)", r)
+	case "bytes":
+		return fmt.Sprintf("Packets._get_bytes(%s)", r)
 	case "bool":
 		return fmt.Sprintf("%s.get_u8() != 0", r)
 	default:

@@ -8,6 +8,9 @@ extends Node3D
 
 const EntityView := preload("res://scripts/EntityView.gd")
 const OrbitCamera := preload("res://scripts/OrbitCamera.gd")
+const Terrain := preload("res://scripts/Terrain.gd")
+const HudScene := preload("res://scenes/ui/HUD.tscn")
+const Sfx := preload("res://scripts/Sfx.gd")
 
 # Must match world.PlayerMoveSpeed on the server. Predicting faster than the
 # server allows produces constant rubber-banding.
@@ -54,36 +57,62 @@ var _send_accum := 0.0
 var _target_id := 0
 var _next_attack_time := 0.0
 
+# Click-to-move, the way the reference client does it: a single destination,
+# walked at in a straight line. WASD stays because its debug value is real.
+# The heightmap terrain, or null when the asset is missing or disagrees with
+# the map. Null is a supported state: the world falls back to a flat plane and
+# everything still plays.
+var _terrain: Node3D = null
+var _sun: DirectionalLight3D = null
+var _environment: Environment = null
+var _sky_material: ProceduralSkyMaterial = null
+# Starts mid-morning: the first thing a new player sees should be daylight.
+var _time_of_day := 0.16
+# The tile grid the ground used to be drawn with. It explained a MoveCorrect --
+# you could see the tile you were refused -- and terrain takes that away, so it
+# survives as a debug overlay on F1 rather than being deleted.
+var _tile_overlay: MeshInstance3D = null
+
+# Where the character is walking to, or null when it is not.
+var _move_target = null
+# True while the left button is held on open ground. The destination is re-read
+# from under the cursor every frame until release, which is what makes the
+# character follow the mouse.
+var _mouse_steering := false
+# Whether the collision grid is usable. Without it a click cannot be checked
+# against a wall before it is taken, so click-to-move is refused entirely.
+var _grid_ready := false
+# Held left mouse repeats the attack, which is the other half of the Metin2
+# idiom. It is set when the press lands on something attackable, not on any
+# press, so holding the button while walking does not swing at nothing.
+var _mouse_attacking := false
+var _tile_size := 1.0
+
 var _rig: Node3D
 var _camera: Camera3D
-var _inventory_label: Label
-var _debug_label: Label
-var _log_label: Label
-var _target_label: Label
+# The HUD scene. World owns the game and the HUD owns the chrome; everything
+# that crosses between them is a method call or a signal, so neither reaches
+# into the other's tree.
+var _hud: CanvasLayer = null
+var _sfx: Node = null
 var _inventory := {}          # slot -> {name, count}
-var _debug_visible := true
+# The debug overlay starts hidden. It was on by default when the world was a
+# grey plane and a few labels; over terrain and a real HUD it is chrome in front
+# of the game. F1 still brings it back, tile grid and all.
+var _debug_visible := false
 var _log_lines: Array[String] = []
 
-var _respawn_panel: Panel
-
-# Progression HUD: a code-built status window, an EXP bar and a procedural
-# level-up chime. Temporary, ahead of Phase 3's .tscn UI, and built the same
-# way as the rest of _build_hud so it goes when that goes.
-var _status_panel: Panel
-var _status_labels := {}        # key -> Label
-var _stat_buttons := {}         # stat type -> Button
-var _exp_bar: ProgressBar
-var _level_label: Label
-var _status = null              # the last StatusUpdate, or null before the first
+# The last StatusUpdate, or null before the first has arrived. The HUD shows
+# dashes until then; it never guesses a number the server has not sent.
+var _status = null
 var _sp := 0
 var _max_sp := 0
-var _chime: AudioStreamPlayer
 
-# The chime is synthesised: the client ships no audio assets, and an
-# AudioStreamGenerator needs none. Three rising notes, a short decay each.
-const CHIME_MIX_RATE := 22050.0
-const CHIME_NOTES := [523.25, 659.25, 783.99]
-const CHIME_NOTE_SECONDS := 0.15
+# How often the minimap redraws. It crops and stamps an Image, which is cheap
+# but not free, and a minimap that updates at 12 Hz is indistinguishable from
+# one that updates at 60.
+const MINIMAP_HZ := 12.0
+var _minimap_accum := 0.0
 
 
 func _ready() -> void:
@@ -91,12 +120,18 @@ func _ready() -> void:
 	_predicted = Vector2(enter_packet.x, enter_packet.y)
 	_last_correction = _predicted
 
+	_tile_size = enter_packet.tile_size
+	_build_terrain()
 	_build_ground(enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size)
+	_build_town()
 	_build_lighting()
+	_build_navigation()
 
 	_rig = OrbitCamera.new() as Node3D
 	add_child(_rig)
 	_camera = _rig.camera()
+	# The camera orbits into hills without this, and the view fills with grass.
+	_rig.terrain = _terrain
 
 	_build_hud()
 
@@ -127,205 +162,434 @@ func _ready() -> void:
 
 # ---------------------------------------------------------------- scene setup
 
+# _build_ground draws the flat plane when there is no terrain, and in either
+# case a tile grid lined up with the server's collision map.
+#
+# The grid used to be the ground. It is kept because it is what makes a
+# MoveCorrect explainable -- you can see the tile you were refused -- which
+# terrain otherwise takes away. It is off by default now and rides on F1 with
+# the rest of the debug overlay.
 func _build_ground(map_w: int, map_h: int, tile_size: float) -> void:
 	var width := map_w * tile_size
 	var depth := map_h * tile_size
 
+	if _terrain == null:
+		var flat := PlaneMesh.new()
+		flat.size = Vector2(width, depth)
+		var ground := MeshInstance3D.new()
+		ground.name = "FlatGround"
+		ground.mesh = flat
+		# PlaneMesh is centred on the origin; the server's grid starts at (0, 0).
+		ground.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+		var flat_mat := StandardMaterial3D.new()
+		flat_mat.albedo_color = Color(0.17, 0.21, 0.16)
+		flat_mat.roughness = 1.0
+		ground.material_override = flat_mat
+		add_child(ground)
+
 	var plane := PlaneMesh.new()
 	plane.size = Vector2(width, depth)
 
-	var ground := MeshInstance3D.new()
-	ground.mesh = plane
-	# PlaneMesh is centred on the origin; the server's grid starts at (0, 0).
-	ground.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+	var overlay := MeshInstance3D.new()
+	overlay.name = "TileOverlay"
+	overlay.mesh = plane
+	overlay.position = Vector3(width * 0.5, 0.0, depth * 0.5)
+	overlay.visible = _debug_visible
+	overlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 
-	# A grid lined up with the server's tiles, so a collision correction is
-	# visibly explainable rather than mysterious.
+	# The lines are drawn just above whatever ground is beneath them, sampled
+	# from the same heightmap the terrain shader displaces with, so the overlay
+	# lies on the hills instead of slicing through them.
 	var shader := Shader.new()
 	shader.code = """
 shader_type spatial;
-render_mode unshaded;
+render_mode unshaded, blend_mix, depth_draw_never, cull_disabled;
 uniform float tile_size = 1.0;
-uniform vec3 base_color : source_color = vec3(0.17, 0.21, 0.16);
-uniform vec3 line_color : source_color = vec3(0.27, 0.33, 0.26);
+uniform sampler2D height_tex : filter_linear, repeat_disable;
+uniform bool has_height = false;
+uniform vec2 map_extent = vec2(512.0, 512.0);
+uniform vec3 line_color : source_color = vec3(0.45, 0.85, 0.55);
+
+varying vec3 v_world;
+
+void vertex() {
+	if (has_height) {
+		vec2 uv = VERTEX.xz / map_extent + 0.5;
+		VERTEX.y = texture(height_tex, uv).r;
+	}
+	VERTEX.y += 0.02;
+	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
 
 void fragment() {
-	vec2 world_xz = (INV_VIEW_MATRIX * vec4(VERTEX, 1.0)).xz;
-	vec2 cell = fract(world_xz / tile_size);
+	vec2 cell = fract(v_world.xz / tile_size);
 	float line = step(cell.x, 0.03) + step(cell.y, 0.03);
-	ALBEDO = mix(base_color, line_color, clamp(line, 0.0, 1.0));
+	ALPHA = clamp(line, 0.0, 1.0) * 0.65;
+	ALBEDO = line_color;
 }
 """
 	var mat := ShaderMaterial.new()
 	mat.shader = shader
 	mat.set_shader_parameter("tile_size", tile_size)
-	ground.material_override = mat
-	add_child(ground)
+	mat.set_shader_parameter("map_extent", Vector2(width, depth))
+	if _terrain != null:
+		# One quad per tile, so the overlay can follow the ground at all.
+		plane.subdivide_width = mini(map_w - 1, 511)
+		plane.subdivide_depth = mini(map_h - 1, 511)
+		mat.set_shader_parameter("has_height", true)
+		mat.set_shader_parameter("height_tex", _terrain.height_texture())
+	overlay.material_override = mat
+	add_child(overlay)
+	_tile_overlay = overlay
+
+
+# _build_terrain loads the heightmap and, if it matches this map, builds the
+# terrain and water. The server never sends height: the world is 2D there, and
+# this is a render decision the client makes alone, from an asset mapgen
+# generated out of the same landmarks that carve the collision grid.
+#
+# A missing or mismatched asset is not an error the player should suffer for.
+# The world falls back to a flat plane, says so in the log, and still plays.
+func _build_terrain() -> void:
+	var t := Terrain.new() as Node3D
+	if not t.load_for(enter_packet.map_id, enter_packet.map_w, enter_packet.map_h, enter_packet.tile_size):
+		t.queue_free()
+		_log("No terrain for this map: the ground is flat.")
+		return
+	# Named, because the headless client test finds the mesh and the water plane
+	# by path. An auto-named node makes that test assert about nothing.
+	t.name = "Terrain"
+	add_child(t)
+	t.build(Net.map_attrs)
+	_terrain = t
+
+
+# _ground_height is the single place the third dimension enters this client. The
+# server's world is two-dimensional; this turns a server position into a place
+# to stand.
+func _ground_height(x: float, y: float) -> float:
+	return 0.0 if _terrain == null else _terrain.height_at(x, y)
+
+
+# _build_navigation checks the collision grid is the one for this map.
+#
+# There is no path graph to build. The reference client does not pathfind: a
+# click walks the character in a straight line at the destination, and an
+# obstacle in the way stops them rather than being routed around. A 2025
+# client-side fix on metin2.dev describes the unfixed behaviour as "the
+# character would keep walking into a wall or object if the destination point
+# was blocked" -- a client that pathfound would route around such a point and
+# could never push into it.
+#
+# What the grid is still for is refusing a click *onto* a wall, which is what
+# that fix added. That is one lookup, not a graph.
+#
+# It is checked against EnterWorld rather than trusted: a grid for another map,
+# or of another size, would refuse open ground and accept walls.
+func _build_navigation() -> void:
+	if not Net.has_map_grid():
+		_log("No collision grid received: click-to-move is off, use WASD.")
+		return
+	if Net.map_id != enter_packet.map_id \
+			or Net.map_width != enter_packet.map_w \
+			or Net.map_height != enter_packet.map_h:
+		push_warning("World: the collision grid is for map %d at %dx%d but EnterWorld says map %d at %dx%d"
+			% [Net.map_id, Net.map_width, Net.map_height,
+				enter_packet.map_id, enter_packet.map_w, enter_packet.map_h])
+		_log("The collision grid does not match this map: click-to-move is off.")
+		return
+
+	_grid_ready = true
+
+
+# _tile_of converts a server position to its tile coordinate, the same floor the
+# server's CollisionMap.TileOf does.
+func _tile_of(p: Vector2) -> Vector2i:
+	return Vector2i(int(floor(p.x / _tile_size)), int(floor(p.y / _tile_size)))
+
+
+# _set_move_target points the character at somewhere to walk.
+#
+# One point, walked at in a straight line. A destination inside a wall is
+# refused rather than approximated: walking at it would push into the obstacle
+# forever, which is the exact behaviour the reference client had to fix.
+func _set_move_target(dest: Vector2) -> void:
+	if not _grid_ready or _local == null or _local.hp <= 0:
+		return
+	var tile := _tile_of(dest)
+	if Net.tile_blocked(tile.x, tile.y):
+		# Said out loud. A click that silently does nothing is
+		# indistinguishable from a broken one -- the same reasoning as X
+		# reporting "Nothing to pick up nearby."
+		_move_target = null
+		_log("There is no way through there.")
+		return
+	_move_target = dest
+
+
+func _clear_move_target() -> void:
+	_move_target = null
+	_mouse_steering = false
+
+
+# _ground_point projects a screen position onto the ground and returns it in the
+# server's 2D coordinates, or null when the ray points at the sky.
+func _ground_point(screen_pos: Vector2):
+	var origin := _camera.project_ray_origin(screen_pos)
+	var dir := _camera.project_ray_normal(screen_pos)
+	if _terrain != null:
+		return _terrain.raycast_ground(origin, dir)
+	if absf(dir.y) < 0.0001:
+		return null
+	var t := -origin.y / dir.y
+	if t <= 0.0:
+		return null
+	var hit := origin + dir * t
+	return Vector2(hit.x, hit.z)
+
+
+# _build_town puts a settlement around the spawn safezone.
+#
+# It is primitives and the same procedural materials the terrain uses, for the
+# reason the metin stone is primitives: the client ships no environment assets,
+# and an empty clearing where the game says "you are safe here" reads as an
+# unfinished map rather than as a town. Props are placed on a fixed ring by
+# index, not at random -- two clients standing in the same town must see the
+# same town.
+#
+# Nothing here is collidable. The safezone is a grid attribute the server
+# enforces; these are scenery standing inside it, and a hut that blocked
+# movement the server allowed would be a lie.
+const TOWN_HUTS := 7
+const TOWN_TORCHES := 10
+
+func _build_town() -> void:
+	# The town belongs to the *map*, not to whoever is looking at it. It used to
+	# be centred on enter_packet.x/y -- the player's own position -- which built
+	# a fresh village wherever anyone happened to log in, and put a different
+	# town on every client's screen. A map is the same place for everybody.
+	#
+	# The centre comes from the safezone in the collision grid: static content
+	# the server generated, that every client receives identically, and that
+	# mapgen already flattens the terrain under. No town where there is no
+	# safezone.
+	var centre_or_null = _safezone_centre()
+	if centre_or_null == null:
+		return
+	var centre: Vector2 = centre_or_null
+
+	var town := Node3D.new()
+	town.name = "Town"
+	add_child(town)
+
+	var wood := StandardMaterial3D.new()
+	wood.albedo_color = Color(0.32, 0.22, 0.14)
+	wood.roughness = 0.95
+	var thatch := StandardMaterial3D.new()
+	thatch.albedo_color = Color(0.45, 0.36, 0.18)
+	thatch.roughness = 1.0
+	var stone := StandardMaterial3D.new()
+	stone.albedo_color = Color(0.38, 0.37, 0.35)
+	stone.roughness = 0.9
+
+	for i in TOWN_HUTS:
+		var angle := TAU * float(i) / float(TOWN_HUTS)
+		# Alternating radii, so the ring is a village rather than a fairy circle.
+		var radius := 11.0 if i % 2 == 0 else 12.6
+		var at := centre + Vector2(cos(angle), sin(angle)) * radius
+		town.add_child(_make_hut(at, angle, wood, thatch))
+
+	for i in TOWN_TORCHES:
+		var angle := TAU * float(i) / float(TOWN_TORCHES) + 0.31
+		var at := centre + Vector2(cos(angle), sin(angle)) * 15.5
+		town.add_child(_make_torch(at, stone))
+
+	# A well at the middle, offset off the exact spawn tile so a character does
+	# not arrive standing inside it.
+	town.add_child(_make_well(centre + Vector2(3.4, 2.2), stone))
+
+
+# _safezone_centre averages the tiles the server marked safe, in world units, or
+# returns null when the grid has none (or has not arrived). That is the town's
+# anchor: content, identical on every client, and unrelated to where anyone
+# entered the world.
+func _safezone_centre():
+	if not Net.has_map_grid():
+		return null
+	var attrs := Net.map_attrs
+	var safe := Packets.TILE_ATTR_SAFEZONE
+	var sum_x := 0.0
+	var sum_y := 0.0
+	var count := 0
+	var i := 0
+	for ty in Net.map_height:
+		for tx in Net.map_width:
+			if attrs[i] & safe:
+				sum_x += float(tx)
+				sum_y += float(ty)
+				count += 1
+			i += 1
+	if count == 0:
+		return null
+	# Tile centres, matching how the pathfinder and the terrain read the grid.
+	return Vector2((sum_x / count + 0.5) * _tile_size, (sum_y / count + 0.5) * _tile_size)
+
+
+func _make_hut(at: Vector2, facing: float, wood: Material, thatch: Material) -> Node3D:
+	var hut := Node3D.new()
+	hut.position = _world_pos(at)
+	hut.rotation.y = -facing
+
+	var walls := MeshInstance3D.new()
+	var body := BoxMesh.new()
+	body.size = Vector3(2.4, 1.9, 2.8)
+	walls.mesh = body
+	walls.material_override = wood
+	walls.position.y = 0.95
+	hut.add_child(walls)
+
+	var roof := MeshInstance3D.new()
+	var cone := CylinderMesh.new()
+	cone.top_radius = 0.0
+	cone.bottom_radius = 2.15
+	cone.height = 1.25
+	cone.radial_segments = 4
+	roof.mesh = cone
+	roof.material_override = thatch
+	roof.position.y = 2.5
+	roof.rotation.y = PI * 0.25
+	hut.add_child(roof)
+	return hut
+
+
+func _make_torch(at: Vector2, stone: Material) -> Node3D:
+	var torch := Node3D.new()
+	torch.position = _world_pos(at)
+
+	var post := MeshInstance3D.new()
+	var shaft := CylinderMesh.new()
+	shaft.top_radius = 0.09
+	shaft.bottom_radius = 0.14
+	shaft.height = 1.9
+	post.mesh = shaft
+	post.material_override = stone
+	post.position.y = 0.95
+	torch.add_child(post)
+
+	var flame_mat := StandardMaterial3D.new()
+	flame_mat.albedo_color = Color(1.0, 0.62, 0.22)
+	flame_mat.emission_enabled = true
+	flame_mat.emission = Color(1.0, 0.55, 0.15)
+	flame_mat.emission_energy_multiplier = 3.0
+
+	var flame := MeshInstance3D.new()
+	var bulb := SphereMesh.new()
+	bulb.radius = 0.22
+	bulb.height = 0.5
+	flame.mesh = bulb
+	flame.material_override = flame_mat
+	flame.position.y = 2.0
+	torch.add_child(flame)
+
+	# One small light each. They are the only thing that makes the town worth
+	# standing in once the day/night cycle reaches midnight.
+	var light := OmniLight3D.new()
+	light.light_color = Color(1.0, 0.68, 0.35)
+	light.light_energy = 2.2
+	light.omni_range = 7.0
+	light.position.y = 2.0
+	light.shadow_enabled = false
+	torch.add_child(light)
+	return torch
+
+
+func _make_well(at: Vector2, stone: Material) -> Node3D:
+	var well := Node3D.new()
+	well.position = _world_pos(at)
+
+	var rim := MeshInstance3D.new()
+	var ring := CylinderMesh.new()
+	ring.top_radius = 1.05
+	ring.bottom_radius = 1.15
+	ring.height = 0.9
+	ring.radial_segments = 10
+	rim.mesh = ring
+	rim.material_override = stone
+	rim.position.y = 0.45
+	well.add_child(rim)
+	return well
 
 
 func _build_lighting() -> void:
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-55, -35, 0)
-	sun.light_energy = 1.1
-	sun.shadow_enabled = true
-	add_child(sun)
+	_sun = DirectionalLight3D.new()
+	_sun.rotation_degrees = Vector3(-55, -35, 0)
+	_sun.light_energy = 1.1
+	_sun.shadow_enabled = true
+	# Terrain is one enormous mesh, so the default shadow split puts almost no
+	# resolution near the player. Pulling the far distance in is what stops the
+	# character's own shadow from turning into a smear.
+	_sun.directional_shadow_max_distance = 90.0
+	add_child(_sun)
 
 	var env := WorldEnvironment.new()
 	var e := Environment.new()
-	e.background_mode = Environment.BG_COLOR
-	e.background_color = Color(0.06, 0.08, 0.11)
-	e.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	e.ambient_light_color = Color(0.55, 0.6, 0.65)
-	e.ambient_light_energy = 0.7
+	# A sky rather than a flat colour: the camera tilts to eight degrees above
+	# the horizon, so the horizon is on screen most of the time.
+	var sky_mat := ProceduralSkyMaterial.new()
+	sky_mat.sky_horizon_color = Color(0.62, 0.68, 0.74)
+	sky_mat.ground_horizon_color = Color(0.42, 0.44, 0.42)
+	var sky := Sky.new()
+	sky.sky_material = sky_mat
+	e.background_mode = Environment.BG_SKY
+	e.sky = sky
+	e.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+	e.ambient_light_energy = 0.9
+	e.tonemap_mode = Environment.TONE_MAPPER_FILMIC
+	# Distance fog hides the far edge of a 512-unit map, which is the cheapest
+	# way to stop the world ending in mid-air.
+	e.fog_enabled = true
+	e.fog_light_color = Color(0.62, 0.66, 0.70)
+	e.fog_density = 0.0028
+	e.fog_sky_affect = 0.35
+	_sky_material = sky_mat
+	_environment = e
 	env.environment = e
 	add_child(env)
+	_apply_time_of_day()
 
 
-func _build_hud() -> void:
-	var layer := CanvasLayer.new()
-	add_child(layer)
+# The day/night cycle is one slow rotation of the sun with the sky and fog
+# following it. DAY_SECONDS is long enough that a session sees a change without
+# the light strobing, and F3 skips ahead for anyone who wants to look at dusk
+# without waiting eight minutes for it.
+const DAY_SECONDS := 480.0
 
-	_inventory_label = Label.new()
-	_inventory_label.position = Vector2(16, 16)
-	layer.add_child(_inventory_label)
-
-	_target_label = Label.new()
-	_target_label.position = Vector2(16, 190)
-	_target_label.modulate = Color(1.0, 0.6, 0.6)
-	layer.add_child(_target_label)
-
-	_debug_label = Label.new()
-	_debug_label.position = Vector2(16, 230)
-	_debug_label.modulate = Color(0.7, 0.9, 1.0)
-	layer.add_child(_debug_label)
-
-	_log_label = Label.new()
-	_log_label.position = Vector2(16, 390)
-	_log_label.modulate = Color(1.0, 0.95, 0.7)
-	layer.add_child(_log_label)
-
-	var help := Label.new()
-	help.position = Vector2(16, 520)
-	help.modulate = Color(0.62, 0.62, 0.62)
-	help.text = "WASD move (camera-relative)   Q/E rotate camera   right-drag look   wheel zoom\n" \
-		+ "Space attack target   X loot nearest drop   Tab cycle target   click to target   C status   F1 debug"
-	layer.add_child(help)
-
-	_build_status_window(layer)
-	_build_exp_bar(layer)
-	_build_chime()
-
-	_respawn_panel = Panel.new()
-	_respawn_panel.visible = false
-	_respawn_panel.set_anchors_preset(Control.PRESET_CENTER)
-	# Center it on the screen manually if anchors aren't enough
-	_respawn_panel.custom_minimum_size = Vector2(300, 150)
-	_respawn_panel.position = Vector2(490, 285) # approximate center for 1280x720
-
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	_respawn_panel.add_child(vbox)
-	
-	var lbl := Label.new()
-	lbl.text = "You have died."
-	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(lbl)
-	
-	# A focused Button treats Space as a press, and Space is attack: every HUD
-	# button stays out of the focus chain.
-	var btn_here := Button.new()
-	btn_here.text = "Restart Here"
-	btn_here.focus_mode = Control.FOCUS_NONE
-	btn_here.pressed.connect(_on_respawn_here)
-	vbox.add_child(btn_here)
-
-	var btn_town := Button.new()
-	btn_town.text = "Restart in Town"
-	btn_town.focus_mode = Control.FOCUS_NONE
-	btn_town.pressed.connect(_on_respawn_town)
-	vbox.add_child(btn_town)
-
-	layer.add_child(_respawn_panel)
+func _tick_time_of_day(delta: float) -> void:
+	_time_of_day = fposmod(_time_of_day + delta / DAY_SECONDS, 1.0)
+	_apply_time_of_day()
 
 
-func _build_status_window(layer: CanvasLayer) -> void:
-	_status_panel = Panel.new()
-	_status_panel.visible = false
-	_status_panel.position = Vector2(960, 16)
-	_status_panel.custom_minimum_size = Vector2(300, 330)
-	layer.add_child(_status_panel)
+func _apply_time_of_day() -> void:
+	if _sun == null:
+		return
+	# 0.0 is dawn, 0.25 noon, 0.5 dusk, 0.75 midnight.
+	var elevation := sin(_time_of_day * TAU) * 70.0 - 8.0
+	_sun.rotation_degrees = Vector3(-clampf(elevation, -12.0, 78.0), -35.0 + _time_of_day * 60.0, 0.0)
 
-	var vbox := VBoxContainer.new()
-	vbox.set_anchors_preset(Control.PRESET_FULL_RECT)
-	vbox.offset_left = 12
-	vbox.offset_top = 8
-	vbox.offset_right = -12
-	vbox.offset_bottom = -8
-	_status_panel.add_child(vbox)
+	var daylight := clampf(sin(_time_of_day * TAU) * 1.4 + 0.25, 0.0, 1.0)
+	var warm := Color(1.0, 0.72, 0.48)
+	var white := Color(1.0, 0.97, 0.92)
+	_sun.light_color = warm.lerp(white, daylight)
+	_sun.light_energy = lerpf(0.12, 1.15, daylight)
 
-	var title := Label.new()
-	title.text = "Character"
-	vbox.add_child(title)
-
-	for key in ["level", "exp", "hp", "sp"]:
-		var l := Label.new()
-		vbox.add_child(l)
-		_status_labels[key] = l
-
-	var grid := GridContainer.new()
-	grid.columns = 3
-	vbox.add_child(grid)
-	var rows := [["ST", Packets.STAT_TYPE_ST], ["HT", Packets.STAT_TYPE_HT],
-		["DX", Packets.STAT_TYPE_DX], ["IQ", Packets.STAT_TYPE_IQ]]
-	for row in rows:
-		var stat_name := Label.new()
-		stat_name.text = row[0]
-		stat_name.custom_minimum_size = Vector2(60, 0)
-		grid.add_child(stat_name)
-		var value := Label.new()
-		value.text = "-"
-		value.custom_minimum_size = Vector2(60, 0)
-		grid.add_child(value)
-		_status_labels["stat_%d" % row[1]] = value
-		var plus := Button.new()
-		plus.text = "+"
-		plus.disabled = true
-		plus.focus_mode = Control.FOCUS_NONE
-		plus.pressed.connect(_send_alloc.bind(row[1]))
-		grid.add_child(plus)
-		_stat_buttons[row[1]] = plus
-
-	for key in ["points", "attack", "defense"]:
-		var l := Label.new()
-		vbox.add_child(l)
-		_status_labels[key] = l
-	_refresh_status()
-
-
-func _build_exp_bar(layer: CanvasLayer) -> void:
-	_level_label = Label.new()
-	_level_label.position = Vector2(290, 688)
-	_level_label.text = "Lv -"
-	layer.add_child(_level_label)
-
-	_exp_bar = ProgressBar.new()
-	_exp_bar.position = Vector2(340, 692)
-	_exp_bar.size = Vector2(600, 14)
-	_exp_bar.min_value = 0
-	_exp_bar.max_value = 1
-	_exp_bar.value = 0
-	_exp_bar.show_percentage = false
-	layer.add_child(_exp_bar)
-
-
-func _build_chime() -> void:
-	_chime = AudioStreamPlayer.new()
-	var gen := AudioStreamGenerator.new()
-	gen.mix_rate = CHIME_MIX_RATE
-	gen.buffer_length = 0.6
-	_chime.stream = gen
-	add_child(_chime)
+	if _environment != null:
+		var night := Color(0.05, 0.07, 0.13)
+		var day := Color(0.62, 0.66, 0.70)
+		_environment.fog_light_color = night.lerp(day, daylight)
+		_environment.ambient_light_energy = lerpf(0.18, 0.9, daylight)
+	if _sky_material != null:
+		_sky_material.sky_top_color = Color(0.02, 0.03, 0.08).lerp(Color(0.30, 0.47, 0.72), daylight)
+		_sky_material.sky_horizon_color = Color(0.08, 0.09, 0.16).lerp(Color(0.62, 0.68, 0.74), daylight)
 
 
 # ---------------------------------------------------------------- input
@@ -338,11 +602,39 @@ func _process(delta: float) -> void:
 	_update_target_label()
 	_update_debug()
 
+	_tick_time_of_day(delta)
+	_tick_minimap(delta)
+	if _hud != null:
+		_hud.damage_numbers().tick(delta, _camera)
+
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug_visible = not _debug_visible
-		_debug_label.visible = _debug_visible
-	if Input.is_action_just_pressed("toggle_status"):
-		_status_panel.visible = not _status_panel.visible
+		if _hud != null:
+			_hud.set_debug_visible(_debug_visible)
+		if _tile_overlay != null:
+			_tile_overlay.visible = _debug_visible
+	# Hotkeys follow the reference: C character, I inventory, M map, L chat.
+	if _hud != null:
+		# C, V, B and N are the original's bindings: each opens the character
+		# window straight onto one of its tabs.
+		if Input.is_action_just_pressed("toggle_status"):
+			_hud.open_character_tab("Status")
+		if Input.is_action_just_pressed("toggle_skills"):
+			_hud.open_character_tab("Abilities")
+		if Input.is_action_just_pressed("toggle_emotions"):
+			_hud.open_character_tab("Emotions")
+		if Input.is_action_just_pressed("toggle_quests"):
+			_hud.open_character_tab("Missions")
+		if Input.is_action_just_pressed("toggle_inventory"):
+			_hud.toggle_inventory()
+		if Input.is_action_just_pressed("toggle_equipment"):
+			_hud.toggle_equipment()
+		if Input.is_action_just_pressed("toggle_map"):
+			_hud.toggle_big_map()
+		if Input.is_action_just_pressed("toggle_chat"):
+			_hud.toggle_chat()
+		if Input.is_action_just_pressed("toggle_help"):
+			_hud.toggle_help()
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -356,6 +648,14 @@ func _predict_local_movement(delta: float) -> void:
 	var advance := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 
 	var direction: Vector2 = _rig.right2d() * strafe + _rig.forward2d() * advance
+	if direction.length_squared() > 0.0:
+		# The keyboard always wins. A player who reaches for WASD has stopped
+		# agreeing with wherever the path was going.
+		_clear_move_target()
+	else:
+		_steer_to_cursor()
+		direction = _move_direction(delta)
+
 	var moving: bool = direction.length_squared() > 0.0
 	if moving:
 		direction = direction.normalized()
@@ -384,9 +684,48 @@ func _predict_local_movement(delta: float) -> void:
 	Net.send(pkt)
 
 
+# _move_direction is the unit direction to walk in, or zero when there is
+# nowhere to be. It only ever *reports* a direction: the caller owns the step,
+# and moving the predicted position here as well would spend this frame's travel
+# twice and outrun the server's speed budget.
+func _move_direction(delta: float) -> Vector2:
+	if _move_target == null:
+		return Vector2.ZERO
+	var to_target: Vector2 = _move_target - _predicted
+	# Arrived. The threshold is one frame's travel, so the character stops on
+	# the spot rather than jittering across it.
+	if to_target.length() <= maxf(MOVE_SPEED * delta, 0.05):
+		_move_target = null
+		return Vector2.ZERO
+	return to_target.normalized()
+
+
+# _steer_to_cursor re-reads the ground under the mouse while the button is held.
+#
+# This is what makes the character follow the cursor rather than walk to wherever
+# it was first pressed: the destination is simply updated every frame, so
+# holding the button and moving the mouse drags the character along behind it.
+func _steer_to_cursor() -> void:
+	if not _mouse_steering:
+		return
+	var dest = _ground_point(get_viewport().get_mouse_position())
+	if dest == null:
+		return
+	# Silently, unlike a click: sweeping the cursor over a wall while held would
+	# otherwise fill the chat log with refusals.
+	var tile := _tile_of(dest)
+	if not Net.tile_blocked(tile.x, tile.y):
+		_move_target = dest
+
+
 func _handle_action_keys() -> void:
 	if Input.is_action_pressed("attack"):
 		_attack_current_target(Input.is_action_just_pressed("attack"))
+	elif _mouse_attacking:
+		# Holding the left button on something attackable keeps swinging at it,
+		# which is how Metin2 plays. The press itself already reported whether
+		# the target was in reach, so this half stays quiet.
+		_attack_current_target(false)
 	if Input.is_action_just_pressed("pickup"):
 		_loot_nearest()
 	if Input.is_action_just_pressed("target_next"):
@@ -515,21 +854,42 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
-	if not mb.pressed or mb.button_index != MOUSE_BUTTON_LEFT:
+	if mb.button_index != MOUSE_BUTTON_LEFT:
+		return
+	if not mb.pressed:
+		_mouse_attacking = false
+		# The destination survives the release: the character keeps walking to
+		# where the button came up, which is what a single click means.
+		_mouse_steering = false
 		return
 
+	# Three outcomes, in the order Metin2 resolves them: a click on something
+	# attackable targets it and starts swinging, a click on a drop loots it, and
+	# a click on open ground walks there.
 	var picked := _pick_entity(mb.position)
-	if picked == null:
-		_set_target(0)
-		return
-	if picked.kind == KIND_GROUND:
+	if picked != null and picked.kind == KIND_GROUND:
 		var pickup := Packets.Pickup.new()
 		pickup.ground_id = picked.entity_id
 		Net.send(pickup)
 		if _local != null:
 			_local.play_pickup()
-	elif picked.entity_id != _local_id:
+		return
+	if picked != null and picked.entity_id != _local_id:
 		_set_target(picked.entity_id)
+		_mouse_attacking = _is_attackable_kind(picked.kind)
+		if _mouse_attacking:
+			_clear_move_target()
+			_attack_current_target(true)
+		return
+
+	# Nothing under the cursor: walk there, and keep following the cursor for as
+	# long as the button is down. Releasing stops the following but leaves the
+	# destination, so a plain click still walks to where it landed.
+	_set_target(0)
+	var dest = _ground_point(mb.position)
+	if dest != null:
+		_mouse_steering = true
+		_set_move_target(dest)
 
 
 func _set_target(id: int) -> void:
@@ -602,6 +962,10 @@ func _on_move_corrected(pkt) -> void:
 	_predicted = Vector2(pkt.x, pkt.y)
 	_last_correction = _predicted
 	_corrections += 1
+	# The server refused the step: something is in the way. Stop, rather than
+	# walk at it again next frame -- pushing endlessly into an obstacle is the
+	# behaviour the reference client had to fix, not one to reproduce.
+	_clear_move_target()
 	if _local != null:
 		_local.position = _world_pos(_predicted)
 
@@ -626,6 +990,12 @@ func _on_entity_damaged(pkt) -> void:
 		return
 	view.set_health(pkt.target_hp, view.max_hp)
 	view.play_hit()
+	if _hud != null:
+		# Red for damage the local player took, gold for damage anyone dealt --
+		# the distinction that actually matters mid-fight.
+		_hud.damage_numbers().show_damage(pkt.damage, view.position, pkt.target_id == _local_id)
+	if _sfx != null and (pkt.attacker_id == _local_id or pkt.target_id == _local_id):
+		_sfx.play_hit()
 	if pkt.target_id == _local_id:
 		_refresh_status()
 
@@ -637,6 +1007,10 @@ func _on_entity_vitals(pkt) -> void:
 	if pkt.id == _local_id:
 		_sp = pkt.sp
 		_max_sp = pkt.max_sp
+		# A revive is what actually dismisses the death dialog. Hiding it when
+		# the button was pressed would leave it gone if the server refused.
+		if pkt.hp > 0 and _hud != null:
+			_hud.hide_respawn()
 		_refresh_status()
 
 
@@ -655,7 +1029,8 @@ func _on_level_up(id: int, level: int) -> void:
 		view.play_level_up()
 	if id == _local_id:
 		_log("Level %d!" % level)
-		_play_level_chime()
+		if _sfx != null:
+			_sfx.play_level_up()
 
 
 func _on_entity_died(id: int) -> void:
@@ -704,11 +1079,13 @@ func _on_inventory(slots: Array) -> void:
 func _on_item_added(pkt) -> void:
 	_inventory[pkt.slot] = {"name": pkt.name, "count": pkt.count}
 	_refresh_inventory()
+	if _sfx != null:
+		_sfx.play_pickup()
 	_log("Picked up %s x%d" % [pkt.name, pkt.count])
 
 
 func _on_server_error(_code: int, message: String) -> void:
-	_log(message)
+	_log(message, "Server")
 
 
 # ---------------------------------------------------------------- helpers
@@ -718,6 +1095,7 @@ func _make_entity(id: int, kind: int, entity_name: String, hp: int, max_hp: int,
 	_remove_entity(id)
 
 	var view := EntityView.new()
+	view.terrain = _terrain
 	view.entity_id = id
 	view.kind = kind
 	view.entity_name = entity_name
@@ -743,31 +1121,13 @@ func _remove_entity(id: int) -> void:
 
 
 func _world_pos(p: Vector2) -> Vector3:
-	return Vector3(p.x, 0.0, p.y)
-
-
-func _refresh_inventory() -> void:
-	var lines: Array[String] = ["Inventory (%d)" % _inventory.size()]
-	var slots := _inventory.keys()
-	slots.sort()
-	for slot in slots:
-		var it = _inventory[slot]
-		lines.append("  %2d  %s x%d" % [slot, it.name, it.count])
-	_inventory_label.text = "\n".join(lines)
-
-
-func _update_target_label() -> void:
-	var view = _entities.get(_target_id)
-	if view == null:
-		_target_label.text = ""
-		return
-	_target_label.text = "Target: %s  %d/%d" % [view.entity_name, view.hp, view.max_hp]
+	return Vector3(p.x, _ground_height(p.x, p.y), p.y)
 
 
 func _update_debug() -> void:
-	if not _debug_visible:
+	if not _debug_visible or _hud == null:
 		return
-	_debug_label.text = "\n".join([
+	_hud.set_debug("\n".join([
 		"position   %.2f, %.2f" % [_predicted.x, _predicted.y],
 		"last snap  %.2f, %.2f" % [_last_correction.x, _last_correction.y],
 		"snaps      %d" % _corrections,
@@ -777,7 +1137,8 @@ func _update_debug() -> void:
 		"anim       %s" % (_local.current_animation() if _local != null else "-"),
 		"weapon     %d" % (_local.weapon if _local != null else 0),
 		"nearest mob %s" % _nearest_mob_animation(),
-	])
+		"time of day %.2f" % _time_of_day,
+	]))
 
 
 # Reports what the closest mob is playing. Useful on its own, and the cheapest
@@ -790,33 +1151,88 @@ func _nearest_mob_animation() -> String:
 	return "%s %s" % [view.entity_name, view.current_animation()]
 
 
-func _log(line: String) -> void:
-	_log_lines.append(line)
-	if _log_lines.size() > 6:
-		_log_lines.pop_front()
-	_log_label.text = "\n".join(_log_lines)
+# ---------------------------------------------------------------- the HUD
+
+# _build_hud instantiates the HUD scene and wires it up. It is a scene rather
+# than a pile of constructors now; see scripts/ui/Hud.gd for why that reverses
+# the rule stated in Main.gd.
+func _build_hud() -> void:
+	_sfx = Sfx.new()
+	add_child(_sfx)
+	_sfx.start_ambient()
+
+	_hud = HudScene.instantiate()
+	add_child(_hud)
+	_hud.stat_allocated.connect(_send_alloc)
+	_hud.respawn_requested.connect(_send_respawn)
+	_hud.minimap_zoom.connect(_on_minimap_zoom)
+	_hud.set_debug_visible(_debug_visible)
+	_hud.set_server("map %d" % enter_packet.map_id)
+	_hud.set_identity("You")
+
+	# The minimap is the third thing the collision grid pays for, after
+	# pathfinding and the terrain splat map: the map a player reads and the map
+	# they can walk on are the same bytes.
+	if Net.has_map_grid():
+		_hud.minimap().build(Net.map_attrs, Net.map_width, Net.map_height)
+		_hud.big_map().build(Net.map_attrs, Net.map_width, Net.map_height)
+
+	# Anything logged while the world was being built has been waiting for this.
+	for line in _log_lines:
+		_hud.log_line(line)
+	_log_lines.clear()
+	_refresh_status()
+
+
+# _log tolerates being called before the HUD exists. The terrain and navigation
+# builders run first and both report their fallbacks through here, so the one
+# path that most needs to say what happened was also the one that would have
+# crashed on a null HUD.
+#
+# The channel is the reference's: Info is what the client says about itself,
+# Server is what the server refused.
+func _log(line: String, channel: String = "Info") -> void:
+	if _hud == null:
+		_log_lines.append(line)
+		return
+	_hud.log_line(line, channel)
+
+
+func _refresh_inventory() -> void:
+	# Handed the bag keyed by the server's slot number: the window lays the
+	# slots out in a grid, so it needs to know which slot each item is in rather
+	# than a list of rendered lines.
+	if _hud != null:
+		_hud.set_inventory(_inventory)
+
+
+func _update_target_label() -> void:
+	if _hud == null:
+		return
+	var view = _entities.get(_target_id)
+	if view == null:
+		_hud.clear_target()
+		return
+	_hud.set_target(view.entity_name, view.hp, view.max_hp)
+
+
+func _refresh_status() -> void:
+	if _hud == null:
+		return
+	var hp := 0
+	var max_hp := 0
+	if _local != null:
+		hp = _local.hp
+		max_hp = _local.max_hp
+	_hud.set_vitals(hp, max_hp, _sp, _max_sp)
+	_hud.set_status(_status)
+
 
 func _show_respawn_ui() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = true
-		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if _hud != null:
+		_hud.show_respawn()
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
-func _on_respawn_here() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = false
-	var pkt := Packets.RespawnReq.new()
-	pkt.type = Packets.RESPAWN_TYPE_HERE
-	Net.send(pkt)
-
-func _on_respawn_town() -> void:
-	if _respawn_panel != null:
-		_respawn_panel.visible = false
-	var pkt := Packets.RespawnReq.new()
-	pkt.type = Packets.RESPAWN_TYPE_TOWN
-	Net.send(pkt)
-
-
-# ---------------------------------------------------------------- progression HUD
 
 func _send_alloc(stat: int) -> void:
 	# One point per click. The server checks the point count and the cap; a
@@ -826,59 +1242,37 @@ func _send_alloc(stat: int) -> void:
 	Net.send(pkt)
 
 
-func _refresh_status() -> void:
-	if _status_panel == null:
-		return
-	var hp := 0
-	var max_hp := 0
-	if _local != null:
-		hp = _local.hp
-		max_hp = _local.max_hp
-	_status_labels["hp"].text = "HP  %d / %d" % [hp, max_hp]
-	_status_labels["sp"].text = "SP  %d / %d" % [_sp, _max_sp]
-	if _status == null:
-		# Nothing received yet: dashes, never a guess.
-		_status_labels["level"].text = "Level  -"
-		_status_labels["exp"].text = "EXP  -"
-		_status_labels["points"].text = "Points  -"
-		_status_labels["attack"].text = "Attack  -"
-		_status_labels["defense"].text = "Defense  -"
-		return
-	var s = _status
-	_status_labels["level"].text = "Level  %d" % s.level
-	if s.exp_next > 0:
-		_status_labels["exp"].text = "EXP  %d / %d" % [s.exp, s.exp_next]
-	else:
-		_status_labels["exp"].text = "EXP  max level"
-	_status_labels["stat_%d" % Packets.STAT_TYPE_ST].text = str(s.st)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_HT].text = str(s.ht)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_DX].text = str(s.dx)
-	_status_labels["stat_%d" % Packets.STAT_TYPE_IQ].text = str(s.iq)
-	_status_labels["points"].text = "Points  %d" % s.points
-	_status_labels["attack"].text = "Attack  %d - %d" % [s.attack_min, s.attack_max]
-	_status_labels["defense"].text = "Defense  %d" % s.defense
-	for button in _stat_buttons.values():
-		button.disabled = s.points <= 0
-	_level_label.text = "Lv %d" % s.level
-	_exp_bar.max_value = max(s.exp_next, 1)
-	_exp_bar.value = s.exp if s.exp_next > 0 else _exp_bar.max_value
+func _send_respawn(type: int) -> void:
+	var pkt := Packets.RespawnReq.new()
+	pkt.type = type
+	Net.send(pkt)
 
 
-func _play_level_chime() -> void:
-	if _chime == null:
+# _tick_minimap keeps the blip set small: only what is on screen matters, and
+# rebuilding the dictionary is cheaper than keeping one in sync with spawns and
+# despawns.
+func _on_minimap_zoom(delta: int) -> void:
+	if _hud != null:
+		_hud.minimap().zoom_by(delta)
+		_minimap_accum = 1.0  # redraw on the next frame rather than at the next tick
+
+
+func _tick_minimap(delta: float) -> void:
+	if _hud == null or not _hud.minimap().has_map():
 		return
-	_chime.play()
-	var playback := _chime.get_stream_playback() as AudioStreamGeneratorPlayback
-	if playback == null:
-		return # headless, or no output device: the ring still plays
-	var frames_per_note := int(CHIME_MIX_RATE * CHIME_NOTE_SECONDS)
-	if not playback.can_push_buffer(frames_per_note * CHIME_NOTES.size()):
+	_minimap_accum += delta
+	if _minimap_accum < 1.0 / MINIMAP_HZ:
 		return
-	var phase := 0.0
-	for note in CHIME_NOTES:
-		var step: float = TAU * note / CHIME_MIX_RATE
-		for i in range(frames_per_note):
-			var envelope := 1.0 - float(i) / float(frames_per_note)
-			var sample := sin(phase) * 0.25 * envelope
-			playback.push_frame(Vector2(sample, sample))
-			phase += step
+	_minimap_accum = 0.0
+
+	var blips := {}
+	for id in _entities:
+		var view = _entities[id]
+		if id == _local_id or not view.visible:
+			continue
+		blips[id] = {"pos": Vector2(view.position.x, view.position.z), "kind": view.kind}
+	_hud.minimap().update_view(_predicted, blips)
+	_hud.set_coords(_predicted.x, _predicted.y)
+	var big = _hud.big_map()
+	if big.visible and big.has_map():
+		big.mark(_predicted, "Map %d" % enter_packet.map_id)

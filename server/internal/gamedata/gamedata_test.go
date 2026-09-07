@@ -524,3 +524,94 @@ func TestShippedMetinsValidate(t *testing.T) {
 		t.Fatal("no metin stone ships in mobs.yaml")
 	}
 }
+
+// ---------------------------------------------------------------- warps
+
+// validateWarp runs one warp through the loader's rules. Spawns for map 2 come
+// with it, because a warp to a map nothing spawns on is itself rejected.
+func validateWarp(w Warp) error {
+	s := baseSet()
+	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
+	s.Spawns = []Spawn{
+		{MapID: 1, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
+		{MapID: 2, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
+	}
+	s.Warps = []Warp{w}
+	return s.validate()
+}
+
+func goodWarp() Warp {
+	return Warp{ID: "a_to_b", MapID: 1, X: 10, Y: 10, Radius: 2, TargetMap: 2, TargetX: 20, TargetY: 20}
+}
+
+func TestAWellFormedWarpLoads(t *testing.T) {
+	if err := validateWarp(goodWarp()); err != nil {
+		t.Fatalf("a valid warp was rejected: %v", err)
+	}
+}
+
+// Each of these is content that reads fine in the file and fails at runtime --
+// which is the class of bug this package exists to turn into a boot failure.
+func TestBadWarpsAreRejectedAtLoad(t *testing.T) {
+	cases := []struct {
+		name string
+		edit func(*Warp)
+	}{
+		{"no id", func(w *Warp) { w.ID = "" }},
+		{"zero radius, so it can never be stepped on", func(w *Warp) { w.Radius = 0 }},
+		{"negative radius", func(w *Warp) { w.Radius = -1 }},
+		{"radius past the guaranteed vision radius", func(w *Warp) { w.Radius = MaxAggroRange + 1 }},
+		{"leads to its own map", func(w *Warp) { w.TargetMap = w.MapID }},
+		{"targets a map nothing spawns on", func(w *Warp) { w.TargetMap = 99 }},
+		{"negative min_level", func(w *Warp) { w.MinLevel = -1 }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			w := goodWarp()
+			tc.edit(&w)
+			if err := validateWarp(w); err == nil {
+				t.Fatalf("a warp that %s was accepted", tc.name)
+			}
+		})
+	}
+}
+
+func TestDuplicateWarpIDsAreRejected(t *testing.T) {
+	s := baseSet()
+	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
+	s.Spawns = []Spawn{
+		{MapID: 1, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
+		{MapID: 2, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
+	}
+	a, b := goodWarp(), goodWarp()
+	b.MapID, b.TargetMap = 2, 1
+	s.Warps = []Warp{a, b}
+	if err := s.validate(); err == nil {
+		t.Fatal("two warps sharing an id were accepted")
+	}
+}
+
+// The shipped warps are the ones players actually walk onto, and they come in
+// pairs: a one-way portal loads cleanly and is almost never what was meant.
+func TestShippedWarpsAreReciprocal(t *testing.T) {
+	set, err := Load("../../data/protos")
+	if err != nil {
+		t.Fatalf("load protos: %v", err)
+	}
+	if len(set.Warps) == 0 {
+		t.Skip("no warps shipped")
+	}
+	for _, w := range set.Warps {
+		found := false
+		for _, back := range set.Warps {
+			if back.MapID == w.TargetMap && back.TargetMap == w.MapID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("warp %s goes from map %d to map %d with no way back",
+				w.ID, w.MapID, w.TargetMap)
+		}
+	}
+}

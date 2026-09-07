@@ -19,6 +19,14 @@ desynchronises the two codecs.
 The drift check in `make test` only prints a note — it never fails the build —
 so nothing downstream will catch a schema edit that was never compiled.
 
+`packetgen` must learn a new scalar type **before** the schema uses it: the
+`regen-packets.sh` hook reruns `make gen` on any write to `schema/packets.yaml`
+and blocks on failure. A startup check now enforces that the Go and GDScript
+scalar tables cover the same set of types, because only the Go table was
+consulted by `checkField` and only the Go output is parse-checked — a type added
+to one and not the other used to produce a compiling server and a `.gd` file of
+empty substitutions read out of the nil map.
+
 ## Hooks are active
 
 `.claude/settings.json` wires three hooks that fire on Edit, Write **and** Bash
@@ -40,13 +48,25 @@ fragments.
 
 The Makefile is the reference. Go commands run from `server/`, not the repo
 root (`cd server && go test ./internal/... ./cmd/...`). `tools/packetgen` is a
-separate module directory with its own `go fmt` target. The server binary
-resolves its data directory by walking up looking for `server/data`, because
-`make run`, `make migrate` and the e2e harness each invoke it from a different
-working directory.
+`package main` in the **same** module — there is one `go.mod`, at the repo root
+— but it is run from its own directory and has its own `go fmt` target. The
+server binary resolves its data directory by walking up looking for
+`server/data`, because `make run`, `make migrate` and the e2e harness each
+invoke it from a different working directory.
 
 Prefer the make targets over hand-rolled equivalents: `make test`, `make e2e`,
-`make loadtest`, `make gen`, `make check-assets`.
+`make loadtest`, `make gen`, `make check-assets`, `make client-test`.
+
+`make seed` writes a `.grid` and a `.height` **per map** — `-grid-dir` and
+`-height-dir`, not per-file flags. Maps are defined in `server/cmd/mapgen/maps.go`
+and everything about one comes from that single struct, which is what keeps the
+terrain an explanation of the collision rather than decoration near it. All of it
+is gitignored derived data. A client with no heightmap falls back to flat ground;
+a server with no grid will not boot, and the e2e harness says so.
+
+Which maps *exist* comes from content, not from a list in `main`:
+`world.LoadRegistry` builds a zone for every map id named in `spawns.yaml` and
+`warps.yaml`. Adding a field map means adding spawns and a warp to reach it.
 
 ## Deferred work on the tick
 
@@ -60,6 +80,19 @@ Work that needs either is queued on the zone and drained at the end of `tick()`,
 beside `expireGroundItems` and `tickRespawns`. `pendingWaves` and
 `pendingDespawns` (metin stones) are the pattern; both are reused with `[:0]`,
 so a settled zone allocates nothing. Phase 5's AoE skills add a caller here.
+
+## What a Go test cannot prove
+
+Anything the Go server and the Godot client must agree on, where Go can
+round-trip it alone, is not covered by a Go test. Compression was the worked
+example: the server wrote raw deflate with `compress/flate`, every Go test
+passed, and the client inflated it to zero bytes because Godot's
+`COMPRESSION_DEFLATE` is zlib at windowBits 15. The server uses `compress/zlib`
+now.
+
+`make client-test` is where assertions of that shape go. It boots the real
+client headless against a server it starts itself, so it exercises login,
+character select and the world scene rather than constructing one by hand.
 
 ## Subagents
 

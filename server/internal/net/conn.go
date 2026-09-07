@@ -196,6 +196,18 @@ func (c *Conn) readLoop(h Handler) {
 				"conn", c.ID, "remote", c.Remote, "packets", windowCount, "window", rateWindow)
 			return
 		}
+		// An s2c opcode arriving from a client is not a packet, it is a probe:
+		// nothing legitimate sends one, and decoding it would allocate a
+		// frame-sized buffer per attempt for a value the session layer would
+		// then throw away with a warning. Refused before the body is even read,
+		// and treated like any other malformed frame -- the connection goes.
+		if !protocol.IsClientPacket(op) {
+			badDirection.Add(1)
+			slog.Warn("client sent a server-to-client opcode, dropping connection",
+				"conn", c.ID, "remote", c.Remote, "op", protocol.OpcodeName[op], "opcode", op)
+			return
+		}
+
 		body := payload[:length]
 		if length > 0 {
 			if _, err := io.ReadFull(c.sock, body); err != nil {

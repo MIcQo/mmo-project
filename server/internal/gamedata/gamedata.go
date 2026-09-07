@@ -115,6 +115,27 @@ type Spawn struct {
 	Region     Region `yaml:"region"`
 }
 
+// Warp is one portal: standing inside a circle on one map puts you at a fixed
+// point on another. Metin2's maps are joined by exactly this -- a pad you walk
+// onto, not a menu -- and teleporter NPCs (Phase 4e) are the same content read
+// from a dialog instead of from a footstep.
+//
+// Radius rather than a tile so a player cannot slip between two tiles at speed,
+// and so the pad has a size the client can draw.
+type Warp struct {
+	ID        string  `yaml:"id"`
+	MapID     int     `yaml:"map_id"`
+	X         float32 `yaml:"x"`
+	Y         float32 `yaml:"y"`
+	Radius    float32 `yaml:"radius"`
+	TargetMap int     `yaml:"target_map"`
+	TargetX   float32 `yaml:"target_x"`
+	TargetY   float32 `yaml:"target_y"`
+	// MinLevel gates the far side. Metin2 gates its maps by level, and without
+	// it a level-1 character walks into a field that kills them on arrival.
+	MinLevel int `yaml:"min_level"`
+}
+
 // ClassCount is how many player classes there are. It mirrors
 // world.PlayerAppearanceCount / 2: the eight player models are ordered
 // class-major, so a class is appearance / 2. world.TestMirroredConstantsAgree
@@ -170,6 +191,7 @@ type Set struct {
 	Mobs       map[int]*Mob
 	DropTables map[string]*DropTable
 	Spawns     []Spawn
+	Warps      []Warp
 
 	// Levels is indexed by level-1 and validated contiguous, so the last row
 	// is the cap.
@@ -248,6 +270,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "spawns.yaml"), &spawns); err != nil {
 		return nil, err
 	}
+	var warps []Warp
+	if err := readYAML(filepath.Join(dir, "warps.yaml"), &warps); err != nil {
+		return nil, err
+	}
 	var levels []Level
 	if err := readYAML(filepath.Join(dir, "levels.yaml"), &levels); err != nil {
 		return nil, err
@@ -262,6 +288,7 @@ func Load(dir string) (*Set, error) {
 		Mobs:                 make(map[int]*Mob, len(mobs)),
 		DropTables:           make(map[string]*DropTable, len(tables)),
 		Spawns:               spawns,
+		Warps:                warps,
 		Levels:               levels,
 		Classes:              make([]*Class, 0, len(classes.Classes)),
 		StatusPointsPerLevel: classes.StatusPointsPerLevel,
@@ -405,6 +432,9 @@ func (s *Set) validate() error {
 			return fmt.Errorf("spawns.yaml entry %d: inverted region", i)
 		}
 	}
+	if err := s.validateWarps(); err != nil {
+		return err
+	}
 	if err := s.validateLevels(); err != nil {
 		return err
 	}
@@ -539,6 +569,55 @@ func (s *Set) validateClasses() error {
 			if w.w.ST < 0 || w.w.HT < 0 || w.w.DX < 0 || w.w.IQ < 0 {
 				return fmt.Errorf("classes.yaml: %s: %s weights must not be negative", c.Name, w.name)
 			}
+		}
+	}
+	return nil
+}
+
+// validateWarps checks a warp at load rather than at the moment somebody walks
+// onto it. A pad that leads nowhere is content that looks fine in the file and
+// strands a player at runtime, which is exactly the class of failure this
+// package exists to make impossible.
+//
+// It cannot check that the destination is walkable -- collision lives in
+// world.CollisionMap and gamedata deliberately knows nothing about it -- so
+// Registry does that at boot, where both halves are in scope.
+func (s *Set) validateWarps() error {
+	seen := map[string]bool{}
+	maps := map[int]bool{}
+	for _, sp := range s.Spawns {
+		maps[sp.MapID] = true
+	}
+	for i, w := range s.Warps {
+		if w.ID == "" {
+			return fmt.Errorf("warps.yaml entry %d: id must not be empty", i)
+		}
+		if seen[w.ID] {
+			return fmt.Errorf("warps.yaml: duplicate warp id %q", w.ID)
+		}
+		seen[w.ID] = true
+		if w.MapID == w.TargetMap {
+			return fmt.Errorf("warps.yaml: %s leads to its own map; a warp joins two maps", w.ID)
+		}
+		if w.Radius <= 0 {
+			return fmt.Errorf("warps.yaml: %s has radius %g; it could never be stepped on", w.ID, w.Radius)
+		}
+		// A pad wider than the area a player is guaranteed to see would trigger
+		// from outside the region the client was told about. Same ceiling as
+		// aggro range, and for the same reason.
+		if w.Radius > MaxAggroRange {
+			return fmt.Errorf("warps.yaml: %s has radius %g, above the guaranteed vision radius %g",
+				w.ID, w.Radius, MaxAggroRange)
+		}
+		if w.MinLevel < 0 {
+			return fmt.Errorf("warps.yaml: %s has a negative min_level", w.ID)
+		}
+		// A destination map with no spawns is almost always a typo'd id. It is
+		// not fatal in principle -- an empty map is legal -- but it has never
+		// yet been what anyone meant.
+		if !maps[w.TargetMap] {
+			return fmt.Errorf("warps.yaml: %s targets map %d, which has no spawns; check the id",
+				w.ID, w.TargetMap)
 		}
 	}
 	return nil

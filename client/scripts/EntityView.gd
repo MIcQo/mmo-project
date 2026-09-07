@@ -72,6 +72,10 @@ const MOB_MODELS := {
 	1005: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1006: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1099: "res://assets/models/mobs/Skeleton_Minion.glb",
+	# map02, the highlands. Same KayKit rigs at a larger scale -- the art
+	# direction question the roadmap parks at D1 is not settled by adding a map.
+	1101: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	1102: "res://assets/models/mobs/Skeleton_Warrior.glb",
 }
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 
@@ -79,6 +83,8 @@ const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 # to be able to tell one apart before walking into its aggro range. The boss
 # shares the warrior model with the cursed skeletons and is told apart by size.
 const MOB_SCALES := {
+	1101: 1.25,
+	1102: 1.5,
 	1006: 1.6,
 }
 const MOB_DEFAULT_SCALE := 1.0
@@ -142,6 +148,13 @@ var appearance := 0
 
 var target_position := Vector3.ZERO
 var target_yaw := 0.0
+
+# The terrain, set by World at construction, or null when the map is flat. It is
+# passed in rather than looked up globally so this scene stays constructible on
+# its own. Remote entities resample their ground height every frame: the server
+# is 2D and sends no Y at all, and interpolating between two waypoints in a
+# straight line would sink a character through a hill on the way.
+var terrain: Node3D = null
 
 var _label: Label3D
 var _model: Node3D
@@ -271,6 +284,7 @@ func _load_model() -> void:
 	add_child(_model)
 	# Must run before the weapon is attached, so the scan cannot see it.
 	_hide_builtin_props(_model)
+	_bind_skins(_model)
 
 	_anim = _find_animation_player(_model)
 	if _anim == null:
@@ -281,6 +295,50 @@ func _load_model() -> void:
 	_configure_loops()
 	_attach_weapon()
 	_play_locomotion()
+
+
+# _bind_skins points every skinned mesh at the Skeleton3D it lives under.
+#
+# Godot 4.4 imported a skinned glTF mesh with `skeleton = NodePath("..")`, its
+# default. Godot 4.7 leaves that path empty, so the mesh has a Skin with all its
+# bind poses, sits as a child of the Skeleton3D, and is deformed by nothing at
+# all: the bones animate and the mesh stays frozen in its bind pose. On the
+# Metin2 rigs that reads as a character standing oddly still; on the KayKit mobs,
+# whose bind pose is arms-out, it reads as a T-pose.
+#
+# It fails completely silently -- the clip plays, the AnimationPlayer reports the
+# right name, every bone moves -- which is why the smoke test now checks the
+# binding itself and not just whether something is animating.
+#
+# Setting it here rather than relying on the importer means the client does not
+# depend on which default a given engine version happens to write.
+func _bind_skins(node: Node) -> void:
+	var skeleton := _find_skeleton(node)
+	if skeleton == null:
+		return
+	for mesh in _skinned_meshes(node):
+		if mesh.get_node_or_null(mesh.skeleton) is Skeleton3D:
+			continue
+		mesh.skeleton = mesh.get_path_to(skeleton)
+
+
+func _find_skeleton(node: Node) -> Skeleton3D:
+	if node is Skeleton3D:
+		return node
+	for child in node.get_children():
+		var found := _find_skeleton(child)
+		if found != null:
+			return found
+	return null
+
+
+func _skinned_meshes(node: Node) -> Array[MeshInstance3D]:
+	var out: Array[MeshInstance3D] = []
+	if node is MeshInstance3D and (node as MeshInstance3D).skin != null:
+		out.append(node as MeshInstance3D)
+	for child in node.get_children():
+		out.append_array(_skinned_meshes(child))
+	return out
 
 
 func _hide_builtin_props(node: Node) -> void:
@@ -454,6 +512,7 @@ func play_attack() -> void:
 
 
 func play_hit() -> void:
+	_spark()
 	# A stone cannot flinch, so it flashes instead. Without this a player
 	# swinging at a metin gets no feedback at all that the hit landed.
 	if kind == KIND_METIN:
@@ -462,6 +521,69 @@ func play_hit() -> void:
 	# A hit reaction would fight with the attacker's own swing on a fast trade,
 	# so it is capped short and never interrupts a death.
 	_play_once(ANIM_HIT, 0.4)
+
+
+# _spark is the impact effect: a one-shot burst of particles at chest height.
+#
+# Deliberately NOT an animation clip and deliberately without an ANIM_ constant.
+# tools/check_assets.py collects every `const ANIM_*` out of this file and
+# requires the name to exist in every character and mob GLB; an impact effect is
+# not something a GLB carries, and giving it a constant would break
+# `make check-assets` for nothing. Same reasoning as the metin stone's flash and
+# the level-up ring.
+func _spark() -> void:
+	if _dying or not is_inside_tree():
+		return
+	var burst := GPUParticles3D.new()
+	burst.amount = 14
+	burst.lifetime = 0.35
+	burst.one_shot = true
+	burst.explosiveness = 1.0
+	burst.position.y = _label_height() * 0.45
+	burst.draw_pass_1 = _spark_mesh()
+	burst.process_material = _spark_material()
+	add_child(burst)
+	burst.emitting = true
+	# Freed by its own timer rather than left to accumulate: a mob under attack
+	# takes a hit every few hundred milliseconds for as long as the fight lasts.
+	var timer := get_tree().create_timer(burst.lifetime + 0.2)
+	timer.timeout.connect(func():
+		if is_instance_valid(burst):
+			burst.queue_free())
+
+
+func _spark_mesh() -> Mesh:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(0.09, 0.09)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.vertex_color_use_as_albedo = true
+	mat.albedo_color = Color(1.0, 0.82, 0.42)
+	mat.emission_enabled = true
+	mat.emission = Color(1.0, 0.65, 0.25)
+	mat.emission_energy_multiplier = 2.5
+	quad.material = mat
+	return quad
+
+
+func _spark_material() -> ParticleProcessMaterial:
+	var mat := ParticleProcessMaterial.new()
+	mat.direction = Vector3(0, 1, 0)
+	mat.spread = 75.0
+	mat.initial_velocity_min = 1.4
+	mat.initial_velocity_max = 3.2
+	mat.gravity = Vector3(0, -6.5, 0)
+	mat.scale_min = 0.5
+	mat.scale_max = 1.2
+	var fade := Gradient.new()
+	fade.set_color(0, Color(1.0, 0.88, 0.55, 1.0))
+	fade.set_color(1, Color(0.9, 0.35, 0.12, 0.0))
+	var ramp := GradientTexture1D.new()
+	ramp.gradient = fade
+	mat.color_ramp = ramp
+	return mat
 
 
 func _flash_metin() -> void:
@@ -634,6 +756,8 @@ func _process(delta: float) -> void:
 	if kind != KIND_GROUND and kind != KIND_METIN:
 		position = position.lerp(target_position, minf(1.0, delta * INTERP_SPEED))
 		rotation.y = lerp_angle(rotation.y, target_yaw, minf(1.0, delta * INTERP_SPEED))
+		if terrain != null:
+			position.y = terrain.height_at(position.x, position.z)
 
 
 # current_animation is exposed for the debug overlay: "is it animating?" should

@@ -1,0 +1,122 @@
+; The HUD's chrome, in one resource.
+;
+; Every colour and border here is procedural -- the client ships no UI art. The
+; point of it being a Theme rather than properties scattered across scenes is
+; that replacing it with real art later is a resource swap: nothing in the
+; scenes or the scripts names a colour.
+;
+; The palette is Metin2's: near-black panels with a warm gold edge, cream text.
+[gd_resource type="Theme" load_steps=9 format=3]
+
+[sub_resource type="StyleBoxFlat" id="Panel_Window"]
+bg_color = Color(0.05, 0.045, 0.055, 0.92)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0.45, 0.35, 0.17, 1)
+corner_radius_top_left = 3
+corner_radius_top_right = 3
+corner_radius_bottom_right = 3
+corner_radius_bottom_left = 3
+content_margin_left = 10.0
+content_margin_top = 8.0
+content_margin_right = 10.0
+content_margin_bottom = 8.0
+shadow_color = Color(0, 0, 0, 0.55)
+shadow_size = 6
+
+[sub_resource type="StyleBoxFlat" id="Panel_Bar"]
+bg_color = Color(0.04, 0.037, 0.045, 0.86)
+border_width_top = 2
+border_color = Color(0.42, 0.32, 0.15, 1)
+content_margin_left = 12.0
+content_margin_top = 6.0
+content_margin_right = 12.0
+content_margin_bottom = 6.0
+
+[sub_resource type="StyleBoxFlat" id="Button_Normal"]
+bg_color = Color(0.13, 0.11, 0.09, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.42, 0.33, 0.16, 1)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+content_margin_left = 10.0
+content_margin_top = 5.0
+content_margin_right = 10.0
+content_margin_bottom = 5.0
+
+[sub_resource type="StyleBoxFlat" id="Button_Hover"]
+bg_color = Color(0.21, 0.17, 0.11, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.68, 0.54, 0.26, 1)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+content_margin_left = 10.0
+content_margin_top = 5.0
+content_margin_right = 10.0
+content_margin_bottom = 5.0
+
+[sub_resource type="StyleBoxFlat" id="Button_Pressed"]
+bg_color = Color(0.28, 0.22, 0.13, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.78, 0.63, 0.31, 1)
+content_margin_left = 10.0
+content_margin_top = 5.0
+content_margin_right = 10.0
+content_margin_bottom = 5.0
+
+[sub_resource type="StyleBoxFlat" id="Button_Disabled"]
+bg_color = Color(0.09, 0.085, 0.08, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.22, 0.19, 0.13, 1)
+content_margin_left = 10.0
+content_margin_top = 5.0
+content_margin_right = 10.0
+content_margin_bottom = 5.0
+
+[sub_resource type="StyleBoxFlat" id="Progress_Under"]
+bg_color = Color(0.07, 0.065, 0.06, 1)
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0.30, 0.24, 0.12, 1)
+
+[sub_resource type="StyleBoxFlat" id="Progress_Fill"]
+bg_color = Color(0.72, 0.55, 0.18, 1)
+
+[resource]
+default_font_size = 13
+Label/colors/font_color = Color(0.90, 0.86, 0.76, 1)
+Label/colors/font_shadow_color = Color(0, 0, 0, 0.75)
+Label/constants/shadow_offset_x = 1
+Label/constants/shadow_offset_y = 1
+Label/constants/shadow_outline_size = 1
+Panel/styles/panel = SubResource("Panel_Window")
+PanelContainer/styles/panel = SubResource("Panel_Window")
+Button/colors/font_color = Color(0.88, 0.82, 0.68, 1)
+Button/colors/font_hover_color = Color(1, 0.94, 0.78, 1)
+Button/colors/font_disabled_color = Color(0.42, 0.39, 0.34, 1)
+Button/styles/normal = SubResource("Button_Normal")
+Button/styles/hover = SubResource("Button_Hover")
+Button/styles/pressed = SubResource("Button_Pressed")
+Button/styles/disabled = SubResource("Button_Disabled")
+ProgressBar/styles/background = SubResource("Progress_Under")
+ProgressBar/styles/fill = SubResource("Progress_Fill")
