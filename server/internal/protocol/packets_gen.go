@@ -24,6 +24,9 @@ const (
 	OpSelectJob             uint16 = 0x0112
 	OpAllocSkillPoint       uint16 = 0x0113
 	OpSkillUse              uint16 = 0x0114
+	OpChangeChannel         uint16 = 0x0115
+	OpTeleportSelect        uint16 = 0x0116
+	OpDungeonEnter          uint16 = 0x0117
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -56,6 +59,8 @@ const (
 	OpSkillUpdate           uint16 = 0x021E
 	OpSkillEffect           uint16 = 0x021F
 	OpCooldownSet           uint16 = 0x0220
+	OpChangeChannelResult   uint16 = 0x0221
+	OpDungeonEnterResult    uint16 = 0x0222
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -83,6 +88,9 @@ var clientOpcodes = map[uint16]bool{
 	OpSelectJob:       true,
 	OpAllocSkillPoint: true,
 	OpSkillUse:        true,
+	OpChangeChannel:   true,
+	OpTeleportSelect:  true,
+	OpDungeonEnter:    true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -109,6 +117,9 @@ var OpcodeName = map[uint16]string{
 	OpSelectJob:             "SelectJob",
 	OpAllocSkillPoint:       "AllocSkillPoint",
 	OpSkillUse:              "SkillUse",
+	OpChangeChannel:         "ChangeChannel",
+	OpTeleportSelect:        "TeleportSelect",
+	OpDungeonEnter:          "DungeonEnter",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -141,6 +152,8 @@ var OpcodeName = map[uint16]string{
 	OpSkillUpdate:           "SkillUpdate",
 	OpSkillEffect:           "SkillEffect",
 	OpCooldownSet:           "CooldownSet",
+	OpChangeChannelResult:   "ChangeChannelResult",
+	OpDungeonEnterResult:    "DungeonEnterResult",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -212,6 +225,7 @@ const (
 	NpcTypeShop       uint8 = 0
 	NpcTypeBlacksmith uint8 = 1
 	NpcTypeStorage    uint8 = 2
+	NpcTypeTeleporter uint8 = 3
 )
 
 // NpcTypeName maps a NpcType value to its schema name. Membership is the validity
@@ -220,6 +234,7 @@ var NpcTypeName = map[uint8]string{
 	NpcTypeShop:       "shop",
 	NpcTypeBlacksmith: "blacksmith",
 	NpcTypeStorage:    "storage",
+	NpcTypeTeleporter: "teleporter",
 }
 
 // TileAttr values. Used by: (nothing yet).
@@ -373,6 +388,33 @@ func (v *SkillInfo) decode(r *Reader) {
 	v.Vnum = r.U32()
 	v.Level = r.U8()
 	v.Mastery = r.U8()
+}
+
+type TeleportDestination struct {
+	Name      string
+	TargetMap uint16
+	TargetX   float32
+	TargetY   float32
+	MinLevel  uint16
+	Price     uint32
+}
+
+func (v *TeleportDestination) encode(w *Writer) {
+	w.String(v.Name)
+	w.U16(v.TargetMap)
+	w.F32(v.TargetX)
+	w.F32(v.TargetY)
+	w.U16(v.MinLevel)
+	w.U32(v.Price)
+}
+
+func (v *TeleportDestination) decode(r *Reader) {
+	v.Name = r.String()
+	v.TargetMap = r.U16()
+	v.TargetX = r.F32()
+	v.TargetY = r.F32()
+	v.MinLevel = r.U16()
+	v.Price = r.U32()
 }
 
 // CreateAccount is sent client to server.
@@ -752,6 +794,57 @@ func (p *SkillUse) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// ChangeChannel is sent client to server.
+type ChangeChannel struct {
+	Channel uint8
+}
+
+func (p *ChangeChannel) Op() uint16 { return OpChangeChannel }
+
+func (p *ChangeChannel) Encode(w *Writer) {
+	w.U8(p.Channel)
+}
+
+func (p *ChangeChannel) Decode(r *Reader) error {
+	p.Channel = r.U8()
+	return r.Err()
+}
+
+// TeleportSelect is sent client to server.
+type TeleportSelect struct {
+	NpcID          uint32
+	DestinationIdx uint8
+}
+
+func (p *TeleportSelect) Op() uint16 { return OpTeleportSelect }
+
+func (p *TeleportSelect) Encode(w *Writer) {
+	w.U32(p.NpcID)
+	w.U8(p.DestinationIdx)
+}
+
+func (p *TeleportSelect) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	p.DestinationIdx = r.U8()
+	return r.Err()
+}
+
+// DungeonEnter is sent client to server.
+type DungeonEnter struct {
+	DungeonVnum uint32
+}
+
+func (p *DungeonEnter) Op() uint16 { return OpDungeonEnter }
+
+func (p *DungeonEnter) Encode(w *Writer) {
+	w.U32(p.DungeonVnum)
+}
+
+func (p *DungeonEnter) Decode(r *Reader) error {
+	p.DungeonVnum = r.U32()
+	return r.Err()
+}
+
 // CreateAccountResult is sent server to client.
 type CreateAccountResult struct {
 	OK     bool
@@ -849,6 +942,7 @@ type EnterWorld struct {
 	Weapon   uint8
 	HP       int32
 	MaxHP    int32
+	Channel  uint8
 }
 
 func (p *EnterWorld) Op() uint16 { return OpEnterWorld }
@@ -865,6 +959,7 @@ func (p *EnterWorld) Encode(w *Writer) {
 	w.U8(p.Weapon)
 	w.I32(p.HP)
 	w.I32(p.MaxHP)
+	w.U8(p.Channel)
 }
 
 func (p *EnterWorld) Decode(r *Reader) error {
@@ -879,6 +974,7 @@ func (p *EnterWorld) Decode(r *Reader) error {
 	p.Weapon = r.U8()
 	p.HP = r.I32()
 	p.MaxHP = r.I32()
+	p.Channel = r.U8()
 	return r.Err()
 }
 
@@ -1428,10 +1524,11 @@ func (p *GoldUpdate) Decode(r *Reader) error {
 
 // NpcDialog is sent server to client.
 type NpcDialog struct {
-	NpcID      uint32
-	Name       string
-	DialogType uint8
-	ShopItems  []ShopItem
+	NpcID                uint32
+	Name                 string
+	DialogType           uint8
+	ShopItems            []ShopItem
+	TeleportDestinations []TeleportDestination
 }
 
 func (p *NpcDialog) Op() uint16 { return OpNpcDialog }
@@ -1444,6 +1541,10 @@ func (p *NpcDialog) Encode(w *Writer) {
 	for i := range p.ShopItems {
 		p.ShopItems[i].encode(w)
 	}
+	w.U16(uint16(len(p.TeleportDestinations)))
+	for i := range p.TeleportDestinations {
+		p.TeleportDestinations[i].encode(w)
+	}
 }
 
 func (p *NpcDialog) Decode(r *Reader) error {
@@ -1454,6 +1555,12 @@ func (p *NpcDialog) Decode(r *Reader) error {
 		p.ShopItems = make([]ShopItem, n)
 		for i := 0; i < n; i++ {
 			p.ShopItems[i].decode(r)
+		}
+	}
+	if n := r.Count(); n > 0 {
+		p.TeleportDestinations = make([]TeleportDestination, n)
+		for i := 0; i < n; i++ {
+			p.TeleportDestinations[i].decode(r)
 		}
 	}
 	return r.Err()
@@ -1602,6 +1709,50 @@ func (p *CooldownSet) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// ChangeChannelResult is sent server to client.
+type ChangeChannelResult struct {
+	OK      bool
+	Channel uint8
+	Reason  string
+}
+
+func (p *ChangeChannelResult) Op() uint16 { return OpChangeChannelResult }
+
+func (p *ChangeChannelResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.U8(p.Channel)
+	w.String(p.Reason)
+}
+
+func (p *ChangeChannelResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.Channel = r.U8()
+	p.Reason = r.String()
+	return r.Err()
+}
+
+// DungeonEnterResult is sent server to client.
+type DungeonEnterResult struct {
+	OK         bool
+	InstanceID uint32
+	Reason     string
+}
+
+func (p *DungeonEnterResult) Op() uint16 { return OpDungeonEnterResult }
+
+func (p *DungeonEnterResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.U32(p.InstanceID)
+	w.String(p.Reason)
+}
+
+func (p *DungeonEnterResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.InstanceID = r.U32()
+	p.Reason = r.String()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -1645,6 +1796,12 @@ func NewByOpcode(op uint16) Packet {
 		return &AllocSkillPoint{}
 	case OpSkillUse:
 		return &SkillUse{}
+	case OpChangeChannel:
+		return &ChangeChannel{}
+	case OpTeleportSelect:
+		return &TeleportSelect{}
+	case OpDungeonEnter:
+		return &DungeonEnter{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -1709,6 +1866,10 @@ func NewByOpcode(op uint16) Packet {
 		return &SkillEffect{}
 	case OpCooldownSet:
 		return &CooldownSet{}
+	case OpChangeChannelResult:
+		return &ChangeChannelResult{}
+	case OpDungeonEnterResult:
+		return &DungeonEnterResult{}
 	}
 	return nil
 }

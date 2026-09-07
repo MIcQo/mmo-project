@@ -50,15 +50,11 @@ type session struct {
 	charID    int64
 	failures  int
 
-	// mapID is the only field in here that a second goroutine touches. Every
-	// other one belongs to this connection's read goroutine and needs no
-	// synchronisation -- but a warp is performed by the handoff goroutine, and
-	// it is what moves a session from one map to another.
-	//
-	// Atomic rather than a mutex because the read side is the hot path: it is
-	// consulted on every forwarded packet, including movement at ten a second
-	// per player.
-	mapID atomic.Int64
+	// mapID, channel, and zoneID are touched by both the connection read
+	// goroutine and the warp handoff goroutine.
+	mapID   atomic.Int64
+	channel atomic.Int64
+	zoneID  atomic.Int64
 }
 
 type Server struct {
@@ -99,9 +95,7 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
 	// Every zone hands its departures to the same queue, and one goroutine
 	// performs them. It runs off the tick, so the database read a handoff needs
 	// cannot stall a zone.
-	for _, id := range zones.IDs() {
-		zones.Get(id).SetWarpChannel(s.warps)
-	}
+	zones.SetWarpChannel(s.warps)
 	go s.runWarps()
 	go s.logins.runSweeper(ctx.Done())
 	return s
@@ -117,7 +111,11 @@ func (s *Server) Metrics() Metrics {
 	return Metrics{ThrottledLogins: throttledLogins.Load(), TrackedIPs: s.logins.tracked()}
 }
 
-func (s *Server) OnConnect(c *inet.Conn) { c.Session = &session{} }
+func (s *Server) OnConnect(c *inet.Conn) {
+	sess := &session{}
+	sess.channel.Store(1)
+	c.Session = sess
+}
 
 func (s *Server) OnDisconnect(c *inet.Conn) {
 	sess, ok := c.Session.(*session)
@@ -231,6 +229,16 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 			X:         pkt.X,
 			Y:         pkt.Y,
 		})
+	case *protocol.ChangeChannel:
+		s.handleChangeChannel(c, sess, pkt)
+	case *protocol.TeleportSelect:
+		s.forward(c, sess, world.CmdTeleportSelect{
+			ConnID:         c.ID,
+			NpcEntityID:    pkt.NpcID,
+			DestinationIdx: pkt.DestinationIdx,
+		})
+	case *protocol.DungeonEnter:
+		s.handleDungeonEnter(c, sess, pkt)
 
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
@@ -243,13 +251,26 @@ func (s *Server) forward(c *inet.Conn, sess *session, cmd world.Cmd) {
 	if sess.phase != phaseInWorld {
 		return
 	}
-	mapID := int(sess.mapID.Load())
-	z := s.zones.Get(mapID)
+	zoneID := int(sess.zoneID.Load())
+	var z *world.Zone
+	if zoneID != 0 {
+		z = s.zones.Get(zoneID)
+	} else {
+		mapID := int(sess.mapID.Load())
+		ch := int(sess.channel.Load())
+		if ch == 0 {
+			ch = 1
+		}
+		z = s.zones.GetChannelMap(ch, mapID)
+		if z == nil {
+			z = s.zones.Get(mapID)
+		}
+	}
 	if z == nil {
 		return
 	}
 	if !z.Submit(cmd) {
-		slog.Warn("zone mailbox full, dropping client", "conn", c.ID, "map", mapID)
+		slog.Warn("zone mailbox full, dropping client", "conn", c.ID, "zone", z.ID)
 		c.Close()
 	}
 }
@@ -442,7 +463,53 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		c.Send(&protocol.ServerError{Code: 13, Message: "no such character"})
 		return
 	}
-	z := s.zones.Get(ch.MapID)
+
+	channel := int(sess.channel.Load())
+	if channel == 0 {
+		channel = 1
+	}
+	z := s.zones.GetChannelMap(channel, ch.MapID)
+	if z == nil {
+		z = s.zones.Get(ch.MapID)
+	}
+	if z == nil {
+		// Resilience & kill -9 Recovery:
+		// If character was inside an ephemeral instance or non-existent map,
+		// recover to DefaultMapID safezone coordinates!
+		slog.Warn("character on invalid or destroyed map, recovering to default map",
+			"char", ch.Name, "map", ch.MapID)
+		ch.MapID = s.DefaultMapID
+		defaultZone := s.zones.GetChannelMap(channel, s.DefaultMapID)
+		if defaultZone == nil {
+			defaultZone = s.zones.Get(s.DefaultMapID)
+		}
+		if defaultZone != nil {
+			ch.X, ch.Y = defaultZone.SpawnPoint()
+			z = defaultZone
+			// Persist the reset in Postgres immediately to self-heal
+			_, _, _ = db.SaveCharacterProgress(s.ctx, s.pool, db.CharacterProgress{
+				CharID:       ch.ID,
+				Version:      ch.ProgressVersion + 1,
+				X:            ch.X,
+				Y:            ch.Y,
+				Level:        ch.Level,
+				Exp:          ch.Exp,
+				ST:           ch.ST,
+				HT:           ch.HT,
+				DX:           ch.DX,
+				IQ:           ch.IQ,
+				StatusPoints: ch.StatusPoints,
+				MaxHP:        ch.MaxHP,
+				MaxSP:        ch.MaxSP,
+				HP:           ch.HP,
+				SP:           ch.SP,
+				MapID:        ch.MapID,
+				Gold:         ch.Gold,
+				Job:          ch.Job,
+				SkillPoints:  ch.SkillPoints,
+			})
+		}
+	}
 	if z == nil {
 		c.Send(&protocol.ServerError{Code: 14, Message: "that map is not running"})
 		return
@@ -466,11 +533,79 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 
 	sess.phase = phaseInWorld
 	sess.charID = ch.ID
-	sess.mapID.Store(int64(ch.MapID))
+	sess.mapID.Store(int64(z.MapID))
+	sess.zoneID.Store(int64(z.ID))
+	sess.channel.Store(int64(z.ChannelID))
 	_ = s.cache.MarkOnline(s.ctx, ch.ID)
 
 	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills}) {
 		sess.phase = phaseAuthenticated
 		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
 	}
+}
+
+func (s *Server) handleChangeChannel(c *inet.Conn, sess *session, pkt *protocol.ChangeChannel) {
+	if sess.phase != phaseInWorld {
+		c.Send(&protocol.ChangeChannelResult{OK: false, Channel: uint8(sess.channel.Load()), Reason: "not in world"})
+		return
+	}
+	targetCh := int(pkt.Channel)
+	if targetCh < 1 || targetCh > s.zones.ChannelCount() {
+		c.Send(&protocol.ChangeChannelResult{OK: false, Channel: uint8(sess.channel.Load()), Reason: "invalid channel"})
+		return
+	}
+	currentCh := int(sess.channel.Load())
+	if targetCh == currentCh {
+		c.Send(&protocol.ChangeChannelResult{OK: false, Channel: uint8(currentCh), Reason: "already on this channel"})
+		return
+	}
+	zoneID := int(sess.zoneID.Load())
+	z := s.zones.Get(zoneID)
+	if z == nil {
+		c.Send(&protocol.ChangeChannelResult{OK: false, Channel: uint8(currentCh), Reason: "zone not found"})
+		return
+	}
+	if z.IsInstance {
+		c.Send(&protocol.ChangeChannelResult{OK: false, Channel: uint8(currentCh), Reason: "cannot change channel in dungeon"})
+		return
+	}
+
+	s.forward(c, sess, world.CmdChangeChannel{
+		ConnID:        c.ID,
+		TargetChannel: targetCh,
+	})
+}
+
+func (s *Server) handleDungeonEnter(c *inet.Conn, sess *session, pkt *protocol.DungeonEnter) {
+	if sess.phase != phaseInWorld {
+		c.Send(&protocol.DungeonEnterResult{OK: false, Reason: "not in world"})
+		return
+	}
+	set := s.data.Current()
+	d := set.Dungeon(int(pkt.DungeonVnum))
+	if d == nil {
+		c.Send(&protocol.DungeonEnterResult{OK: false, Reason: "dungeon not found"})
+		return
+	}
+
+	channel := int(sess.channel.Load())
+	if channel == 0 {
+		channel = 1
+	}
+
+	inst, err := s.zones.CreateInstance(d.TemplateMap, channel, sess.charID, d.FallbackMap, d.FallbackX, d.FallbackY)
+	if err != nil {
+		slog.Error("create dungeon instance", "vnum", pkt.DungeonVnum, "err", err)
+		c.Send(&protocol.DungeonEnterResult{OK: false, Reason: "failed to create instance"})
+		return
+	}
+
+	spawnX, spawnY := inst.SpawnCoordinates()
+	s.forward(c, sess, world.CmdEnterInstance{
+		ConnID:       c.ID,
+		TargetZoneID: inst.ID,
+		SpawnX:       spawnX,
+		SpawnY:       spawnY,
+		MinLevel:     d.MinLevel,
+	})
 }

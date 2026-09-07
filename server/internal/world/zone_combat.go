@@ -89,6 +89,18 @@ func (z *Zone) tick() {
 	z.spawnPendingWaves()
 	z.despawnPendingSummons()
 	z.drainWarps()
+
+	if z.IsInstance {
+		if len(z.byConn) == 0 {
+			if z.emptySince.IsZero() {
+				z.emptySince = now
+			} else if now.Sub(z.emptySince) >= 5*time.Second {
+				z.teardownRequested = true
+			}
+		} else {
+			z.emptySince = time.Time{}
+		}
+	}
 }
 
 func (z *Zone) tickRegen(e *Entity, dt float32) {

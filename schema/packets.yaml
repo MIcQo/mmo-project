@@ -49,11 +49,12 @@ enums:
       {name: equipment, value: 1},
       {name: storage, value: 2}]}
 
-  # NpcType: shop (0), blacksmith (1), storage (2)
+  # NpcType: shop (0), blacksmith (1), storage (2), teleporter (3)
   - {name: NpcType, values: [
       {name: shop, value: 0},
       {name: blacksmith, value: 1},
-      {name: storage, value: 2}]}
+      {name: storage, value: 2},
+      {name: teleporter, value: 3}]}
 
   # The attribute bits in one tile of the collision grid MapData ships, mirroring
   # world.AttrBlocked / AttrWater / AttrSafezone. Unlike the enums above this is
@@ -108,6 +109,14 @@ structs:
     - {name: vnum, type: u32}
     - {name: level, type: u8}
     - {name: mastery, type: u8}
+
+  TeleportDestination:
+    - {name: name, type: string}
+    - {name: target_map, type: u16}
+    - {name: target_x, type: f32}
+    - {name: target_y, type: f32}
+    - {name: min_level, type: u16}
+    - {name: price, type: u32}
 
 packets:
   # ---------------- client -> server ----------------
@@ -199,6 +208,17 @@ packets:
       {name: x, type: f32},
       {name: y, type: f32}]}
 
+  # Phase 6: Zone Lifecycle & Instancing
+  - {name: ChangeChannel, opcode: 0x0115, dir: c2s, fields: [
+      {name: channel, type: u8}]}
+
+  - {name: TeleportSelect, opcode: 0x0116, dir: c2s, fields: [
+      {name: npc_id, type: u32},
+      {name: destination_idx, type: u8}]}
+
+  - {name: DungeonEnter, opcode: 0x0117, dir: c2s, fields: [
+      {name: dungeon_vnum, type: u32}]}
+
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
       {name: ok, type: bool},
@@ -229,7 +249,8 @@ packets:
       {name: vnum, type: u32},
       {name: weapon, type: u8},
       {name: hp, type: i32},
-      {name: max_hp, type: i32}]}
+      {name: max_hp, type: i32},
+      {name: channel, type: u8}]}
 
   # kind selects what the client draws: a character rig, or a metin stone.
   # vnum is the entity's content identity and selects its model: a mob proto
@@ -411,7 +432,8 @@ packets:
       {name: npc_id, type: u32},
       {name: name, type: string},
       {name: dialog_type, type: u8, enum: NpcType},
-      {name: shop_items, array: ShopItem}]}
+      {name: shop_items, array: ShopItem},
+      {name: teleport_destinations, array: TeleportDestination}]}
 
   # Result of a Blacksmith refine attempt.
   - {name: RefineResult, opcode: 0x021B, dir: s2c, fields: [
@@ -446,3 +468,14 @@ packets:
   - {name: CooldownSet, opcode: 0x0220, dir: s2c, fields: [
       {name: skill_vnum, type: u32},
       {name: cooldown_ms, type: u32}]}
+
+  # Phase 6: Zone Lifecycle & Instancing
+  - {name: ChangeChannelResult, opcode: 0x0221, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: channel, type: u8},
+      {name: reason, type: string}]}
+
+  - {name: DungeonEnterResult, opcode: 0x0222, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: instance_id, type: u32},
+      {name: reason, type: string}]}

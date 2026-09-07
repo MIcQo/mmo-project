@@ -39,7 +39,22 @@ func (s *Server) performWarp(req world.WarpRequest) {
 		return
 	}
 
-	target := s.zones.Get(req.TargetMap)
+	var target *world.Zone
+	if req.TargetZoneID != 0 {
+		target = s.zones.Get(req.TargetZoneID)
+	} else if req.TargetChannel != 0 {
+		target = s.zones.GetChannelMap(req.TargetChannel, req.TargetMap)
+	} else {
+		ch := int(sess.channel.Load())
+		if ch == 0 {
+			ch = 1
+		}
+		target = s.zones.GetChannelMap(ch, req.TargetMap)
+		if target == nil {
+			target = s.zones.Get(req.TargetMap)
+		}
+	}
+
 	if target == nil {
 		// validateWarps makes this unreachable at boot; a content reload that
 		// removed a map could still get here.
@@ -69,12 +84,21 @@ func (s *Server) performWarp(req world.WarpRequest) {
 		return
 	}
 
+	if req.TargetChannel != 0 && req.TargetChannel != int(sess.channel.Load()) {
+		req.Conn.Send(&protocol.ChangeChannelResult{OK: true, Channel: uint8(target.ChannelID)})
+	}
+	if req.TargetZoneID != 0 {
+		req.Conn.Send(&protocol.DungeonEnterResult{OK: true, InstanceID: uint32(target.ID)})
+	}
+
 	// Published before the entry is submitted. A movement packet that arrives
 	// in the gap is looked up in the destination zone, finds no entity for this
 	// connection and is ignored -- whereas one looked up in the origin zone
 	// after the entity left would be ignored too. Either way nothing moves a
 	// character that is between maps.
-	sess.mapID.Store(int64(req.TargetMap))
+	sess.mapID.Store(int64(target.MapID))
+	sess.zoneID.Store(int64(target.ID))
+	sess.channel.Store(int64(target.ChannelID))
 
 	if !target.Submit(world.CmdEnter{Conn: req.Conn, Char: req.Char, Inv: inv, Skills: skills}) {
 		slog.Error("warp: destination mailbox full", "warp", req.WarpID,
@@ -83,5 +107,5 @@ func (s *Server) performWarp(req world.WarpRequest) {
 		req.Conn.Close()
 		return
 	}
-	slog.Info("player warped in", "map", req.TargetMap, "char", req.Char.Name, "warp", req.WarpID)
+	slog.Info("player warped in", "map", target.MapID, "zone", target.ID, "ch", target.ChannelID, "char", req.Char.Name, "warp", req.WarpID)
 }

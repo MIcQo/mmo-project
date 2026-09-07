@@ -376,6 +376,8 @@ func (z *Zone) onNpcInteract(c CmdNpcInteract) {
 		dialogType = protocol.NpcTypeBlacksmith
 	case "storage":
 		dialogType = protocol.NpcTypeStorage
+	case "teleporter":
+		dialogType = protocol.NpcTypeTeleporter
 	}
 
 	var shopItems []protocol.ShopItem
@@ -388,12 +390,27 @@ func (z *Zone) onNpcInteract(c CmdNpcInteract) {
 		}
 	}
 
+	var teleportDests []protocol.TeleportDestination
+	if dialogType == protocol.NpcTypeTeleporter {
+		for _, d := range proto.Destinations {
+			teleportDests = append(teleportDests, protocol.TeleportDestination{
+				Name:      d.Name,
+				TargetMap: uint16(d.TargetMap),
+				TargetX:   d.TargetX,
+				TargetY:   d.TargetY,
+				MinLevel:  uint16(d.MinLevel),
+				Price:     uint32(d.Price),
+			})
+		}
+	}
+
 	if player.conn != nil {
 		player.conn.Send(&protocol.NpcDialog{
-			NpcID:      uint32(npc.ID),
-			Name:       proto.Name,
-			DialogType: uint8(dialogType),
-			ShopItems:  shopItems,
+			NpcID:                uint32(npc.ID),
+			Name:                 proto.Name,
+			DialogType:           uint8(dialogType),
+			ShopItems:            shopItems,
+			TeleportDestinations: teleportDests,
 		})
 	}
 }

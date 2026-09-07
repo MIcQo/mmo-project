@@ -157,3 +157,16 @@
   count: 1
   respawn_sec: 1
   region: {min_x: 128, min_y: 122, max_x: 128, max_y: 122}
+
+- map_id: 1
+  mob_vnum: 9012
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 126, min_y: 126, max_x: 126, max_y: 126}
+
+- map_id: 2
+  mob_vnum: 9012
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 78, min_y: 64, max_x: 78, max_y: 64}
+

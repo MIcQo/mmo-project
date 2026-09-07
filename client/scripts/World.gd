@@ -172,6 +172,8 @@ func _ready() -> void:
 	Net.skill_updated.connect(_on_skill_updated)
 	Net.skill_effect_received.connect(_on_skill_effect)
 	Net.cooldown_set.connect(_on_cooldown_set)
+	Net.channel_changed.connect(_on_channel_changed)
+	Net.dungeon_entered.connect(_on_dungeon_entered)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -1156,6 +1158,8 @@ func _on_npc_dialog(pkt) -> void:
 		_hud.open_shop(pkt.npc_id, pkt.name, pkt.shop_items)
 	elif pkt.dialog_type == Packets.NPC_TYPE_BLACKSMITH:
 		_hud.open_refine()
+	elif pkt.dialog_type == Packets.NPC_TYPE_TELEPORTER:
+		_hud.open_teleport(pkt.npc_id, pkt.name, pkt.teleport_destinations)
 
 
 func _on_refine_result(pkt) -> void:
@@ -1212,6 +1216,20 @@ func _on_unequip_requested(equip_slot: int) -> void:
 
 func _on_server_error(_code: int, message: String) -> void:
 	_log(message, "Server")
+
+
+func _on_channel_changed(ok: bool, channel: int, reason: String) -> void:
+	if not ok:
+		_log("Channel change failed: " + reason, "Server")
+	else:
+		_log("Switched to Channel %d" % channel, "Info")
+
+
+func _on_dungeon_entered(ok: bool, instance_id: int, reason: String) -> void:
+	if not ok:
+		_log("Dungeon enter failed: " + reason, "Server")
+	else:
+		_log("Entered dungeon instance #%d" % instance_id, "Info")
 
 
 # ---------------------------------------------------------------- helpers
@@ -1301,6 +1319,9 @@ func _build_hud() -> void:
 	_hud.refine_requested.connect(func(slot: int, use_scroll: bool):
 		Net.send_refine_item(slot, use_scroll)
 	)
+	_hud.teleport_requested.connect(func(npc_id: int, destination_index: int):
+		Net.send_teleport_select(npc_id, destination_index)
+	)
 	_hud.unequip_requested.connect(_on_unequip_requested)
 	_hud.equip_requested.connect(_on_equip_requested)
 	_hud.use_item_requested.connect(func(slot: int):
@@ -1317,7 +1338,8 @@ func _build_hud() -> void:
 	)
 	_hud.skill_use_requested.connect(_on_hud_skill_use_requested)
 	_hud.set_debug_visible(_debug_visible)
-	_hud.set_server("map %d" % enter_packet.map_id)
+	var ch: int = int(enter_packet.channel) if enter_packet.channel != 0 else 1
+	_hud.set_server("CH%d map %d" % [ch, enter_packet.map_id])
 	_hud.set_identity("You")
 
 	# The minimap is the third thing the collision grid pays for, after

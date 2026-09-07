@@ -1,0 +1,25 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/TeleportDialog.gd" id="1_teleport"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="TeleportDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(220, 260)
+offset_right = 220.0
+offset_bottom = 260.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_teleport")
+window_title = "Teleporter"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Grid" type="GridContainer" parent="Body/Box"]
+layout_mode = 2
+columns = 1
+theme_override_constants/v_separation = 2
