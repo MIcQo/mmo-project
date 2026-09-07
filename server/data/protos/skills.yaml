@@ -1,0 +1,602 @@
+# Skill definitions for Phase 5.
+# Two skill trees per class (4 classes * 2 trees = 8 trees).
+# Classes: 0=Warrior, 1=Assassin, 2=Sura, 3=Shaman.
+# Trees: 1=First Specialization, 2=Second Specialization.
+# Types: target, self_aoe, aoe, buff.
+#
+# INVARIANT: radius must not exceed 8.0 (GuaranteedVisionRadius ceiling).
+
+# ====================================================================
+# 0: WARRIOR
+# ====================================================================
+
+# Tree 1: Body Warrior
+- vnum: 1
+  name: "Three-Way Cut"
+  class_id: 0
+  tree_id: 1
+  type: target
+  base_sp: 15
+  sp_per_level: 3
+  cooldown_ms: 12000
+  range: 3.5
+  radius: 0.0
+  base_damage: 25
+  damage_per_level: 10
+  stat_scaling: st
+  scaling_mult: 1.2
+
+- vnum: 2
+  name: "Sword Spin"
+  class_id: 0
+  tree_id: 1
+  type: self_aoe
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 3.5
+  base_damage: 40
+  damage_per_level: 15
+  stat_scaling: st
+  scaling_mult: 1.5
+
+- vnum: 3
+  name: "Berserk"
+  class_id: 0
+  tree_id: 1
+  type: buff
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: speed
+  buff_value: 20
+
+- vnum: 4
+  name: "Aura of the Sword"
+  class_id: 0
+  tree_id: 1
+  type: buff
+  base_sp: 30
+  sp_per_level: 6
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: attack
+  buff_value: 30
+
+- vnum: 5
+  name: "Dash"
+  class_id: 0
+  tree_id: 1
+  type: target
+  base_sp: 15
+  sp_per_level: 3
+  cooldown_ms: 12000
+  range: 8.0
+  radius: 2.0
+  base_damage: 20
+  damage_per_level: 8
+  stat_scaling: st
+  scaling_mult: 1.0
+
+# Tree 2: Mental Warrior
+- vnum: 16
+  name: "Bash"
+  class_id: 0
+  tree_id: 2
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 12000
+  range: 3.5
+  radius: 0.0
+  base_damage: 35
+  damage_per_level: 12
+  stat_scaling: st
+  scaling_mult: 1.3
+
+- vnum: 17
+  name: "Sword Strike"
+  class_id: 0
+  tree_id: 2
+  type: target
+  base_sp: 25
+  sp_per_level: 4
+  cooldown_ms: 15000
+  range: 8.0
+  radius: 0.0
+  base_damage: 30
+  damage_per_level: 10
+  stat_scaling: st
+  scaling_mult: 1.1
+
+- vnum: 18
+  name: "Strong Body"
+  class_id: 0
+  tree_id: 2
+  type: buff
+  base_sp: 30
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: defense
+  buff_value: 40
+
+- vnum: 19
+  name: "Tiger Blast"
+  class_id: 0
+  tree_id: 2
+  type: self_aoe
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 3.5
+  base_damage: 35
+  damage_per_level: 12
+  stat_scaling: ht
+  scaling_mult: 1.4
+
+# ====================================================================
+# 1: ASSASSIN
+# ====================================================================
+
+# Tree 1: Blade Assassin
+- vnum: 31
+  name: "Ambush"
+  class_id: 1
+  tree_id: 1
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 12000
+  range: 3.5
+  radius: 0.0
+  base_damage: 45
+  damage_per_level: 18
+  stat_scaling: dx
+  scaling_mult: 1.6
+
+- vnum: 32
+  name: "Fast Attack"
+  class_id: 1
+  tree_id: 1
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 10000
+  range: 8.0
+  radius: 0.0
+  base_damage: 30
+  damage_per_level: 12
+  stat_scaling: dx
+  scaling_mult: 1.2
+
+- vnum: 33
+  name: "Rolling Dagger"
+  class_id: 1
+  tree_id: 1
+  type: self_aoe
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 3.5
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: dx
+  scaling_mult: 1.4
+
+- vnum: 34
+  name: "Poisonous Cloud"
+  class_id: 1
+  tree_id: 1
+  type: self_aoe
+  base_sp: 30
+  sp_per_level: 5
+  cooldown_ms: 20000
+  range: 0.0
+  radius: 4.0
+  base_damage: 40
+  damage_per_level: 15
+  stat_scaling: dx
+  scaling_mult: 1.3
+
+- vnum: 35
+  name: "Stealth"
+  class_id: 1
+  tree_id: 1
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 30
+  buff_stat: invisibility
+  buff_value: 1
+
+# Tree 2: Archery Assassin
+- vnum: 46
+  name: "Repetitive Shot"
+  class_id: 1
+  tree_id: 2
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 10000
+  range: 8.0
+  radius: 0.0
+  base_damage: 30
+  damage_per_level: 12
+  stat_scaling: dx
+  scaling_mult: 1.3
+
+- vnum: 47
+  name: "Arrow Shower"
+  class_id: 1
+  tree_id: 2
+  type: aoe
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 8.0
+  radius: 4.0
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: dx
+  scaling_mult: 1.4
+
+- vnum: 48
+  name: "Fire Arrow"
+  class_id: 1
+  tree_id: 2
+  type: aoe
+  base_sp: 30
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 8.0
+  radius: 3.5
+  base_damage: 40
+  damage_per_level: 16
+  stat_scaling: dx
+  scaling_mult: 1.5
+
+- vnum: 49
+  name: "Feather Walk"
+  class_id: 1
+  tree_id: 2
+  type: buff
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: speed
+  buff_value: 25
+
+- vnum: 50
+  name: "Poison Arrow"
+  class_id: 1
+  tree_id: 2
+  type: target
+  base_sp: 25
+  sp_per_level: 4
+  cooldown_ms: 12000
+  range: 8.0
+  radius: 0.0
+  base_damage: 35
+  damage_per_level: 12
+  stat_scaling: dx
+  scaling_mult: 1.2
+
+# ====================================================================
+# 2: SURA
+# ====================================================================
+
+# Tree 1: Weapon Sura
+- vnum: 61
+  name: "Finger Strike"
+  class_id: 2
+  tree_id: 1
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 10000
+  range: 3.5
+  radius: 0.0
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: iq
+  scaling_mult: 1.4
+
+- vnum: 62
+  name: "Dragon Swirl"
+  class_id: 2
+  tree_id: 1
+  type: self_aoe
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 3.5
+  base_damage: 40
+  damage_per_level: 15
+  stat_scaling: iq
+  scaling_mult: 1.5
+
+- vnum: 63
+  name: "Enchanted Blade"
+  class_id: 2
+  tree_id: 1
+  type: buff
+  base_sp: 30
+  sp_per_level: 6
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: attack
+  buff_value: 35
+
+- vnum: 64
+  name: "Fear"
+  class_id: 2
+  tree_id: 1
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: defense
+  buff_value: 25
+
+- vnum: 65
+  name: "Enchanted Armour"
+  class_id: 2
+  tree_id: 1
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: defense
+  buff_value: 30
+
+# Tree 2: Magic Sura
+- vnum: 76
+  name: "Dark Strike"
+  class_id: 2
+  tree_id: 2
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 10000
+  range: 8.0
+  radius: 0.0
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: iq
+  scaling_mult: 1.4
+
+- vnum: 77
+  name: "Flame Strike"
+  class_id: 2
+  tree_id: 2
+  type: self_aoe
+  base_sp: 30
+  sp_per_level: 6
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 4.0
+  base_damage: 45
+  damage_per_level: 18
+  stat_scaling: iq
+  scaling_mult: 1.6
+
+- vnum: 78
+  name: "Flame Spirit"
+  class_id: 2
+  tree_id: 2
+  type: buff
+  base_sp: 30
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: attack
+  buff_value: 25
+
+- vnum: 79
+  name: "Dark Protection"
+  class_id: 2
+  tree_id: 2
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: defense
+  buff_value: 30
+
+- vnum: 80
+  name: "Spirit Strike"
+  class_id: 2
+  tree_id: 2
+  type: target
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 12000
+  range: 8.0
+  radius: 2.0
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: iq
+  scaling_mult: 1.3
+
+# ====================================================================
+# 3: SHAMAN
+# ====================================================================
+
+# Tree 1: Dragon Shaman
+- vnum: 91
+  name: "Flying Talisman"
+  class_id: 3
+  tree_id: 1
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 8000
+  range: 8.0
+  radius: 0.0
+  base_damage: 30
+  damage_per_level: 12
+  stat_scaling: iq
+  scaling_mult: 1.3
+
+- vnum: 92
+  name: "Shooting Dragon"
+  class_id: 3
+  tree_id: 1
+  type: target
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 12000
+  range: 8.0
+  radius: 2.0
+  base_damage: 35
+  damage_per_level: 14
+  stat_scaling: iq
+  scaling_mult: 1.4
+
+- vnum: 93
+  name: "Dragon's Roar"
+  class_id: 3
+  tree_id: 1
+  type: self_aoe
+  base_sp: 30
+  sp_per_level: 6
+  cooldown_ms: 15000
+  range: 0.0
+  radius: 4.5
+  base_damage: 45
+  damage_per_level: 16
+  stat_scaling: iq
+  scaling_mult: 1.6
+
+- vnum: 94
+  name: "Dragon's Blessing"
+  class_id: 3
+  tree_id: 1
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: attack
+  buff_value: 20
+
+- vnum: 95
+  name: "Reflect"
+  class_id: 3
+  tree_id: 1
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: defense
+  buff_value: 20
+
+# Tree 2: Lightning Shaman
+- vnum: 106
+  name: "Lightning Throw"
+  class_id: 3
+  tree_id: 2
+  type: target
+  base_sp: 20
+  sp_per_level: 4
+  cooldown_ms: 8000
+  range: 8.0
+  radius: 0.0
+  base_damage: 30
+  damage_per_level: 12
+  stat_scaling: iq
+  scaling_mult: 1.3
+
+- vnum: 107
+  name: "Lightning Claw"
+  class_id: 3
+  tree_id: 2
+  type: target
+  base_sp: 25
+  sp_per_level: 4
+  cooldown_ms: 10000
+  range: 8.0
+  radius: 3.0
+  base_damage: 35
+  damage_per_level: 13
+  stat_scaling: iq
+  scaling_mult: 1.3
+
+- vnum: 108
+  name: "Lightning Strike"
+  class_id: 3
+  tree_id: 2
+  type: aoe
+  base_sp: 30
+  sp_per_level: 6
+  cooldown_ms: 15000
+  range: 8.0
+  radius: 4.0
+  base_damage: 40
+  damage_per_level: 15
+  stat_scaling: iq
+  scaling_mult: 1.5
+
+- vnum: 109
+  name: "Cure"
+  class_id: 3
+  tree_id: 2
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 12000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 0
+  buff_stat: heal
+  buff_value: 150
+
+- vnum: 110
+  name: "Swiftness"
+  class_id: 3
+  tree_id: 2
+  type: buff
+  base_sp: 25
+  sp_per_level: 5
+  cooldown_ms: 60000
+  range: 0.0
+  radius: 0.0
+  buff_duration_sec: 60
+  buff_stat: speed
+  buff_value: 30

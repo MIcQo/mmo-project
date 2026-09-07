@@ -38,6 +38,7 @@ func baseClasses() []*Class {
 func baseSet() *Set {
 	return &Set{
 		Items: map[int]*Item{}, Mobs: map[int]*Mob{}, DropTables: map[string]*DropTable{},
+		Skills: map[int]*Skill{},
 		Levels: baseLevels(), Classes: baseClasses(),
 		StatusPointsPerLevel: 3, MaxStatValue: 90,
 	}
@@ -612,6 +613,105 @@ func TestShippedWarpsAreReciprocal(t *testing.T) {
 		if !found {
 			t.Errorf("warp %s goes from map %d to map %d with no way back",
 				w.ID, w.MapID, w.TargetMap)
+		}
+	}
+}
+
+func TestSkillsValidation(t *testing.T) {
+	goodSkill := func() Skill {
+		return Skill{
+			Vnum: 1, Name: "Sword Spin", ClassID: 0, TreeID: 1,
+			Type: "self_aoe", Radius: 4.0, Range: 0, CooldownMs: 15000,
+			BaseSP: 25, BaseDamage: 40, StatScaling: "st",
+		}
+	}
+
+	tests := []struct {
+		name      string
+		mutate    func(*Skill)
+		wantError string
+	}{
+		{
+			name: "radius exceeds ceiling",
+			mutate: func(s *Skill) {
+				s.Radius = MaxSkillRadius + 0.1
+			},
+			wantError: "exceeds maximum AoE radius",
+		},
+		{
+			name: "negative radius",
+			mutate: func(s *Skill) {
+				s.Radius = -1.0
+			},
+			wantError: "cannot be negative",
+		},
+		{
+			name: "invalid class_id",
+			mutate: func(s *Skill) {
+				s.ClassID = 99
+			},
+			wantError: "invalid class_id",
+		},
+		{
+			name: "invalid tree_id",
+			mutate: func(s *Skill) {
+				s.TreeID = 3
+			},
+			wantError: "tree_id 3 must be 1 or 2",
+		},
+		{
+			name: "unknown type",
+			mutate: func(s *Skill) {
+				s.Type = "laser_beam"
+			},
+			wantError: "unknown type",
+		},
+		{
+			name: "unknown stat scaling",
+			mutate: func(s *Skill) {
+				s.StatScaling = "luck"
+			},
+			wantError: "unknown stat_scaling",
+		},
+		{
+			name: "negative cooldown",
+			mutate: func(s *Skill) {
+				s.CooldownMs = -10
+			},
+			wantError: "cooldown -10 cannot be negative",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := baseSet()
+			sk := goodSkill()
+			tt.mutate(&sk)
+			s.Skills[sk.Vnum] = &sk
+			err := s.validate()
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tt.wantError)
+			}
+			if !strings.Contains(err.Error(), tt.wantError) {
+				t.Fatalf("expected error containing %q, got %q", tt.wantError, err.Error())
+			}
+		})
+	}
+}
+
+func TestShippedSkillsLoadedAndValid(t *testing.T) {
+	set, err := Load("../../data/protos")
+	if err != nil {
+		t.Fatalf("load protos: %v", err)
+	}
+	if len(set.Skills) == 0 {
+		t.Fatal("no skills loaded from protos")
+	}
+
+	for job := 1; job <= ClassCount*2; job++ {
+		skills := set.SkillsForJob(job)
+		if len(skills) == 0 {
+			t.Errorf("job %d has 0 skills loaded", job)
 		}
 	}
 }

@@ -105,13 +105,43 @@ type RefineResult struct {
 	Err     error
 }
 
-func (DropResult) isResult()     {}
-func (PickupResult) isResult()   {}
-func (ProgressResult) isResult() {}
-func (MoveResult) isResult()     {}
-func (ShopBuyResult) isResult()  {}
-func (ShopSellResult) isResult() {}
-func (RefineResult) isResult()   {}
+type AllocSkillPointResult struct {
+	ConnID       uint64
+	CharID       int64
+	SkillVnum    int
+	NewLevel     int
+	NewMastery   int
+	RemainPoints int
+	Err          error
+}
+
+type SetJobResult struct {
+	ConnID     uint64
+	CharID     int64
+	Job        int
+	SkillVnums []int
+	Err        error
+}
+
+type SaveSkillResult struct {
+	ConnID    uint64
+	CharID    int64
+	SkillVnum int
+	Level     int
+	Mastery   int
+	Err       error
+}
+
+func (DropResult) isResult()            {}
+func (PickupResult) isResult()          {}
+func (ProgressResult) isResult()        {}
+func (MoveResult) isResult()            {}
+func (ShopBuyResult) isResult()         {}
+func (ShopSellResult) isResult()        {}
+func (RefineResult) isResult()          {}
+func (AllocSkillPointResult) isResult() {}
+func (SetJobResult) isResult()          {}
+func (SaveSkillResult) isResult()       {}
 
 // ErrOverloaded means the critical queue was full. It surfaces to the player as
 // a failed pickup rather than being silently swallowed.
@@ -319,6 +349,97 @@ func (w *Writer) RefineItem(charID int64, connID uint64, slot int,
 		go deliver(context.Background(), reply, RefineResult{
 			ConnID: connID, CharID: charID, Slot: slot, Err: ErrOverloaded,
 		})
+	}
+}
+
+// AllocSkillPoint deducts 1 skill point and upgrades skill level atomically.
+func (w *Writer) AllocSkillPoint(charID int64, connID uint64,
+	skillVnum, newLevel, newMastery int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		remain, err := db.AllocSkillPoint(ctx, w.pool, charID, skillVnum, newLevel, newMastery)
+		deliver(ctx, reply, AllocSkillPointResult{
+			ConnID:       connID,
+			CharID:       charID,
+			SkillVnum:    skillVnum,
+			NewLevel:     newLevel,
+			NewMastery:   newMastery,
+			RemainPoints: remain,
+			Err:          err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, alloc skill point refused", "char_id", charID)
+		go deliver(context.Background(), reply, AllocSkillPointResult{
+			ConnID:    connID,
+			CharID:    charID,
+			SkillVnum: skillVnum,
+			Err:       ErrOverloaded,
+		})
+	}
+}
+
+// SetCharacterJob chooses the player's class specialization and initializes tree skills.
+func (w *Writer) SetCharacterJob(charID int64, connID uint64,
+	job int, skillVnums []int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		err := db.SetCharacterJob(ctx, w.pool, charID, job, skillVnums)
+		deliver(ctx, reply, SetJobResult{
+			ConnID:     connID,
+			CharID:     charID,
+			Job:        job,
+			SkillVnums: skillVnums,
+			Err:        err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, set job refused", "char_id", charID)
+		go deliver(context.Background(), reply, SetJobResult{
+			ConnID: connID,
+			CharID: charID,
+			Job:    job,
+			Err:    ErrOverloaded,
+		})
+	}
+}
+
+// SaveSkill saves a character's skill level and mastery.
+func (w *Writer) SaveSkill(charID int64, connID uint64,
+	skillVnum, level, mastery int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		err := db.SaveCharacterSkill(ctx, w.pool, charID, skillVnum, level, mastery)
+		if reply != nil {
+			deliver(ctx, reply, SaveSkillResult{
+				ConnID:    connID,
+				CharID:    charID,
+				SkillVnum: skillVnum,
+				Level:     level,
+				Mastery:   mastery,
+				Err:       err,
+			})
+		}
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, save skill refused", "char_id", charID)
+		if reply != nil {
+			go deliver(context.Background(), reply, SaveSkillResult{
+				ConnID:    connID,
+				CharID:    charID,
+				SkillVnum: skillVnum,
+				Err:       ErrOverloaded,
+			})
+		}
 	}
 }
 

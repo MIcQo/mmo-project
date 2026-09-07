@@ -154,6 +154,43 @@ type Warp struct {
 	MinLevel int `yaml:"min_level"`
 }
 
+// Skill represents a player combat or utility ability defined in skills.yaml.
+type Skill struct {
+	Vnum            int     `yaml:"vnum"`
+	Name            string  `yaml:"name"`
+	ClassID         int     `yaml:"class_id"`
+	TreeID          int     `yaml:"tree_id"`
+	Type            string  `yaml:"type"` // target, self_aoe, aoe, buff
+	BaseSP          int     `yaml:"base_sp"`
+	SPPerLevel      int     `yaml:"sp_per_level"`
+	CooldownMs      int     `yaml:"cooldown_ms"`
+	Range           float32 `yaml:"range"`
+	Radius          float32 `yaml:"radius"`
+	BaseDamage      int     `yaml:"base_damage"`
+	DamagePerLevel  int     `yaml:"damage_per_level"`
+	StatScaling     string  `yaml:"stat_scaling"` // st, ht, dx, iq
+	ScalingMult     float32 `yaml:"scaling_mult"`
+	BuffDurationSec int     `yaml:"buff_duration_sec"`
+	BuffStat        string  `yaml:"buff_stat"`
+	BuffValue       int     `yaml:"buff_value"`
+}
+
+func (s *Skill) SPCost(level int) int {
+	if level <= 1 {
+		return s.BaseSP
+	}
+	return s.BaseSP + (level-1)*s.SPPerLevel
+}
+
+func (s *Skill) CalcDamage(level, statVal int) int {
+	dmg := s.BaseDamage
+	if level > 1 {
+		dmg += (level - 1) * s.DamagePerLevel
+	}
+	dmg += int(float32(statVal) * s.ScalingMult)
+	return dmg
+}
+
 // ClassCount is how many player classes there are. It mirrors
 // world.PlayerAppearanceCount / 2: the eight player models are ordered
 // class-major, so a class is appearance / 2. world.TestMirroredConstantsAgree
@@ -211,6 +248,7 @@ type Set struct {
 	DropTables map[string]*DropTable
 	Spawns     []Spawn
 	Warps      []Warp
+	Skills     map[int]*Skill
 
 	// Levels is indexed by level-1 and validated contiguous, so the last row
 	// is the cap.
@@ -242,6 +280,31 @@ func (s *Set) ClassByID(id int) *Class {
 		}
 	}
 	return nil
+}
+
+// Skill returns the skill definition for a vnum, or nil.
+func (s *Set) Skill(vnum int) *Skill {
+	if s == nil || s.Skills == nil {
+		return nil
+	}
+	return s.Skills[vnum]
+}
+
+// SkillsForJob returns skills matching the given job (1..8).
+// Job 1 = class 0 tree 1, Job 2 = class 0 tree 2, etc.
+func (s *Set) SkillsForJob(job int) []*Skill {
+	if s == nil || job < 1 || job > ClassCount*2 {
+		return nil
+	}
+	classID := (job - 1) / 2
+	treeID := ((job - 1) % 2) + 1
+	var out []*Skill
+	for _, sk := range s.Skills {
+		if sk.ClassID == classID && sk.TreeID == treeID {
+			out = append(out, sk)
+		}
+	}
+	return out
 }
 
 // Store publishes the current Set. Readers call Current with no locking.
@@ -305,6 +368,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "classes.yaml"), &classes); err != nil {
 		return nil, err
 	}
+	var skills []Skill
+	if err := readYAML(filepath.Join(dir, "skills.yaml"), &skills); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 
 	set := &Set{
 		Items:                make(map[int]*Item, len(items)),
@@ -313,6 +380,7 @@ func Load(dir string) (*Set, error) {
 		DropTables:           make(map[string]*DropTable, len(tables)),
 		Spawns:               spawns,
 		Warps:                warps,
+		Skills:               make(map[int]*Skill, len(skills)),
 		Levels:               levels,
 		Classes:              make([]*Class, 0, len(classes.Classes)),
 		StatusPointsPerLevel: classes.StatusPointsPerLevel,
@@ -350,6 +418,12 @@ func Load(dir string) (*Set, error) {
 		}
 		set.Mobs[mobs[i].Vnum] = &mobs[i]
 	}
+	for i := range skills {
+		if _, dup := set.Skills[skills[i].Vnum]; dup {
+			return nil, fmt.Errorf("skills.yaml: duplicate vnum %d", skills[i].Vnum)
+		}
+		set.Skills[skills[i].Vnum] = &skills[i]
+	}
 
 	if err := set.validate(); err != nil {
 		return nil, err
@@ -365,6 +439,27 @@ func Load(dir string) (*Set, error) {
 //
 // world.TestMirroredConstantsAgree pins the two together.
 const MaxAggroRange float32 = 8
+
+// MaxSkillRadius mirrors world.GuaranteedVisionRadius. Invariant 3 mandates that
+// no AoE skill reaches beyond the 3x3 AOI vision radius (8.0m).
+const MaxSkillRadius float32 = 8
+
+// KnownSkillTypes defines valid skill targeting paradigms.
+var KnownSkillTypes = map[string]bool{
+	"target":   true,
+	"self_aoe": true,
+	"aoe":      true,
+	"buff":     true,
+}
+
+// KnownStatScaling defines status attributes that scale skills.
+var KnownStatScaling = map[string]bool{
+	"":   true,
+	"st": true,
+	"ht": true,
+	"dx": true,
+	"iq": true,
+}
 
 // KnownWeaponTypes mirrors the WeaponType constants in the world package. It
 // lives here so a typo in content fails at boot rather than silently rendering
@@ -511,7 +606,46 @@ func (s *Set) validate() error {
 	if err := s.validateLevels(); err != nil {
 		return err
 	}
+	if err := s.validateSkills(); err != nil {
+		return err
+	}
 	return s.validateClasses()
+}
+
+func (s *Set) validateSkills() error {
+	for _, sk := range s.Skills {
+		if sk.Vnum <= 0 {
+			return fmt.Errorf("skill vnum %d must be positive", sk.Vnum)
+		}
+		if sk.ClassID < 0 || sk.ClassID >= ClassCount {
+			return fmt.Errorf("skill %d (%s): invalid class_id %d", sk.Vnum, sk.Name, sk.ClassID)
+		}
+		if sk.TreeID < 1 || sk.TreeID > 2 {
+			return fmt.Errorf("skill %d (%s): tree_id %d must be 1 or 2", sk.Vnum, sk.Name, sk.TreeID)
+		}
+		if !KnownSkillTypes[sk.Type] {
+			return fmt.Errorf("skill %d (%s): unknown type %q", sk.Vnum, sk.Name, sk.Type)
+		}
+		if !KnownStatScaling[sk.StatScaling] {
+			return fmt.Errorf("skill %d (%s): unknown stat_scaling %q", sk.Vnum, sk.Name, sk.StatScaling)
+		}
+		if sk.Radius > MaxSkillRadius {
+			return fmt.Errorf("skill %d (%s): radius %v exceeds maximum AoE radius %v", sk.Vnum, sk.Name, sk.Radius, MaxSkillRadius)
+		}
+		if sk.Radius < 0 {
+			return fmt.Errorf("skill %d (%s): radius %v cannot be negative", sk.Vnum, sk.Name, sk.Radius)
+		}
+		if sk.Range < 0 {
+			return fmt.Errorf("skill %d (%s): range %v cannot be negative", sk.Vnum, sk.Name, sk.Range)
+		}
+		if sk.CooldownMs < 0 {
+			return fmt.Errorf("skill %d (%s): cooldown %d cannot be negative", sk.Vnum, sk.Name, sk.CooldownMs)
+		}
+		if sk.BaseSP < 0 {
+			return fmt.Errorf("skill %d (%s): base_sp %d cannot be negative", sk.Vnum, sk.Name, sk.BaseSP)
+		}
+	}
+	return nil
 }
 
 // validateWaves checks one stone's summon schedule. The thresholds must descend

@@ -32,16 +32,19 @@ type Character struct {
 	// it carries a newer version than the row holds.
 	ProgressVersion int64
 	Gold            int64
+	Job             int
+	SkillPoints     int
 }
 
 const characterColumns = `id, account_id, name, map_id, x, y, level, hp, max_hp, exp, appearance,
-	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold`
+	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold, job, skill_points`
 
 func scanCharacter(row pgx.Row) (Character, error) {
 	var c Character
 	err := row.Scan(&c.ID, &c.AccountID, &c.Name, &c.MapID, &c.X, &c.Y,
 		&c.Level, &c.HP, &c.MaxHP, &c.Exp, &c.Appearance,
-		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold)
+		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold,
+		&c.Job, &c.SkillPoints)
 	return c, err
 }
 
@@ -171,6 +174,8 @@ type CharacterProgress struct {
 	MaxHP, MaxSP   int
 	HP, SP         int
 	Gold           int64
+	Job            int
+	SkillPoints    int
 }
 
 // SaveCharacterProgress writes the snapshot if, and only if, its version is
@@ -196,12 +201,15 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 			st = $7, ht = $8, dx = $9, iq = $10, status_points = $11,
 			max_hp = $12, max_sp = $13, hp = $14, sp = $15,
 			gold = $17,
+			job = $18,
+			skill_points = $19,
 			progress_version = $2,
 			last_played = now()
 		WHERE id = $1 AND progress_version < $2`,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
-		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold)
+		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold,
+		p.Job, p.SkillPoints)
 	if err != nil {
 		return false, 0, err
 	}

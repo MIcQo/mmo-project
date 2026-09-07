@@ -67,9 +67,10 @@ const (
 type Cmd interface{ isCmd() }
 
 type CmdEnter struct {
-	Conn *inet.Conn
-	Char db.Character
-	Inv  []db.InventoryItem
+	Conn   *inet.Conn
+	Char   db.Character
+	Inv    []db.InventoryItem
+	Skills []db.CharacterSkill
 }
 
 type CmdLeave struct{ ConnID uint64 }
@@ -145,19 +146,40 @@ type CmdRefineItem struct {
 	UseScroll bool
 }
 
-func (CmdEnter) isCmd()          {}
-func (CmdLeave) isCmd()          {}
-func (CmdMove) isCmd()           {}
-func (CmdAttack) isCmd()         {}
-func (CmdPickup) isCmd()         {}
-func (CmdRespawnReq) isCmd()     {}
-func (CmdAllocStatPoint) isCmd() {}
-func (CmdMoveItem) isCmd()       {}
-func (CmdUseItem) isCmd()        {}
-func (CmdNpcInteract) isCmd()    {}
-func (CmdShopBuy) isCmd()        {}
-func (CmdShopSell) isCmd()       {}
-func (CmdRefineItem) isCmd()     {}
+type CmdSelectJob struct {
+	ConnID uint64
+	Job    uint8
+}
+
+type CmdAllocSkillPoint struct {
+	ConnID    uint64
+	SkillVnum uint32
+}
+
+type CmdSkillUse struct {
+	ConnID    uint64
+	SkillVnum uint32
+	TargetID  uint32
+	X         float32
+	Y         float32
+}
+
+func (CmdEnter) isCmd()           {}
+func (CmdLeave) isCmd()           {}
+func (CmdMove) isCmd()            {}
+func (CmdAttack) isCmd()          {}
+func (CmdPickup) isCmd()          {}
+func (CmdRespawnReq) isCmd()      {}
+func (CmdAllocStatPoint) isCmd()  {}
+func (CmdMoveItem) isCmd()        {}
+func (CmdUseItem) isCmd()         {}
+func (CmdNpcInteract) isCmd()     {}
+func (CmdShopBuy) isCmd()         {}
+func (CmdShopSell) isCmd()        {}
+func (CmdRefineItem) isCmd()      {}
+func (CmdSelectJob) isCmd()       {}
+func (CmdAllocSkillPoint) isCmd() {}
+func (CmdSkillUse) isCmd()        {}
 
 // ---------------------------------------------------------------- zone
 
@@ -509,6 +531,12 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onShopSell(c)
 	case CmdRefineItem:
 		z.onRefineItem(c)
+	case CmdSelectJob:
+		z.onSelectJob(c)
+	case CmdAllocSkillPoint:
+		z.onAllocSkillPoint(c)
+	case CmdSkillUse:
+		z.onSkillUse(c)
 	}
 }
 
@@ -558,12 +586,30 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.statusPoints = c.Char.StatusPoints
 	e.sp = c.Char.SP
 	e.progressVersion = c.Char.ProgressVersion
+	e.job = c.Char.Job
+	e.skillPoints = c.Char.SkillPoints
+	e.skills = make(map[int]*SkillEntry, len(c.Skills))
+	e.cooldowns = make(map[int]time.Time)
+	e.activeBuffs = make(map[string]ActiveBuff)
+	for _, s := range c.Skills {
+		e.skills[s.SkillVnum] = &SkillEntry{
+			Vnum:       s.SkillVnum,
+			Level:      s.Level,
+			Mastery:    s.Mastery,
+			LastReadAt: s.LastReadAt,
+		}
+	}
 	if hasCarried {
 		e.X, e.Y = carried.x, carried.y
 		e.HP, e.sp = carried.hp, carried.sp
 		e.level, e.exp = carried.level, carried.exp
 		e.st, e.ht, e.dx, e.iq = carried.st, carried.ht, carried.dx, carried.iq
 		e.statusPoints = carried.statusPoints
+		e.job = carried.job
+		e.skillPoints = carried.skillPoints
+		if len(carried.skills) > 0 {
+			e.skills = carried.skills
+		}
 		if carried.version > e.progressVersion {
 			e.progressVersion = carried.version
 		}
@@ -696,6 +742,11 @@ func (z *Zone) onEnter(c CmdEnter) {
 	// not received these yet shows dashes rather than guessing.
 	z.sendStatus(e)
 	c.Conn.Send(vitalsPacketFor(e))
+	c.Conn.Send(&protocol.SkillList{
+		Job:         uint8(e.job),
+		SkillPoints: uint16(e.skillPoints),
+		Skills:      e.skillInfos(),
+	})
 
 	// Tell the newcomer about its surroundings, and its surroundings about it.
 	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
@@ -757,6 +808,13 @@ func (z *Zone) recomputeStats(e *Entity) {
 			e.stats.AttackMin += eq.RefineLevel * 3
 			e.stats.AttackMax += eq.RefineLevel * 5
 		}
+	}
+	if buff, ok := e.activeBuffs["attack"]; ok {
+		e.stats.AttackMin += buff.Value
+		e.stats.AttackMax += buff.Value
+	}
+	if buff, ok := e.activeBuffs["defense"]; ok {
+		e.stats.Defense += buff.Value
 	}
 	e.MaxHP = e.stats.MaxHP
 	e.maxSP = e.stats.MaxSP
@@ -1095,7 +1153,9 @@ func (z *Zone) saveProgressTo(e *Entity, mapID int) {
 		Level: e.level, Exp: e.exp,
 		ST: e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
 		MaxHP: e.MaxHP, MaxSP: e.maxSP, HP: e.HP, SP: e.sp,
-		Gold: e.gold,
+		Gold:        e.gold,
+		Job:         e.job,
+		SkillPoints: e.skillPoints,
 	}, z.replies)
 	e.progressDirty = !ok
 }

@@ -22,6 +22,7 @@
 extends CanvasLayer
 
 const CharacterWindowScene := preload("res://scenes/ui/CharacterWindow.tscn")
+const CharacterWindowScript := preload("res://scripts/ui/CharacterWindow.gd")
 const InventoryWindowScene := preload("res://scenes/ui/InventoryWindow.tscn")
 const EquipmentWindowScene := preload("res://scenes/ui/EquipmentWindow.tscn")
 const RespawnDialogScene := preload("res://scenes/ui/RespawnDialog.tscn")
@@ -40,6 +41,9 @@ signal unequip_requested(slot_index: int)
 signal equip_requested(slot_index: int)
 signal use_item_requested(slot_index: int)
 signal move_item_requested(src_slot: int, dst_slot: int)
+signal skill_allocated(vnum: int)
+signal job_selected(job: int)
+signal skill_use_requested(vnum: int)
 
 @onready var _root: Control = $Root
 @onready var _windows: Control = $Root/Windows
@@ -70,6 +74,9 @@ var _chat: GameWindow = null
 var _respawn_dialog: Control = null
 
 var _bars := {}
+var _quickslot_buttons: Array = []
+var _quickslot_skills: Array = [0, 0, 0, 0, 0, 0, 0, 0]
+var _quickslot_cooldowns: Dictionary = {}
 
 const HELP := """WASD           move, relative to the camera
 Left click     walk there, or target and attack what you clicked
@@ -114,6 +121,9 @@ func _ready() -> void:
 
 	_character_window = _add_window(CharacterWindowScene)
 	_character_window.stat_allocated.connect(func(stat: int): stat_allocated.emit(stat))
+	_character_window.skill_allocated.connect(func(vnum: int): skill_allocated.emit(vnum))
+	_character_window.job_selected.connect(func(job: int): job_selected.emit(job))
+	_character_window.skill_use_requested.connect(func(vnum: int): skill_use_requested.emit(vnum))
 	_inventory_window = _add_window(InventoryWindowScene)
 	_inventory_window.item_right_clicked.connect(_on_inventory_item_right_clicked)
 	_inventory_window.item_moved.connect(func(src: int, dst: int): move_item_requested.emit(src, dst))
@@ -154,6 +164,7 @@ var _fps_accum := 0.0
 
 
 func _process(delta: float) -> void:
+	_update_quickslot_cooldowns()
 	_fps_accum += delta
 	if _fps_accum < FPS_INTERVAL:
 		return
@@ -202,10 +213,10 @@ func _make_quickslot(index: int) -> Control:
 	var slot := Panel.new()
 	slot.name = "Slot%d" % (index + 1)
 	slot.custom_minimum_size = Vector2(LayoutSpec.SLOT, LayoutSpec.SLOT)
-	slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	slot.tooltip_text = "quickslots need skills (Phase 5) or usable items (Phase 4)"
+	slot.mouse_filter = Control.MOUSE_FILTER_PASS
 
 	var number := Label.new()
+	number.name = "Num"
 	# 1-4 then F1-F4, the reference's own labelling.
 	number.text = str(index + 1) if index < 4 else "F%d" % (index - 3)
 	number.position = Vector2(2, 0)
@@ -213,7 +224,82 @@ func _make_quickslot(index: int) -> Control:
 	number.modulate = Color(1, 1, 1, 0.4)
 	number.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	slot.add_child(number)
+
+	var btn := Button.new()
+	btn.name = "Btn"
+	btn.set_anchors_preset(Control.PRESET_FULL_RECT)
+	btn.flat = true
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.add_theme_font_size_override("font_size", 8)
+	btn.tooltip_text = "quickslot %d" % (index + 1)
+	btn.pressed.connect(func(): trigger_quickslot(index))
+	slot.add_child(btn)
+
+	var cd_label := Label.new()
+	cd_label.name = "Cd"
+	cd_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	cd_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	cd_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	cd_label.add_theme_font_size_override("font_size", 9)
+	cd_label.add_theme_color_override("font_color", Color(1, 0.3, 0.3))
+	cd_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cd_label.visible = false
+	slot.add_child(cd_label)
+
+	_quickslot_buttons.append({"panel": slot, "btn": btn, "cd": cd_label, "number": number})
 	return slot
+
+
+func trigger_quickslot(index: int) -> void:
+	if index < 0 or index >= _quickslot_skills.size():
+		return
+	var vnum: int = _quickslot_skills[index]
+	if vnum > 0:
+		skill_use_requested.emit(vnum)
+
+
+func bind_skill_to_slot(index: int, vnum: int) -> void:
+	if index < 0 or index >= _quickslot_skills.size():
+		return
+	_quickslot_skills[index] = vnum
+	_update_quickslot_visual(index)
+
+
+func _update_quickslot_visual(index: int) -> void:
+	if index < 0 or index >= _quickslot_buttons.size():
+		return
+	var entry = _quickslot_buttons[index]
+	var vnum: int = _quickslot_skills[index]
+	if vnum <= 0:
+		entry.btn.text = ""
+		entry.btn.tooltip_text = "quickslot %d" % (index + 1)
+		return
+	var skill_name: String = CharacterWindowScript.SKILL_NAMES.get(vnum, "Skill %d" % vnum)
+	entry.btn.text = skill_name.substr(0, 4)
+	entry.btn.tooltip_text = "%s (%d)" % [skill_name, vnum]
+
+
+func set_skill_cooldown(vnum: int, duration_ms: int) -> void:
+	_quickslot_cooldowns[vnum] = Time.get_ticks_msec() + duration_ms
+
+
+func _update_quickslot_cooldowns() -> void:
+	var now := Time.get_ticks_msec()
+	for i in range(_quickslot_buttons.size()):
+		var entry = _quickslot_buttons[i]
+		var vnum: int = _quickslot_skills[i]
+		if vnum <= 0:
+			entry.cd.visible = false
+			continue
+		var expiry: int = _quickslot_cooldowns.get(vnum, 0)
+		if expiry > now:
+			var remaining_sec: float = float(expiry - now) / 1000.0
+			entry.cd.visible = true
+			entry.cd.text = "%.1f" % remaining_sec
+			entry.btn.modulate = Color(0.5, 0.5, 0.5, 0.8)
+		else:
+			entry.cd.visible = false
+			entry.btn.modulate = Color(1, 1, 1, 1)
 
 
 func _make_page_indicator() -> Control:
@@ -336,6 +422,33 @@ func open_refine() -> void:
 func on_refine_result(ok: bool, destroyed: bool, new_level: int) -> void:
 	if _refine_dialog != null:
 		_refine_dialog.on_refine_result(ok, destroyed, new_level)
+
+
+func set_skills(job: int, skill_points: int, skills: Array, player_level: int, player_class: int) -> void:
+	if _character_window != null:
+		_character_window.set_skills(job, skill_points, skills, player_level, player_class)
+	var slot_idx := 0
+	for sk in skills:
+		if sk.level > 0 or sk.mastery > 0:
+			if slot_idx < _quickslot_skills.size() and _quickslot_skills[slot_idx] == 0:
+				bind_skill_to_slot(slot_idx, sk.vnum)
+				slot_idx += 1
+
+
+func update_skill(skill_points: int, skill_vnum: int, level: int, mastery: int) -> void:
+	if _character_window != null:
+		_character_window.update_skill(skill_points, skill_vnum, level, mastery)
+	if level > 0 or mastery > 0:
+		var found := false
+		for s in _quickslot_skills:
+			if s == skill_vnum:
+				found = true
+				break
+		if not found:
+			for i in range(_quickslot_skills.size()):
+				if _quickslot_skills[i] == 0:
+					bind_skill_to_slot(i, skill_vnum)
+					break
 
 
 func _on_inventory_item_right_clicked(slot: int, item: Dictionary) -> void:

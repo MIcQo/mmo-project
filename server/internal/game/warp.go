@@ -61,6 +61,14 @@ func (s *Server) performWarp(req world.WarpRequest) {
 		return
 	}
 
+	skills, err := db.LoadCharacterSkills(s.ctx, s.pool, req.Char.ID)
+	if err != nil {
+		slog.Error("warp: load skills", "char", req.Char.ID, "err", err)
+		req.Conn.Send(&protocol.ServerError{Code: 15, Message: "server error"})
+		req.Conn.Close()
+		return
+	}
+
 	// Published before the entry is submitted. A movement packet that arrives
 	// in the gap is looked up in the destination zone, finds no entity for this
 	// connection and is ignored -- whereas one looked up in the origin zone
@@ -68,7 +76,7 @@ func (s *Server) performWarp(req world.WarpRequest) {
 	// character that is between maps.
 	sess.mapID.Store(int64(req.TargetMap))
 
-	if !target.Submit(world.CmdEnter{Conn: req.Conn, Char: req.Char, Inv: inv}) {
+	if !target.Submit(world.CmdEnter{Conn: req.Conn, Char: req.Char, Inv: inv, Skills: skills}) {
 		slog.Error("warp: destination mailbox full", "warp", req.WarpID,
 			"map", req.TargetMap, "char", req.Char.Name)
 		req.Conn.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})

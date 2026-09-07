@@ -21,6 +21,9 @@ const (
 	OpShopBuy               uint16 = 0x010F
 	OpShopSell              uint16 = 0x0110
 	OpRefineItem            uint16 = 0x0111
+	OpSelectJob             uint16 = 0x0112
+	OpAllocSkillPoint       uint16 = 0x0113
+	OpSkillUse              uint16 = 0x0114
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -49,6 +52,10 @@ const (
 	OpNpcDialog             uint16 = 0x021A
 	OpRefineResult          uint16 = 0x021B
 	OpItemRemove            uint16 = 0x021C
+	OpSkillList             uint16 = 0x021D
+	OpSkillUpdate           uint16 = 0x021E
+	OpSkillEffect           uint16 = 0x021F
+	OpCooldownSet           uint16 = 0x0220
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -73,6 +80,9 @@ var clientOpcodes = map[uint16]bool{
 	OpShopBuy:         true,
 	OpShopSell:        true,
 	OpRefineItem:      true,
+	OpSelectJob:       true,
+	OpAllocSkillPoint: true,
+	OpSkillUse:        true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -96,6 +106,9 @@ var OpcodeName = map[uint16]string{
 	OpShopBuy:               "ShopBuy",
 	OpShopSell:              "ShopSell",
 	OpRefineItem:            "RefineItem",
+	OpSelectJob:             "SelectJob",
+	OpAllocSkillPoint:       "AllocSkillPoint",
+	OpSkillUse:              "SkillUse",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -124,6 +137,10 @@ var OpcodeName = map[uint16]string{
 	OpNpcDialog:             "NpcDialog",
 	OpRefineResult:          "RefineResult",
 	OpItemRemove:            "ItemRemove",
+	OpSkillList:             "SkillList",
+	OpSkillUpdate:           "SkillUpdate",
+	OpSkillEffect:           "SkillEffect",
+	OpCooldownSet:           "CooldownSet",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -338,6 +355,24 @@ func (v *ShopItem) encode(w *Writer) {
 func (v *ShopItem) decode(r *Reader) {
 	v.Vnum = r.U32()
 	v.Price = r.U32()
+}
+
+type SkillInfo struct {
+	Vnum    uint32
+	Level   uint8
+	Mastery uint8
+}
+
+func (v *SkillInfo) encode(w *Writer) {
+	w.U32(v.Vnum)
+	w.U8(v.Level)
+	w.U8(v.Mastery)
+}
+
+func (v *SkillInfo) decode(r *Reader) {
+	v.Vnum = r.U32()
+	v.Level = r.U8()
+	v.Mastery = r.U8()
 }
 
 // CreateAccount is sent client to server.
@@ -657,6 +692,63 @@ func (p *RefineItem) Encode(w *Writer) {
 func (p *RefineItem) Decode(r *Reader) error {
 	p.Slot = r.U16()
 	p.UseScroll = r.Bool()
+	return r.Err()
+}
+
+// SelectJob is sent client to server.
+type SelectJob struct {
+	Job uint8
+}
+
+func (p *SelectJob) Op() uint16 { return OpSelectJob }
+
+func (p *SelectJob) Encode(w *Writer) {
+	w.U8(p.Job)
+}
+
+func (p *SelectJob) Decode(r *Reader) error {
+	p.Job = r.U8()
+	return r.Err()
+}
+
+// AllocSkillPoint is sent client to server.
+type AllocSkillPoint struct {
+	SkillVnum uint32
+}
+
+func (p *AllocSkillPoint) Op() uint16 { return OpAllocSkillPoint }
+
+func (p *AllocSkillPoint) Encode(w *Writer) {
+	w.U32(p.SkillVnum)
+}
+
+func (p *AllocSkillPoint) Decode(r *Reader) error {
+	p.SkillVnum = r.U32()
+	return r.Err()
+}
+
+// SkillUse is sent client to server.
+type SkillUse struct {
+	SkillVnum uint32
+	TargetID  uint32
+	X         float32
+	Y         float32
+}
+
+func (p *SkillUse) Op() uint16 { return OpSkillUse }
+
+func (p *SkillUse) Encode(w *Writer) {
+	w.U32(p.SkillVnum)
+	w.U32(p.TargetID)
+	w.F32(p.X)
+	w.F32(p.Y)
+}
+
+func (p *SkillUse) Decode(r *Reader) error {
+	p.SkillVnum = r.U32()
+	p.TargetID = r.U32()
+	p.X = r.F32()
+	p.Y = r.F32()
 	return r.Err()
 }
 
@@ -1408,6 +1500,108 @@ func (p *ItemRemove) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// SkillList is sent server to client.
+type SkillList struct {
+	Job         uint8
+	SkillPoints uint16
+	Skills      []SkillInfo
+}
+
+func (p *SkillList) Op() uint16 { return OpSkillList }
+
+func (p *SkillList) Encode(w *Writer) {
+	w.U8(p.Job)
+	w.U16(p.SkillPoints)
+	w.U16(uint16(len(p.Skills)))
+	for i := range p.Skills {
+		p.Skills[i].encode(w)
+	}
+}
+
+func (p *SkillList) Decode(r *Reader) error {
+	p.Job = r.U8()
+	p.SkillPoints = r.U16()
+	if n := r.Count(); n > 0 {
+		p.Skills = make([]SkillInfo, n)
+		for i := 0; i < n; i++ {
+			p.Skills[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// SkillUpdate is sent server to client.
+type SkillUpdate struct {
+	SkillPoints uint16
+	SkillVnum   uint32
+	Level       uint8
+	Mastery     uint8
+}
+
+func (p *SkillUpdate) Op() uint16 { return OpSkillUpdate }
+
+func (p *SkillUpdate) Encode(w *Writer) {
+	w.U16(p.SkillPoints)
+	w.U32(p.SkillVnum)
+	w.U8(p.Level)
+	w.U8(p.Mastery)
+}
+
+func (p *SkillUpdate) Decode(r *Reader) error {
+	p.SkillPoints = r.U16()
+	p.SkillVnum = r.U32()
+	p.Level = r.U8()
+	p.Mastery = r.U8()
+	return r.Err()
+}
+
+// SkillEffect is sent server to client.
+type SkillEffect struct {
+	AttackerID uint32
+	SkillVnum  uint32
+	TargetID   uint32
+	X          float32
+	Y          float32
+}
+
+func (p *SkillEffect) Op() uint16 { return OpSkillEffect }
+
+func (p *SkillEffect) Encode(w *Writer) {
+	w.U32(p.AttackerID)
+	w.U32(p.SkillVnum)
+	w.U32(p.TargetID)
+	w.F32(p.X)
+	w.F32(p.Y)
+}
+
+func (p *SkillEffect) Decode(r *Reader) error {
+	p.AttackerID = r.U32()
+	p.SkillVnum = r.U32()
+	p.TargetID = r.U32()
+	p.X = r.F32()
+	p.Y = r.F32()
+	return r.Err()
+}
+
+// CooldownSet is sent server to client.
+type CooldownSet struct {
+	SkillVnum  uint32
+	CooldownMs uint32
+}
+
+func (p *CooldownSet) Op() uint16 { return OpCooldownSet }
+
+func (p *CooldownSet) Encode(w *Writer) {
+	w.U32(p.SkillVnum)
+	w.U32(p.CooldownMs)
+}
+
+func (p *CooldownSet) Decode(r *Reader) error {
+	p.SkillVnum = r.U32()
+	p.CooldownMs = r.U32()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -1445,6 +1639,12 @@ func NewByOpcode(op uint16) Packet {
 		return &ShopSell{}
 	case OpRefineItem:
 		return &RefineItem{}
+	case OpSelectJob:
+		return &SelectJob{}
+	case OpAllocSkillPoint:
+		return &AllocSkillPoint{}
+	case OpSkillUse:
+		return &SkillUse{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -1501,6 +1701,14 @@ func NewByOpcode(op uint16) Packet {
 		return &RefineResult{}
 	case OpItemRemove:
 		return &ItemRemove{}
+	case OpSkillList:
+		return &SkillList{}
+	case OpSkillUpdate:
+		return &SkillUpdate{}
+	case OpSkillEffect:
+		return &SkillEffect{}
+	case OpCooldownSet:
+		return &CooldownSet{}
 	}
 	return nil
 }
