@@ -151,6 +151,8 @@ func _on_input_submitted(text: String) -> void:
 	elif text.begins_with("/duel ") or text == "/duel":
 		var args := text.substr(5).strip_edges()
 		command_entered.emit("duel", args)
+	elif text == "/mount" or text.begins_with("/mount "):
+		Net.send_mount_toggle()
 	else:
 		Net.send_chat_message(Packets.CHAT_TYPE_NORMAL, "", text)
 

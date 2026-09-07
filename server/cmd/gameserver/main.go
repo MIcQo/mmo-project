@@ -161,10 +161,10 @@ func main() {
 	// seconds of position do.
 	select {
 	case <-zoneDone:
-	case <-time.After(5 * time.Second):
+	case <-time.After(10 * time.Second):
 		slog.Warn("zones did not all stop in time; final snapshots may be missing")
 	}
-	writer.Flush(5 * time.Second)
+	writer.Flush(10 * time.Second)
 	stopWriter()
 	slog.Info("gameserver stopped")
 }

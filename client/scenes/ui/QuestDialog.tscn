@@ -1,0 +1,71 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/QuestDialog.gd" id="1_quest"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="QuestDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(320, 240)
+offset_right = 320.0
+offset_bottom = 240.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_quest")
+window_title = "Quest"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 6
+
+[node name="TitleLabel" type="Label" parent="Body/Box"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 12
+text = "Quest Title"
+horizontal_alignment = 1
+
+[node name="TextLabel" type="Label" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_font_sizes/font_size = 10
+text = "Quest Dialog Content"
+autowrap_mode = 3
+
+[node name="RewardsContainer" type="VBoxContainer" parent="Body/Box"]
+layout_mode = 2
+theme_override_constants/separation = 2
+
+[node name="RewardsHeader" type="Label" parent="Body/Box/RewardsContainer"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 10
+theme_override_colors/font_color = Color(0.9, 0.8, 0.3, 1)
+text = "Rewards:"
+
+[node name="RewardsText" type="Label" parent="Body/Box/RewardsContainer"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 9
+text = "200 EXP, 500 Yang"
+
+[node name="Buttons" type="HBoxContainer" parent="Body/Box"]
+layout_mode = 2
+alignment = 1
+theme_override_constants/separation = 12
+
+[node name="AcceptBtn" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Accept"
+custom_minimum_size = Vector2(80, 26)
+
+[node name="CompleteBtn" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Complete"
+custom_minimum_size = Vector2(80, 26)
+
+[node name="CloseBtn" type="Button" parent="Body/Box/Buttons"]
+layout_mode = 2
+focus_mode = 0
+text = "Close"
+custom_minimum_size = Vector2(80, 26)

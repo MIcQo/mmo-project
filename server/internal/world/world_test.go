@@ -194,6 +194,7 @@ func (z *Zone) addPlayer(x, y float32) *Entity {
 	e.skills = make(map[int]*SkillEntry)
 	e.cooldowns = make(map[int]time.Time)
 	e.activeBuffs = make(map[string]ActiveBuff)
+	e.quests = make(map[int]*QuestProgress)
 	e.connID = uint64(e.ID)
 	z.byConn[e.connID] = e.ID
 	z.recomputeStats(e)

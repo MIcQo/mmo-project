@@ -1,0 +1,67 @@
+# Quest definitions: level requirements, objectives, rewards.
+# Types: dialog, kill, collect, deliver
+
+- id: 1
+  name: "Welcome to the Realm"
+  min_level: 1
+  start_npc: 9006
+  end_npc: 9006
+  type: "dialog"
+  target_vnum: 0
+  target_count: 0
+  reward_exp: 200
+  reward_gold: 500
+  reward_item_vnum: 103
+  reward_item_count: 5
+  dialog_start: "Welcome warrior. Speak with me when you need guidance in defending the realm."
+  dialog_progress: "Have you familiarized yourself with the surroundings?"
+  dialog_end: "Well met! Take these supplies and fight bravely for our kingdom."
+
+- id: 2
+  name: "Wild Dog Hunt"
+  min_level: 1
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 1004
+  target_count: 5
+  reward_exp: 500
+  reward_gold: 1200
+  reward_item_vnum: 102
+  reward_item_count: 1
+  dialog_start: "Wild dogs are raiding our gates! Slay 5 Wild Dogs beyond the village."
+  dialog_progress: "The perimeter is still endangered. Keep hunting those wild dogs!"
+  dialog_end: "The village perimeter is secured! You have proven your valor."
+
+- id: 3
+  name: "Biologist Chaegirab's Study"
+  min_level: 2
+  start_npc: 9007
+  end_npc: 9007
+  type: "collect"
+  target_vnum: 101
+  target_count: 3
+  reward_exp: 1500
+  reward_gold: 3000
+  reward_item_vnum: 70001
+  reward_item_count: 1
+  dialog_start: "I am conducting crucial research on Metin corruption. Bring me 3 Bone Fragments."
+  dialog_progress: "I still await the 3 Bone Fragments for my experiments."
+  dialog_end: "Fascinating specimens! These will advance our knowledge against the darkness."
+
+- id: 4
+  name: "The Steed Trial"
+  min_level: 3
+  start_npc: 9008
+  end_npc: 9008
+  type: "deliver"
+  target_vnum: 50005
+  target_count: 1
+  reward_exp: 2000
+  reward_gold: 5000
+  reward_item_vnum: 50051
+  reward_item_count: 1
+  reward_horse_level: 1
+  dialog_start: "To earn your first horse, you must acquire a Horse Medal from ancient beasts."
+  dialog_progress: "Return when you possess a Horse Medal to prove your worth as a rider."
+  dialog_end: "A magnificent Horse Medal! You are now master of a beginner steed. Use /mount to ride."

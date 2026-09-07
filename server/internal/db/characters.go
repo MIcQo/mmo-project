@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -37,18 +38,20 @@ type Character struct {
 	Empire          int
 	Alignment       int
 	PKMode          int
+	HorseLevel      int
+	HorseRiding     bool
 }
 
 const characterColumns = `id, account_id, name, map_id, x, y, level, hp, max_hp, exp, appearance,
 	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold, job, skill_points,
-	empire, alignment, pk_mode`
+	empire, alignment, pk_mode, horse_level, horse_riding`
 
 func scanCharacter(row pgx.Row) (Character, error) {
 	var c Character
 	err := row.Scan(&c.ID, &c.AccountID, &c.Name, &c.MapID, &c.X, &c.Y,
 		&c.Level, &c.HP, &c.MaxHP, &c.Exp, &c.Appearance,
 		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold,
-		&c.Job, &c.SkillPoints, &c.Empire, &c.Alignment, &c.PKMode)
+		&c.Job, &c.SkillPoints, &c.Empire, &c.Alignment, &c.PKMode, &c.HorseLevel, &c.HorseRiding)
 	return c, err
 }
 
@@ -189,6 +192,8 @@ type CharacterProgress struct {
 	SkillPoints    int
 	Alignment      int
 	PKMode         int
+	HorseLevel     int
+	HorseRiding    bool
 }
 
 // SaveCharacterProgress writes the snapshot if, and only if, its version is
@@ -218,13 +223,15 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 			skill_points = $19,
 			alignment = $20,
 			pk_mode = $21,
+			horse_level = $22,
+			horse_riding = $23,
 			progress_version = $2,
 			last_played = now()
 		WHERE id = $1 AND progress_version < $2`,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
 		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold,
-		p.Job, p.SkillPoints, p.Alignment, p.PKMode)
+		p.Job, p.SkillPoints, p.Alignment, p.PKMode, p.HorseLevel, p.HorseRiding)
 	if err != nil {
 		return false, 0, err
 	}
@@ -237,6 +244,52 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 		return false, 0, err
 	}
 	return false, current, nil
+}
+
+type CharacterQuest struct {
+	CharID    int64
+	QuestID   int
+	State     int
+	Progress  int
+	UpdatedAt time.Time
+}
+
+func LoadCharacterQuests(ctx context.Context, pool *pgxpool.Pool, charID int64) ([]CharacterQuest, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT char_id, quest_id, state, progress, updated_at
+		FROM character_quests
+		WHERE char_id = $1 ORDER BY quest_id`, charID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []CharacterQuest
+	for rows.Next() {
+		var q CharacterQuest
+		if err := rows.Scan(&q.CharID, &q.QuestID, &q.State, &q.Progress, &q.UpdatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, q)
+	}
+	return out, rows.Err()
+}
+
+func SaveCharacterQuest(ctx context.Context, pool *pgxpool.Pool, charID int64, questID, state, progress int) error {
+	_, err := pool.Exec(ctx, `
+		INSERT INTO character_quests (char_id, quest_id, state, progress, updated_at)
+		VALUES ($1, $2, $3, $4, now())
+		ON CONFLICT (char_id, quest_id)
+		DO UPDATE SET state = $3, progress = $4, updated_at = now()`,
+		charID, questID, state, progress)
+	return err
+}
+
+func SetCharacterHorseLevel(ctx context.Context, pool *pgxpool.Pool, charID int64, level int) error {
+	_, err := pool.Exec(ctx, `
+		UPDATE characters SET horse_level = $2, last_played = now()
+		WHERE id = $1`, charID, level)
+	return err
 }
 
 // UpdateCharacterGold credits or debits gold from a character atomically.
@@ -263,4 +316,131 @@ func GetCharacterByName(ctx context.Context, pool *pgxpool.Pool, name string) (C
 		return Character{}, ErrNotFound
 	}
 	return c, err
+}
+
+// CompleteQuest commits quest completion, consumes required items, awards gold, horse level,
+// and reward items in a single atomic database transaction.
+func CompleteQuest(ctx context.Context, pool *pgxpool.Pool, charID int64, questID int,
+	consumeVnum, consumeCount int,
+	rewardGold int64,
+	rewardHorseLevel int,
+	rewardItemVnum, rewardItemCount, targetSlot int,
+) (rewardItem *InventoryItem, newGold int64, newHorseLevel int, err error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	defer tx.Rollback(ctx)
+
+	// 1. Mark quest completed
+	_, err = tx.Exec(ctx, `
+		INSERT INTO character_quests (char_id, quest_id, state, progress, updated_at)
+		VALUES ($1, $2, 2, 0, now())
+		ON CONFLICT (char_id, quest_id)
+		DO UPDATE SET state = 2, updated_at = now()`,
+		charID, questID)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+
+	// 2. Consume items if required
+	if consumeVnum > 0 && consumeCount > 0 {
+		rows, err := tx.Query(ctx, `
+			SELECT id, count FROM item_instances
+			WHERE owner_char_id = $1 AND "window" = 0 AND vnum = $2
+			ORDER BY slot ASC FOR UPDATE`,
+			charID, consumeVnum)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		type itemRow struct {
+			id    int64
+			count int
+		}
+		var items []itemRow
+		totalAvailable := 0
+		for rows.Next() {
+			var ir itemRow
+			if err := rows.Scan(&ir.id, &ir.count); err != nil {
+				rows.Close()
+				return nil, 0, 0, err
+			}
+			items = append(items, ir)
+			totalAvailable += ir.count
+		}
+		rows.Close()
+
+		if totalAvailable < consumeCount {
+			return nil, 0, 0, ErrInsufficient
+		}
+
+		remaining := consumeCount
+		for _, ir := range items {
+			if remaining <= 0 {
+				break
+			}
+			if ir.count <= remaining {
+				_, err := tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, ir.id)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				remaining -= ir.count
+			} else {
+				_, err := tx.Exec(ctx, `UPDATE item_instances SET count = count - $2 WHERE id = $1`, ir.id, remaining)
+				if err != nil {
+					return nil, 0, 0, err
+				}
+				remaining = 0
+			}
+		}
+	}
+
+	// 3. Award gold
+	if rewardGold > 0 {
+		err = tx.QueryRow(ctx, `
+			UPDATE characters SET gold = gold + $2, last_played = now()
+			WHERE id = $1 RETURNING gold`, charID, rewardGold).Scan(&newGold)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	} else {
+		err = tx.QueryRow(ctx, `SELECT gold FROM characters WHERE id = $1`, charID).Scan(&newGold)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	}
+
+	// 4. Award horse level
+	if rewardHorseLevel > 0 {
+		err = tx.QueryRow(ctx, `
+			UPDATE characters SET horse_level = GREATEST(horse_level, $2), last_played = now()
+			WHERE id = $1 RETURNING horse_level`, charID, rewardHorseLevel).Scan(&newHorseLevel)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	} else {
+		err = tx.QueryRow(ctx, `SELECT horse_level FROM characters WHERE id = $1`, charID).Scan(&newHorseLevel)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+	}
+
+	// 5. Award item if specified
+	if rewardItemVnum > 0 && rewardItemCount > 0 {
+		row := tx.QueryRow(ctx, `
+			INSERT INTO item_instances (owner_char_id, "window", slot, vnum, count)
+			VALUES ($1, 0, $2, $3, $4)
+			RETURNING `+itemInstanceColumns,
+			charID, targetSlot, rewardItemVnum, rewardItemCount)
+		it, err := scanInventoryItem(row)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		rewardItem = &it
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, 0, 0, err
+	}
+	return rewardItem, newGold, newHorseLevel, nil
 }

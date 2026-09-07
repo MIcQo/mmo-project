@@ -384,6 +384,10 @@ func (z *Zone) onNpcInteract(c CmdNpcInteract) {
 		return
 	}
 
+	if z.checkQuestNpcInteraction(player, npc, proto) {
+		return
+	}
+
 	dialogType := protocol.NpcTypeShop
 	switch proto.Type {
 	case "shop":

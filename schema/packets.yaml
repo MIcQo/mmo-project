@@ -108,6 +108,19 @@ enums:
       {name: lost, value: 4},
       {name: timeout, value: 5}]}
 
+  # QuestState: none (0), active (1), completed (2)
+  - {name: QuestState, values: [
+      {name: none, value: 0},
+      {name: active, value: 1},
+      {name: completed, value: 2}]}
+
+  # QuestActionType: accept (1), complete (2), abandon (3)
+  - {name: QuestActionType, values: [
+      {name: accept, value: 1},
+      {name: complete, value: 2},
+      {name: abandon, value: 3}]}
+
+
 
 
 structs:
@@ -194,6 +207,14 @@ structs:
     - {name: count, type: u32}
     - {name: price, type: u64}
     - {name: name, type: string}
+
+  # Phase 9: Quests & Horses structs
+  QuestEntry:
+    - {name: quest_id, type: u32}
+    - {name: state, type: u8, enum: QuestState}
+    - {name: progress, type: u32}
+    - {name: target_count, type: u32}
+
 
 
 packets:
@@ -373,6 +394,14 @@ packets:
       {name: requester_id, type: u32},
       {name: accept, type: bool}]}
 
+  # Phase 9: Quests & Horses
+  - {name: QuestAction, opcode: 0x012F, dir: c2s, fields: [
+      {name: quest_id, type: u32},
+      {name: action, type: u8, enum: QuestActionType}]}
+
+  - {name: MountToggle, opcode: 0x0130, dir: c2s, fields: []}
+
+
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
       {name: ok, type: bool},
@@ -407,7 +436,9 @@ packets:
       {name: channel, type: u8},
       {name: empire, type: u8, enum: EmpireType},
       {name: alignment, type: i32},
-      {name: pk_mode, type: u8, enum: PKMode}]}
+      {name: pk_mode, type: u8, enum: PKMode},
+      {name: is_mounted, type: bool},
+      {name: horse_level, type: u8}]}
 
   # kind selects what the client draws: a character rig, or a metin stone.
   # vnum is the entity's content identity and selects its model: a mob proto
@@ -432,7 +463,9 @@ packets:
       {name: empire, type: u8, enum: EmpireType},
       {name: alignment, type: i32},
       {name: pk_mode, type: u8, enum: PKMode},
-      {name: pvp_flag, type: bool}]}
+      {name: pvp_flag, type: bool},
+      {name: is_mounted, type: bool},
+      {name: horse_level, type: u8}]}
 
   - {name: Despawn, opcode: 0x0207, dir: s2c, fields: [
       {name: id, type: u32}]}
@@ -728,4 +761,31 @@ packets:
   - {name: PvPFlagUpdate, opcode: 0x0235, dir: s2c, fields: [
       {name: id, type: u32},
       {name: pvp_flag, type: bool}]}
+
+  # Phase 9: Quests & Horses
+  - {name: QuestList, opcode: 0x0236, dir: s2c, fields: [
+      {name: quests, array: QuestEntry}]}
+
+  - {name: QuestUpdate, opcode: 0x0237, dir: s2c, fields: [
+      {name: quest_id, type: u32},
+      {name: state, type: u8, enum: QuestState},
+      {name: progress, type: u32},
+      {name: target_count, type: u32}]}
+
+  - {name: QuestDialog, opcode: 0x0238, dir: s2c, fields: [
+      {name: npc_id, type: u32},
+      {name: quest_id, type: u32},
+      {name: title, type: string},
+      {name: text, type: string},
+      {name: state, type: u8, enum: QuestState},
+      {name: reward_exp, type: u64},
+      {name: reward_gold, type: u64},
+      {name: reward_item_vnum, type: u32},
+      {name: reward_item_count, type: u32},
+      {name: reward_horse_level, type: u8}]}
+
+  - {name: MountUpdate, opcode: 0x0239, dir: s2c, fields: [
+      {name: entity_id, type: u32},
+      {name: mounted, type: bool},
+      {name: horse_level, type: u8}]}
 

@@ -149,6 +149,8 @@ func _ready() -> void:
 	_local.alignment = enter_packet.alignment
 	_local.pk_mode = enter_packet.pk_mode
 	_local.pvp_flag = false
+	if "is_mounted" in enter_packet:
+		_local.set_mounted(enter_packet.is_mounted, enter_packet.horse_level)
 	_local._refresh_label()
 	if enter_packet.hp <= 0:
 		_local.play_death()
@@ -200,6 +202,10 @@ func _ready() -> void:
 	Net.duel_started.connect(_on_duel_started)
 	Net.duel_ended.connect(_on_duel_ended)
 	Net.pvp_flag_updated.connect(_on_pvp_flag_updated)
+	Net.quest_list_received.connect(_on_quest_list_received)
+	Net.quest_updated.connect(_on_quest_updated)
+	Net.quest_dialog_received.connect(_on_quest_dialog_received)
+	Net.mount_updated.connect(_on_mount_updated)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -666,7 +672,7 @@ func _process(delta: float) -> void:
 		if Input.is_action_just_pressed("toggle_emotions"):
 			_hud.open_character_tab("Emotions")
 		if Input.is_action_just_pressed("toggle_quests"):
-			_hud.open_character_tab("Missions")
+			_hud.toggle_quest_window()
 		if Input.is_action_just_pressed("toggle_inventory"):
 			_hud.toggle_inventory()
 		if Input.is_action_just_pressed("toggle_equipment"):
@@ -677,6 +683,14 @@ func _process(delta: float) -> void:
 			_hud.toggle_chat()
 		if Input.is_action_just_pressed("toggle_help"):
 			_hud.toggle_help()
+
+
+func _effective_move_speed() -> float:
+	if _local != null and _local.is_mounted:
+		if _local.horse_level >= 11:
+			return MOVE_SPEED * 1.50
+		return MOVE_SPEED * 1.35
+	return MOVE_SPEED
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -701,7 +715,7 @@ func _predict_local_movement(delta: float) -> void:
 	var moving: bool = direction.length_squared() > 0.0
 	if moving:
 		direction = direction.normalized()
-		_predicted += direction * MOVE_SPEED * delta
+		_predicted += direction * _effective_move_speed() * delta
 		_yaw = atan2(direction.y, direction.x)
 		_local.position = _world_pos(_predicted)
 		# The character faces where it walks; camera yaw stays independent.
@@ -736,7 +750,7 @@ func _move_direction(delta: float) -> Vector2:
 	var to_target: Vector2 = _move_target - _predicted
 	# Arrived. The threshold is one frame's travel, so the character stops on
 	# the spot rather than jittering across it.
-	if to_target.length() <= maxf(MOVE_SPEED * delta, 0.05):
+	if to_target.length() <= maxf(_effective_move_speed() * delta, 0.05):
 		_move_target = null
 		return Vector2.ZERO
 	return to_target.normalized()
@@ -920,6 +934,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _hud != null:
 				_hud.trigger_quickslot(ek.keycode - KEY_1)
 			return
+		if ek.keycode == KEY_G and (ek.ctrl_pressed or ek.meta_pressed):
+			Net.send_mount_toggle()
+			get_viewport().set_input_as_handled()
+			return
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
@@ -1006,6 +1024,8 @@ func _on_entity_spawned(pkt) -> void:
 	view.alignment = pkt.alignment
 	view.pk_mode = pkt.pk_mode
 	view.pvp_flag = pkt.pvp_flag
+	if "is_mounted" in pkt:
+		view.set_mounted(pkt.is_mounted, pkt.horse_level)
 	view._refresh_label()
 	# Someone who was already invisible when they came into range: the
 	# SetInvisible that started their grace period went out before this client
@@ -1724,4 +1744,40 @@ func _on_pvp_flag_updated(id: int, pvp_flag: bool) -> void:
 	elif _entities.has(id):
 		_entities[id].pvp_flag = pvp_flag
 		_entities[id]._refresh_label()
+
+
+func _on_quest_list_received(quests: Array) -> void:
+	if _hud != null:
+		_hud.update_quest_list(quests)
+
+
+func _on_quest_updated(quest_id: int, state: int, progress: int, target_count: int) -> void:
+	if _hud != null:
+		_hud.update_quest(quest_id, state, progress, target_count)
+	if state == 1:
+		if target_count > 0:
+			_log("Quest progress: %d/%d" % [progress, target_count], "Info")
+		else:
+			_log("Quest updated.", "Info")
+	elif state == 2:
+		_log("Quest completed!", "Info")
+
+
+func _on_quest_dialog_received(pkt) -> void:
+	if _hud != null:
+		_hud.open_quest_dialog(pkt)
+
+
+func _on_mount_updated(entity_id: int, mounted: bool, horse_level: int) -> void:
+	var view: Node3D = null
+	if entity_id == _local_id:
+		view = _local
+		if mounted:
+			_log("Mounted steed (Horse Lv %d)." % horse_level, "Info")
+		else:
+			_log("Dismounted.", "Info")
+	else:
+		view = _entities.get(entity_id)
+	if view != null and view.has_method("set_mounted"):
+		view.set_mounted(mounted, horse_level)
 

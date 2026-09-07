@@ -33,6 +33,8 @@ const RefineDialogScene := preload("res://scenes/ui/RefineDialog.tscn")
 const TeleportDialogScene := preload("res://scenes/ui/TeleportDialog.tscn")
 const TradeDialogScene := preload("res://scenes/ui/TradeDialog.tscn")
 const PartyFrameScene := preload("res://scenes/ui/PartyFrame.tscn")
+const QuestDialogScene := preload("res://scenes/ui/QuestDialog.tscn")
+const QuestWindowScene := preload("res://scenes/ui/QuestWindow.tscn")
 
 signal stat_allocated(stat: int)
 signal respawn_requested(type: int)
@@ -75,6 +77,8 @@ var _shop_dialog: GameWindow = null
 var _refine_dialog: GameWindow = null
 var _teleport_dialog: GameWindow = null
 var _trade_dialog: GameWindow = null
+var _quest_dialog: GameWindow = null
+var _quest_window: GameWindow = null
 var _party_frame: Control = null
 var _big_map: GameWindow = null
 var _chat: GameWindow = null
@@ -149,6 +153,8 @@ func _ready() -> void:
 		teleport_requested.emit(npc_id, destination_index)
 	)
 	_trade_dialog = _add_window(TradeDialogScene)
+	_quest_dialog = _add_window(QuestDialogScene)
+	_quest_window = _add_window(QuestWindowScene)
 	_party_frame = PartyFrameScene.instantiate()
 	_root.add_child(_party_frame)
 	_big_map = _add_window(BigMapScene)
@@ -569,6 +575,26 @@ func toggle_help() -> void:
 	_help.visible = not _help.visible
 
 
+func toggle_quest_window() -> void:
+	if _quest_window != null:
+		_quest_window.toggle_at(Vector2(200, 100))
+
+
+func open_quest_dialog(pkt) -> void:
+	if _quest_dialog != null:
+		_quest_dialog.open_dialog(pkt)
+
+
+func update_quest_list(quests: Array) -> void:
+	if _quest_window != null:
+		_quest_window.set_quests(quests)
+
+
+func update_quest(quest_id: int, state: int, progress: int, target_count: int) -> void:
+	if _quest_window != null:
+		_quest_window.update_quest(quest_id, state, progress, target_count)
+
+
 func show_respawn() -> void:
 	if _respawn_dialog != null:
 		_respawn_dialog.visible = true
@@ -604,6 +630,8 @@ func window(name: String) -> GameWindow:
 		"big_map": return _big_map
 		"chat": return _chat
 		"trade": return _trade_dialog
+		"quest": return _quest_window
+		"quest_dialog": return _quest_dialog
 	return null
 
 

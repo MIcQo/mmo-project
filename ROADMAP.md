@@ -458,13 +458,26 @@ beginner protection, consent-based duels, PK modes, and classic Metin2 alignment
 
 ---
 
-### Phase 9 — Quests, horses, pets, the long tail
+### Phase 9 — Quests, horses, pets, the long tail — **done**
 
-Quest scripting (see [D3](#decisions-needed)), level quests and collection
-quests, the biologist chain, dailies. Horses from the stable with their own
-levels and skills, later mount items. Pets and costumes. Alchemy. This is content
-authoring throughput more than engineering, and the engineering that matters is
-whatever lets a designer ship a quest without touching Go.
+Data-driven quests (`quests.yaml`), NPC quest dialog interaction (Village Guard,
+Biologist Chaegirab, Stable Boy), live objective tracking (kill counts, collection,
+and item delivery), horse/mount progression (Beginner, Combat, Military), mount
+toggling (`/mount` and Ctrl+G), movement speed bonuses (1.35× to 1.5×), and classic
+combat restrictions (beginner horse cannot attack; combat horse attacks with mount bonus).
+
+| Item | Detail | Landed as |
+|---|---|---|
+| Migration `0010` | Horse level and character quest persistence. | `server/migrations/0010_quests_horses_phase9.sql` adds `horse_level` to `characters` table, and creates `character_quests` (`char_id`, `quest_id`, `state`, `progress`, `updated_at`) with primary keys and index on `(char_id)`. |
+| DB Layer | Character quest queries and atomic turn-in transaction. | `server/internal/db/characters.go`: `CharacterQuest`, `LoadCharacterQuests`, `SaveCharacterQuest`, `SetCharacterHorseLevel`, and atomic `CompleteQuest` consuming required items, awarding gold, horse level, and items in one transaction. `CharacterProgress` and `SaveCharacterProgress` persist horse level and riding state. |
+| Content & Data | Declarative YAML quest definitions and new NPCs/items. | `server/data/protos/quests.yaml` (starter quests 1: Welcome to Realm, 2: Wild Dog Hunt, 3: Biologist Chaegirab Study, 4: Steed Trial). `npcs.yaml` (9006 Village Guard, 9007 Biologist, 9008 Stable Boy) and `spawns.yaml` in Map 1 safezone. `items.yaml` (50005 Horse Medal, 50051 Horse Picture, 50052 Armored Horse Book) and `drops.yaml` rare drop on skeletons. `gamedata.go` boot loader and validation. |
+| Schema & Wire | Quest and mount packets and codegen. | `schema/packets.yaml`: `QuestState` (0 None, 1 Active, 2 Completed), `QuestActionType` (1 Accept, 2 Complete, 3 Abandon), `QuestEntry`. C2S `QuestAction` (0x012F), `MountToggle` (0x0130); S2C `QuestList` (0x0236), `QuestUpdate` (0x0237), `QuestDialog` (0x0238), `MountUpdate` (0x0239). `EnterWorld` and `Spawn` enriched with `is_mounted: bool`, `horse_level: u8`. `make gen` generated Go and GDScript packets. |
+| Zone Actor & Combat | Quest tracking, mount toggling, combat restrictions. | `server/internal/world/zone_quests.go`: `CmdQuestAction`, `CmdMountToggle`, `onQuestAction`, `onMountToggle`, `updateQuestKillProgress`, and NPC quest dialog resolution. `zone_combat.go`: movement refill uses `effectiveMoveSpeed()`; `onAttack` blocks attacks for beginner horse (<11) and adds horse bonus for combat horse (>=11); `onMobDeath` tracks kill objectives. |
+| Client UI & Visuals | Quest dialogs, quest log window, procedural steed. | `QuestDialog.tscn` (NPC dialog, reward summary, Accept/Complete buttons with focus safety), `QuestWindow.tscn` (quest log window opened with `N` hotkey), `ChatLog.gd` (`/mount` chat command), `EntityView.gd` (procedural 3D mount with coat and saddle colors for beginner/combat/military steeds, rider Y-offset), `World.gd` (mount speed prediction, Ctrl+G hotkey, quest/mount network signals). |
+
+**Acceptance (e2e):**
+1. `TestPhase9QuestsAndHorsesAcceptance`: Interacting with Village Guard (9006); accepting kill quest; hunting Wild Dogs; objective live tracking to 5/5; turning in for EXP, Yang, and dagger item reward. Interacting with Stable Boy (9008); turning in Horse Medal for Horse Level 1. Toggling mount (`MountUpdate`); movement speed bonus active; attack refusal on beginner horse. Durability across SIGKILL restart (`kill -9`) with quest completions, horse level, and mount state verified.
+2. Full test suite: `make test` (unit tests), `make e2e` (all acceptance tests), `make client-test` (headless Godot client passes), `make check-assets fmt vet`.
 
 ---
 

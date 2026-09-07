@@ -1,0 +1,50 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/QuestWindow.gd" id="1_qwin"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="QuestWindow" type="Control"]
+visible = false
+custom_minimum_size = Vector2(280, 320)
+offset_right = 280.0
+offset_bottom = 320.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_qwin")
+window_title = "Quest Log"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="ActiveHeader" type="Label" parent="Body/Box"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+theme_override_colors/font_color = Color(0.9, 0.8, 0.3, 1)
+text = "Active Quests"
+
+[node name="ActiveScroll" type="ScrollContainer" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="ActiveList" type="VBoxContainer" parent="Body/Box/ActiveScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2
+
+[node name="CompletedHeader" type="Label" parent="Body/Box"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 11
+theme_override_colors/font_color = Color(0.6, 0.8, 0.6, 1)
+text = "Completed Quests"
+
+[node name="CompletedScroll" type="ScrollContainer" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="CompletedList" type="VBoxContainer" parent="Body/Box/CompletedScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 2

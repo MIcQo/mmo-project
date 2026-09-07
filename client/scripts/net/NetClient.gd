@@ -70,6 +70,11 @@ signal duel_started(partner_id: int, partner_name: String)
 signal duel_ended(winner_id: int, loser_id: int)
 signal pvp_flag_updated(id: int, pvp_flag: bool)
 
+signal quest_list_received(quests: Array)
+signal quest_updated(quest_id: int, state: int, progress: int, target_count: int)
+signal quest_dialog_received(pkt)
+signal mount_updated(entity_id: int, mounted: bool, horse_level: int)
+
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
@@ -398,6 +403,14 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			duel_ended.emit(pkt.winner_id, pkt.loser_id)
 		Packets.OP_PV_P_FLAG_UPDATE:
 			pvp_flag_updated.emit(pkt.id, pkt.pvp_flag)
+		Packets.OP_QUEST_LIST:
+			quest_list_received.emit(pkt.quests)
+		Packets.OP_QUEST_UPDATE:
+			quest_updated.emit(pkt.quest_id, pkt.state, pkt.progress, pkt.target_count)
+		Packets.OP_QUEST_DIALOG:
+			quest_dialog_received.emit(pkt)
+		Packets.OP_MOUNT_UPDATE:
+			mount_updated.emit(pkt.entity_id, pkt.mounted, pkt.horse_level)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -705,4 +718,15 @@ func send_duel_response(requester_id: int, accept: bool) -> void:
 	pkt.requester_id = requester_id
 	pkt.accept = accept
 	send(pkt)
+
+
+func send_quest_action(quest_id: int, action: int) -> void:
+	var pkt := Packets.QuestAction.new()
+	pkt.quest_id = quest_id
+	pkt.action = action
+	send(pkt)
+
+
+func send_mount_toggle() -> void:
+	send(Packets.MountToggle.new())
 

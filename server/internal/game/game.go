@@ -310,6 +310,18 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 			Accept:      pkt.Accept,
 		})
 
+	// Phase 9: Quests & Horses
+	case *protocol.QuestAction:
+		s.forward(c, sess, world.CmdQuestAction{
+			ConnID:  c.ID,
+			QuestID: pkt.QuestID,
+			Action:  pkt.Action,
+		})
+	case *protocol.MountToggle:
+		s.forward(c, sess, world.CmdMountToggle{
+			ConnID: c.ID,
+		})
+
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
 	}
@@ -607,6 +619,13 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		return
 	}
 
+	quests, err := db.LoadCharacterQuests(s.ctx, s.pool, ch.ID)
+	if err != nil {
+		slog.Error("load quests", "char", ch.ID, "err", err)
+		c.Send(&protocol.ServerError{Code: 15, Message: "server error"})
+		return
+	}
+
 	sess.phase = phaseInWorld
 	sess.charID = ch.ID
 	sess.mapID.Store(int64(z.MapID))
@@ -614,7 +633,7 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 	sess.channel.Store(int64(z.ChannelID))
 	_ = s.cache.MarkOnline(s.ctx, ch.ID)
 
-	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills}) {
+	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills, Quests: quests}) {
 		sess.phase = phaseAuthenticated
 		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
 	} else if s.social != nil {

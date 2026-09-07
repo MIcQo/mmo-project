@@ -262,6 +262,28 @@ type Dungeon struct {
 	FallbackY   float32 `yaml:"fallback_y"`
 }
 
+// Quest represents a player quest defined in quests.yaml.
+type Quest struct {
+	ID               int    `yaml:"id"`
+	Name             string `yaml:"name"`
+	Title            string `yaml:"title"`
+	MinLevel         int    `yaml:"min_level"`
+	StartNPC         int    `yaml:"start_npc"`
+	EndNPC           int    `yaml:"end_npc"`
+	Type             string `yaml:"type"` // dialog, kill, collect, deliver
+	TargetVnum       int    `yaml:"target_vnum"`
+	TargetCount      int    `yaml:"target_count"`
+	RewardExp        int64  `yaml:"reward_exp"`
+	RewardGold       int64  `yaml:"reward_gold"`
+	RewardItemVnum   int    `yaml:"reward_item_vnum"`
+	RewardItemCount  int    `yaml:"reward_item_count"`
+	RewardHorseLevel int    `yaml:"reward_horse_level"`
+	DialogStart      string `yaml:"dialog_start"`
+	DialogProgress   string `yaml:"dialog_progress"`
+	DialogEnd        string `yaml:"dialog_end"`
+	DialogComplete   string `yaml:"dialog_complete"`
+}
+
 // Set is one immutable snapshot of all game content.
 type Set struct {
 	Items      map[int]*Item
@@ -272,6 +294,7 @@ type Set struct {
 	Warps      []Warp
 	Skills     map[int]*Skill
 	Dungeons   map[int]*Dungeon
+	Quests     map[int]*Quest
 
 	// Levels is indexed by level-1 and validated contiguous, so the last row
 	// is the cap.
@@ -407,6 +430,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "dungeons.yaml"), &dungeons); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	var quests []Quest
+	if err := readYAML(filepath.Join(dir, "quests.yaml"), &quests); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 
 	set := &Set{
 		Items:                make(map[int]*Item, len(items)),
@@ -417,6 +444,7 @@ func Load(dir string) (*Set, error) {
 		Warps:                warps,
 		Skills:               make(map[int]*Skill, len(skills)),
 		Dungeons:             make(map[int]*Dungeon, len(dungeons)),
+		Quests:               make(map[int]*Quest, len(quests)),
 		Levels:               levels,
 		Classes:              make([]*Class, 0, len(classes.Classes)),
 		StatusPointsPerLevel: classes.StatusPointsPerLevel,
@@ -465,6 +493,12 @@ func Load(dir string) (*Set, error) {
 			return nil, fmt.Errorf("dungeons.yaml: duplicate vnum %d", dungeons[i].Vnum)
 		}
 		set.Dungeons[dungeons[i].Vnum] = &dungeons[i]
+	}
+	for i := range quests {
+		if _, dup := set.Quests[quests[i].ID]; dup {
+			return nil, fmt.Errorf("quests.yaml: duplicate id %d", quests[i].ID)
+		}
+		set.Quests[quests[i].ID] = &quests[i]
 	}
 
 	if err := set.validate(); err != nil {
@@ -551,7 +585,7 @@ func (s *Set) validate() error {
 					return fmt.Errorf("npc %d (%s) shop item %d: price must be non-negative", npc.Vnum, npc.Name, si.Vnum)
 				}
 			}
-		case "blacksmith", "storage":
+		case "blacksmith", "storage", "quest", "stable_boy":
 			// valid
 		case "teleporter":
 			if len(npc.Destinations) == 0 {
@@ -666,7 +700,64 @@ func (s *Set) validate() error {
 	if err := s.validateDungeons(); err != nil {
 		return err
 	}
+	if err := s.validateQuests(); err != nil {
+		return err
+	}
 	return s.validateClasses()
+}
+
+func (s *Set) validateQuests() error {
+	for _, q := range s.Quests {
+		if q.ID <= 0 {
+			return fmt.Errorf("quest id %d must be positive", q.ID)
+		}
+		if q.Name == "" {
+			return fmt.Errorf("quest %d must have a name", q.ID)
+		}
+		if q.Title == "" {
+			q.Title = q.Name
+		}
+		if q.DialogComplete == "" {
+			q.DialogComplete = q.DialogEnd
+		}
+		if q.MinLevel <= 0 {
+			return fmt.Errorf("quest %d (%s): min_level must be positive", q.ID, q.Name)
+		}
+		if q.StartNPC > 0 {
+			if _, ok := s.NPCs[q.StartNPC]; !ok {
+				return fmt.Errorf("quest %d (%s): unknown start_npc %d", q.ID, q.Name, q.StartNPC)
+			}
+		}
+		if q.EndNPC > 0 {
+			if _, ok := s.NPCs[q.EndNPC]; !ok {
+				return fmt.Errorf("quest %d (%s): unknown end_npc %d", q.ID, q.Name, q.EndNPC)
+			}
+		}
+		if q.Type == "kill" {
+			if _, ok := s.Mobs[q.TargetVnum]; !ok {
+				return fmt.Errorf("quest %d (%s): kill quest unknown mob vnum %d", q.ID, q.Name, q.TargetVnum)
+			}
+			if q.TargetCount <= 0 {
+				return fmt.Errorf("quest %d (%s): kill quest target_count must be positive", q.ID, q.Name)
+			}
+		} else if q.Type == "collect" || q.Type == "deliver" {
+			if _, ok := s.Items[q.TargetVnum]; !ok {
+				return fmt.Errorf("quest %d (%s): collect quest unknown item vnum %d", q.ID, q.Name, q.TargetVnum)
+			}
+			if q.TargetCount <= 0 {
+				return fmt.Errorf("quest %d (%s): collect quest target_count must be positive", q.ID, q.Name)
+			}
+		}
+		if q.RewardItemVnum > 0 {
+			if _, ok := s.Items[q.RewardItemVnum]; !ok {
+				return fmt.Errorf("quest %d (%s): reward references unknown item vnum %d", q.ID, q.Name, q.RewardItemVnum)
+			}
+			if q.RewardItemCount <= 0 {
+				q.RewardItemCount = 1
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Set) validateDungeons() error {

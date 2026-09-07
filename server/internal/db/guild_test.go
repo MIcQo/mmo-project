@@ -15,7 +15,7 @@ func TestGuildLifecycle(t *testing.T) {
 	master := newTestCharacter(t, pool, fmt.Sprintf("gm_%d", now))
 	member := newTestCharacter(t, pool, fmt.Sprintf("mb_%d", now))
 
-	guildName := fmt.Sprintf("Guild_%d", now%100000)
+	guildName := fmt.Sprintf("Gld_%d", now%1000000000)
 
 	// Attempt create when master level < 40 -> should fail
 	_, err := CreateGuild(ctx, pool, master.ID, guildName, 200000)

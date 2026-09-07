@@ -20,7 +20,6 @@ import (
 func (z *Zone) tick() {
 	now := time.Now()
 	dt := float32(z.tickDur.Seconds())
-	maxBudget := float32(PlayerMoveSpeed * MoveBudgetSeconds)
 
 	z.deadBuf = z.deadBuf[:0]
 
@@ -29,10 +28,12 @@ func (z *Zone) tick() {
 		case KindPlayer:
 			// Refill the movement allowance. Banking up to MoveBudgetSeconds of
 			// travel absorbs network jitter without permitting sustained speed
-			// beyond PlayerMoveSpeed.
-			e.moveBudget += PlayerMoveSpeed * dt
-			if e.moveBudget > maxBudget {
-				e.moveBudget = maxBudget
+			// beyond effective movement speed.
+			speed := e.effectiveMoveSpeed()
+			e.moveBudget += speed * dt
+			maxB := speed * MoveBudgetSeconds
+			if e.moveBudget > maxB {
+				e.moveBudget = maxB
 			}
 			e.movesInTick = 0
 
@@ -400,6 +401,13 @@ func (z *Zone) onAttack(c CmdAttack) {
 		return
 	}
 
+	if attacker.isMounted && attacker.horseLevel < 11 {
+		if attacker.conn != nil {
+			attacker.conn.Send(&protocol.ServerError{Code: 4, Message: "cannot attack while riding a beginner horse"})
+		}
+		return
+	}
+
 	now := time.Now()
 	if now.Sub(attacker.lastAttackAt) < PlayerAttackCooldown {
 		return
@@ -440,7 +448,15 @@ func (z *Zone) onAttack(c CmdAttack) {
 		// Rolled per victim. Defenses differ, and one roll shared across a pack
 		// would turn a swing into a single lucky or unlucky event.
 		spread := attacker.stats.AttackMax - attacker.stats.AttackMin
-		damage := z.rng.IntN(spread+1) + attacker.stats.AttackMin - def
+		base := z.rng.IntN(spread+1) + attacker.stats.AttackMin
+		if attacker.isMounted && attacker.horseLevel >= 11 {
+			bonusPct := 20
+			if attacker.horseLevel >= 21 {
+				bonusPct = 30
+			}
+			base += (base * bonusPct) / 100
+		}
+		damage := base - def
 		if damage < 1 {
 			damage = 1
 		}
@@ -814,6 +830,8 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 		// is touched, because a level-up broadcasts around the killer and reuses
 		// the same scratch cells.
 		z.awardExp(killer, int64(proto.Exp))
+
+		z.updateQuestKillProgress(killer, mob.Vnum)
 	}
 
 	z.claimRespawnSlot(mob)
@@ -1259,6 +1277,8 @@ func (z *Zone) handleReply(res persist.Result) {
 		if r.Err != nil {
 			slog.Warn("zone: save skill persist failed", "char_id", r.CharID, "err", r.Err)
 		}
+	case persist.CompleteQuestResult:
+		z.onCompleteQuestCommitted(r)
 	}
 }
 

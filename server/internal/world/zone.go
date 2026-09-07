@@ -73,6 +73,7 @@ type CmdEnter struct {
 	Char   db.Character
 	Inv    []db.InventoryItem
 	Skills []db.CharacterSkill
+	Quests []db.CharacterQuest
 }
 
 type CmdLeave struct{ ConnID uint64 }
@@ -275,6 +276,21 @@ type CmdDuelResponse struct {
 }
 
 func (CmdDuelResponse) isCmd() {}
+
+// Phase 9: Quests & Horses
+type CmdQuestAction struct {
+	ConnID  uint64
+	QuestID uint32
+	Action  uint8
+}
+
+func (CmdQuestAction) isCmd() {}
+
+type CmdMountToggle struct {
+	ConnID uint64
+}
+
+func (CmdMountToggle) isCmd() {}
 
 // ---------------------------------------------------------------- zone
 
@@ -684,6 +700,10 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onDuelRequest(c)
 	case CmdDuelResponse:
 		z.onDuelResponse(c)
+	case CmdQuestAction:
+		z.onQuestAction(c)
+	case CmdMountToggle:
+		z.onMountToggle(c)
 	}
 }
 
@@ -772,7 +792,17 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.connID = c.Conn.ID
 	e.charID = c.Char.ID
 	e.accountID = c.Char.AccountID
-	e.moveBudget = PlayerMoveSpeed * MoveBudgetSeconds
+	e.horseLevel = c.Char.HorseLevel
+	e.isMounted = c.Char.HorseRiding
+	e.quests = make(map[int]*QuestProgress, len(c.Quests))
+	for _, q := range c.Quests {
+		e.quests[q.QuestID] = &QuestProgress{
+			QuestID:  q.QuestID,
+			State:    q.State,
+			Progress: q.Progress,
+		}
+	}
+	e.moveBudget = e.effectiveMoveSpeed() * MoveBudgetSeconds
 	e.pendingPickups = make(map[int64]bool)
 	e.lastSaveAt = time.Now()
 
@@ -844,21 +874,23 @@ func (z *Zone) onEnter(c CmdEnter) {
 	z.emptySince = time.Time{}
 
 	c.Conn.Send(&protocol.EnterWorld{
-		MapID:     uint16(z.MapID),
-		SelfID:    uint32(e.ID),
-		X:         e.X,
-		Y:         e.Y,
-		MapW:      uint16(z.coll.Width),
-		MapH:      uint16(z.coll.Height),
-		TileSize:  z.coll.TileSize,
-		Vnum:      uint32(e.Vnum),
-		Weapon:    uint8(e.Weapon),
-		HP:        int32(e.HP),
-		MaxHP:     int32(e.MaxHP),
-		Channel:   uint8(z.ChannelID),
-		Empire:    uint8(e.empire),
-		Alignment: int32(e.alignment),
-		PkMode:    uint8(e.pkMode),
+		MapID:      uint16(z.MapID),
+		SelfID:     uint32(e.ID),
+		X:          e.X,
+		Y:          e.Y,
+		MapW:       uint16(z.coll.Width),
+		MapH:       uint16(z.coll.Height),
+		TileSize:   z.coll.TileSize,
+		Vnum:       uint32(e.Vnum),
+		Weapon:     uint8(e.Weapon),
+		HP:         int32(e.HP),
+		MaxHP:      int32(e.MaxHP),
+		Channel:    uint8(z.ChannelID),
+		Empire:     uint8(e.empire),
+		Alignment:  int32(e.alignment),
+		PkMode:     uint8(e.pkMode),
+		IsMounted:  e.isMounted,
+		HorseLevel: uint8(e.horseLevel),
 	})
 
 	// Inventory is sent before anything else so the bag is populated the moment
@@ -906,6 +938,21 @@ func (z *Zone) onEnter(c CmdEnter) {
 		SkillPoints: uint16(e.skillPoints),
 		Skills:      e.skillInfos(),
 	})
+
+	questEntries := make([]protocol.QuestEntry, 0, len(e.quests))
+	for _, q := range e.quests {
+		var targetCount uint32
+		if proto := set.Quests[q.QuestID]; proto != nil {
+			targetCount = uint32(proto.TargetCount)
+		}
+		questEntries = append(questEntries, protocol.QuestEntry{
+			QuestID:     uint32(q.QuestID),
+			State:       uint8(q.State),
+			Progress:    uint32(q.Progress),
+			TargetCount: targetCount,
+		})
+	}
+	c.Conn.Send(&protocol.QuestList{Quests: questEntries})
 
 	// Tell the newcomer about its surroundings, and its surroundings about it.
 	z.cellsA = z.grid.Neighbourhood(e.cellIdx, z.cellsA)
@@ -1236,11 +1283,13 @@ func spawnPacketFor(e *Entity) protocol.Packet {
 		// A viewer arriving mid-grace-period never saw the SetInvisible that
 		// started it, so the spawn has to carry the state rather than assume
 		// everyone was watching when it changed.
-		Invisible: e.invisible(time.Now()),
-		Empire:    uint8(e.empire),
-		Alignment: int32(e.alignment),
-		PkMode:    uint8(e.pkMode),
-		PvpFlag:   !e.pvpFlagUntil.IsZero() && time.Now().Before(e.pvpFlagUntil),
+		Invisible:  e.invisible(time.Now()),
+		Empire:     uint8(e.empire),
+		Alignment:  int32(e.alignment),
+		PkMode:     uint8(e.pkMode),
+		PvpFlag:    !e.pvpFlagUntil.IsZero() && time.Now().Before(e.pvpFlagUntil),
+		IsMounted:  e.isMounted,
+		HorseLevel: uint8(e.horseLevel),
 	}
 }
 
@@ -1345,6 +1394,8 @@ func (z *Zone) saveProgressTo(e *Entity, mapID int) {
 		SkillPoints: e.skillPoints,
 		Alignment:   e.alignment,
 		PKMode:      e.pkMode,
+		HorseLevel:  e.horseLevel,
+		HorseRiding: e.isMounted,
 	}, z.replies)
 	e.progressDirty = !ok
 }

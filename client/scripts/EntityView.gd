@@ -160,6 +160,11 @@ var empire := 0
 var alignment := 0
 var pk_mode := 0
 var pvp_flag := false
+var is_mounted: bool = false
+var horse_level: int = 0
+var _steed_node: Node3D = null
+var _steed_coat_mat: StandardMaterial3D = null
+var _steed_saddle_mat: StandardMaterial3D = null
 
 var target_position := Vector3.ZERO
 var target_yaw := 0.0
@@ -232,13 +237,17 @@ func _build_ground_item() -> void:
 
 
 func _label_height() -> float:
+	var base := 2.3
 	match kind:
 		KIND_GROUND:
 			return 0.8
 		KIND_METIN:
 			return METIN_HEIGHT + 0.6
 		_:
-			return 2.3
+			base = 2.3
+	if is_mounted:
+		base += 0.85
+	return base
 
 
 func _build_character() -> void:
@@ -297,6 +306,8 @@ func _load_model() -> void:
 	var body := _model as Node3D
 	if body != null:
 		body.scale = Vector3.ONE * _model_scale()
+		if is_mounted:
+			body.position.y = 0.85
 	add_child(_model)
 	# Must run before the weapon is attached, so the scan cannot see it.
 	_hide_builtin_props(_model)
@@ -520,6 +531,139 @@ func set_invisible(invisible: bool) -> void:
 	# For simplicity, we just toggle visibility of the entire node.
 	# The server will clear this state when the timer expires or the player moves/attacks.
 	self.visible = not invisible
+
+
+func set_mounted(mounted: bool, p_horse_level: int) -> void:
+	if kind != KIND_PLAYER:
+		return
+	is_mounted = mounted
+	horse_level = p_horse_level
+	if is_mounted:
+		if _steed_node == null:
+			_steed_node = _build_steed()
+			add_child(_steed_node)
+		_update_steed_visuals()
+		_steed_node.visible = true
+		if _model != null:
+			_model.position.y = 0.85
+	else:
+		if _steed_node != null:
+			_steed_node.visible = false
+		if _model != null:
+			_model.position.y = 0.0
+	if _label != null:
+		_label.position.y = _label_height()
+	if _speech_label != null:
+		_speech_label.position.y = _label_height() + 0.35
+
+
+func _build_steed() -> Node3D:
+	var steed := Node3D.new()
+	steed.name = "Steed"
+
+	_steed_coat_mat = StandardMaterial3D.new()
+	_steed_saddle_mat = StandardMaterial3D.new()
+
+	var dark_mat := StandardMaterial3D.new()
+	dark_mat.albedo_color = Color(0.12, 0.12, 0.12)
+	dark_mat.roughness = 0.9
+
+	# Body
+	var body_mesh := MeshInstance3D.new()
+	var body_box := BoxMesh.new()
+	body_box.size = Vector3(0.55, 0.55, 1.25)
+	body_mesh.mesh = body_box
+	body_mesh.position = Vector3(0.0, 0.72, 0.0)
+	body_mesh.material_override = _steed_coat_mat
+	steed.add_child(body_mesh)
+
+	# Neck
+	var neck_mesh := MeshInstance3D.new()
+	var neck_box := BoxMesh.new()
+	neck_box.size = Vector3(0.28, 0.45, 0.35)
+	neck_mesh.mesh = neck_box
+	neck_mesh.position = Vector3(0.0, 1.05, -0.5)
+	neck_mesh.rotation.x = deg_to_rad(25.0)
+	neck_mesh.material_override = _steed_coat_mat
+	steed.add_child(neck_mesh)
+
+	# Head
+	var head_mesh := MeshInstance3D.new()
+	var head_box := BoxMesh.new()
+	head_box.size = Vector3(0.24, 0.28, 0.45)
+	head_mesh.mesh = head_box
+	head_mesh.position = Vector3(0.0, 1.25, -0.72)
+	head_mesh.material_override = _steed_coat_mat
+	steed.add_child(head_mesh)
+
+	# Ears
+	for x_offset in [-0.08, 0.08]:
+		var ear := MeshInstance3D.new()
+		var ear_box := BoxMesh.new()
+		ear_box.size = Vector3(0.06, 0.14, 0.06)
+		ear.mesh = ear_box
+		ear.position = Vector3(x_offset, 1.45, -0.6)
+		ear.material_override = _steed_coat_mat
+		steed.add_child(ear)
+
+	# 4 Legs
+	var leg_positions := [
+		Vector3(-0.2, 0.35, -0.42),
+		Vector3(0.2, 0.35, -0.42),
+		Vector3(-0.2, 0.35, 0.42),
+		Vector3(0.2, 0.35, 0.42),
+	]
+	for pos in leg_positions:
+		var leg := MeshInstance3D.new()
+		var leg_box := BoxMesh.new()
+		leg_box.size = Vector3(0.12, 0.7, 0.12)
+		leg.mesh = leg_box
+		leg.position = pos
+		leg.material_override = _steed_coat_mat
+		steed.add_child(leg)
+
+		# Hoof
+		var hoof := MeshInstance3D.new()
+		var hoof_box := BoxMesh.new()
+		hoof_box.size = Vector3(0.14, 0.1, 0.14)
+		hoof.mesh = hoof_box
+		hoof.position = Vector3(pos.x, 0.05, pos.z)
+		hoof.material_override = dark_mat
+		steed.add_child(hoof)
+
+	# Saddle
+	var saddle := MeshInstance3D.new()
+	var saddle_box := BoxMesh.new()
+	saddle_box.size = Vector3(0.60, 0.12, 0.55)
+	saddle.mesh = saddle_box
+	saddle.position = Vector3(0.0, 1.01, -0.05)
+	saddle.material_override = _steed_saddle_mat
+	steed.add_child(saddle)
+
+	return steed
+
+
+func _update_steed_visuals() -> void:
+	if _steed_coat_mat == null or _steed_saddle_mat == null:
+		return
+	if horse_level >= 21:
+		_steed_coat_mat.albedo_color = Color(0.12, 0.12, 0.15)
+		_steed_coat_mat.roughness = 0.5
+		_steed_saddle_mat.albedo_color = Color(0.88, 0.75, 0.22)
+		_steed_saddle_mat.metallic = 0.8
+		_steed_saddle_mat.roughness = 0.25
+	elif horse_level >= 11:
+		_steed_coat_mat.albedo_color = Color(0.85, 0.85, 0.88)
+		_steed_coat_mat.roughness = 0.7
+		_steed_saddle_mat.albedo_color = Color(0.65, 0.68, 0.72)
+		_steed_saddle_mat.metallic = 0.6
+		_steed_saddle_mat.roughness = 0.3
+	else:
+		_steed_coat_mat.albedo_color = Color(0.45, 0.25, 0.12)
+		_steed_coat_mat.roughness = 0.85
+		_steed_saddle_mat.albedo_color = Color(0.25, 0.15, 0.08)
+		_steed_saddle_mat.metallic = 0.0
+		_steed_saddle_mat.roughness = 0.9
 
 
 func show_speech_bubble(text: String) -> void:

@@ -49,6 +49,8 @@ const OP_CLOSE_PRIVATE_SHOP := 0x012B
 const OP_SET_P_K_MODE := 0x012C
 const OP_DUEL_REQUEST := 0x012D
 const OP_DUEL_RESPONSE := 0x012E
+const OP_QUEST_ACTION := 0x012F
+const OP_MOUNT_TOGGLE := 0x0130
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -102,6 +104,10 @@ const OP_DUEL_REQUEST_NOTICE := 0x0232
 const OP_DUEL_START := 0x0233
 const OP_DUEL_END := 0x0234
 const OP_PV_P_FLAG_UPDATE := 0x0235
+const OP_QUEST_LIST := 0x0236
+const OP_QUEST_UPDATE := 0x0237
+const OP_QUEST_DIALOG := 0x0238
+const OP_MOUNT_UPDATE := 0x0239
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -150,6 +156,8 @@ const OPCODE_NAME := {
 	0x012C: "SetPKMode",
 	0x012D: "DuelRequest",
 	0x012E: "DuelResponse",
+	0x012F: "QuestAction",
+	0x0130: "MountToggle",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -203,6 +211,10 @@ const OPCODE_NAME := {
 	0x0233: "DuelStart",
 	0x0234: "DuelEnd",
 	0x0235: "PvPFlagUpdate",
+	0x0236: "QuestList",
+	0x0237: "QuestUpdate",
+	0x0238: "QuestDialog",
+	0x0239: "MountUpdate",
 }
 
 # RespawnType
@@ -273,6 +285,16 @@ const DUEL_RESULT_CODE_CANCELLED := 2
 const DUEL_RESULT_CODE_WON := 3
 const DUEL_RESULT_CODE_LOST := 4
 const DUEL_RESULT_CODE_TIMEOUT := 5
+
+# QuestState
+const QUEST_STATE_NONE := 0
+const QUEST_STATE_ACTIVE := 1
+const QUEST_STATE_COMPLETED := 2
+
+# QuestActionType
+const QUEST_ACTION_TYPE_ACCEPT := 1
+const QUEST_ACTION_TYPE_COMPLETE := 2
+const QUEST_ACTION_TYPE_ABANDON := 3
 
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
@@ -478,6 +500,24 @@ class PrivateShopItem extends RefCounted:
 		count = r.get_u32()
 		price = r.get_u64()
 		name = Packets._get_string(r)
+
+class QuestEntry extends RefCounted:
+	var quest_id: int = 0
+	var state: int = 0
+	var progress: int = 0
+	var target_count: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(quest_id)
+		w.put_u8(state)
+		w.put_u32(progress)
+		w.put_u32(target_count)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		quest_id = r.get_u32()
+		state = r.get_u8()
+		progress = r.get_u32()
+		target_count = r.get_u32()
 
 class ShopItem extends RefCounted:
 	var vnum: int = 0
@@ -1252,6 +1292,35 @@ class DuelResponse extends RefCounted:
 		requester_id = r.get_u32()
 		accept = r.get_u8() != 0
 
+class QuestAction extends RefCounted:
+	const OPCODE := 0x012F
+	var quest_id: int = 0
+	var action: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(quest_id)
+		w.put_u8(action)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		quest_id = r.get_u32()
+		action = r.get_u8()
+
+class MountToggle extends RefCounted:
+	const OPCODE := 0x0130
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
 	var ok: bool = false
@@ -1340,6 +1409,8 @@ class EnterWorld extends RefCounted:
 	var empire: int = 0
 	var alignment: int = 0
 	var pk_mode: int = 0
+	var is_mounted: bool = false
+	var horse_level: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1360,6 +1431,8 @@ class EnterWorld extends RefCounted:
 		w.put_u8(empire)
 		w.put_32(alignment)
 		w.put_u8(pk_mode)
+		w.put_u8(1 if is_mounted else 0)
+		w.put_u8(horse_level)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		map_id = r.get_u16()
@@ -1377,6 +1450,8 @@ class EnterWorld extends RefCounted:
 		empire = r.get_u8()
 		alignment = r.get_32()
 		pk_mode = r.get_u8()
+		is_mounted = r.get_u8() != 0
+		horse_level = r.get_u8()
 
 class Spawn extends RefCounted:
 	const OPCODE := 0x0206
@@ -1395,6 +1470,8 @@ class Spawn extends RefCounted:
 	var alignment: int = 0
 	var pk_mode: int = 0
 	var pvp_flag: bool = false
+	var is_mounted: bool = false
+	var horse_level: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1415,6 +1492,8 @@ class Spawn extends RefCounted:
 		w.put_32(alignment)
 		w.put_u8(pk_mode)
 		w.put_u8(1 if pvp_flag else 0)
+		w.put_u8(1 if is_mounted else 0)
+		w.put_u8(horse_level)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		id = r.get_u32()
@@ -1432,6 +1511,8 @@ class Spawn extends RefCounted:
 		alignment = r.get_32()
 		pk_mode = r.get_u8()
 		pvp_flag = r.get_u8() != 0
+		is_mounted = r.get_u8() != 0
+		horse_level = r.get_u8()
 
 class Despawn extends RefCounted:
 	const OPCODE := 0x0207
@@ -2436,6 +2517,107 @@ class PvPFlagUpdate extends RefCounted:
 		id = r.get_u32()
 		pvp_flag = r.get_u8() != 0
 
+class QuestList extends RefCounted:
+	const OPCODE := 0x0236
+	var quests: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(quests.size())
+		for item in quests:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		var n_quests := r.get_u16()
+		quests = []
+		for _i in range(n_quests):
+			var item := Packets.QuestEntry.new()
+			item.decode(r)
+			quests.append(item)
+
+class QuestUpdate extends RefCounted:
+	const OPCODE := 0x0237
+	var quest_id: int = 0
+	var state: int = 0
+	var progress: int = 0
+	var target_count: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(quest_id)
+		w.put_u8(state)
+		w.put_u32(progress)
+		w.put_u32(target_count)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		quest_id = r.get_u32()
+		state = r.get_u8()
+		progress = r.get_u32()
+		target_count = r.get_u32()
+
+class QuestDialog extends RefCounted:
+	const OPCODE := 0x0238
+	var npc_id: int = 0
+	var quest_id: int = 0
+	var title: String = ""
+	var text: String = ""
+	var state: int = 0
+	var reward_exp: int = 0
+	var reward_gold: int = 0
+	var reward_item_vnum: int = 0
+	var reward_item_count: int = 0
+	var reward_horse_level: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+		w.put_u32(quest_id)
+		Packets._put_string(w, title)
+		Packets._put_string(w, text)
+		w.put_u8(state)
+		w.put_u64(reward_exp)
+		w.put_u64(reward_gold)
+		w.put_u32(reward_item_vnum)
+		w.put_u32(reward_item_count)
+		w.put_u8(reward_horse_level)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+		quest_id = r.get_u32()
+		title = Packets._get_string(r)
+		text = Packets._get_string(r)
+		state = r.get_u8()
+		reward_exp = r.get_u64()
+		reward_gold = r.get_u64()
+		reward_item_vnum = r.get_u32()
+		reward_item_count = r.get_u32()
+		reward_horse_level = r.get_u8()
+
+class MountUpdate extends RefCounted:
+	const OPCODE := 0x0239
+	var entity_id: int = 0
+	var mounted: bool = false
+	var horse_level: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(entity_id)
+		w.put_u8(1 if mounted else 0)
+		w.put_u8(horse_level)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		entity_id = r.get_u32()
+		mounted = r.get_u8() != 0
+		horse_level = r.get_u8()
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -2529,6 +2711,10 @@ static func new_by_opcode(op: int):
 		return Packets.DuelRequest.new()
 	elif op == 0x012E:
 		return Packets.DuelResponse.new()
+	elif op == 0x012F:
+		return Packets.QuestAction.new()
+	elif op == 0x0130:
+		return Packets.MountToggle.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -2635,4 +2821,12 @@ static func new_by_opcode(op: int):
 		return Packets.DuelEnd.new()
 	elif op == 0x0235:
 		return Packets.PvPFlagUpdate.new()
+	elif op == 0x0236:
+		return Packets.QuestList.new()
+	elif op == 0x0237:
+		return Packets.QuestUpdate.new()
+	elif op == 0x0238:
+		return Packets.QuestDialog.new()
+	elif op == 0x0239:
+		return Packets.MountUpdate.new()
 	return null

@@ -50,6 +50,8 @@ const (
 	OpSetPKMode             uint16 = 0x012C
 	OpDuelRequest           uint16 = 0x012D
 	OpDuelResponse          uint16 = 0x012E
+	OpQuestAction           uint16 = 0x012F
+	OpMountToggle           uint16 = 0x0130
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -103,6 +105,10 @@ const (
 	OpDuelStart             uint16 = 0x0233
 	OpDuelEnd               uint16 = 0x0234
 	OpPvPFlagUpdate         uint16 = 0x0235
+	OpQuestList             uint16 = 0x0236
+	OpQuestUpdate           uint16 = 0x0237
+	OpQuestDialog           uint16 = 0x0238
+	OpMountUpdate           uint16 = 0x0239
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -156,6 +162,8 @@ var clientOpcodes = map[uint16]bool{
 	OpSetPKMode:           true,
 	OpDuelRequest:         true,
 	OpDuelResponse:        true,
+	OpQuestAction:         true,
+	OpMountToggle:         true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -208,6 +216,8 @@ var OpcodeName = map[uint16]string{
 	OpSetPKMode:             "SetPKMode",
 	OpDuelRequest:           "DuelRequest",
 	OpDuelResponse:          "DuelResponse",
+	OpQuestAction:           "QuestAction",
+	OpMountToggle:           "MountToggle",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -261,6 +271,10 @@ var OpcodeName = map[uint16]string{
 	OpDuelStart:             "DuelStart",
 	OpDuelEnd:               "DuelEnd",
 	OpPvPFlagUpdate:         "PvPFlagUpdate",
+	OpQuestList:             "QuestList",
+	OpQuestUpdate:           "QuestUpdate",
+	OpQuestDialog:           "QuestDialog",
+	OpMountUpdate:           "MountUpdate",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -456,6 +470,36 @@ var DuelResultCodeName = map[uint8]string{
 	DuelResultCodeTimeout:   "timeout",
 }
 
+// QuestState values. Used by: QuestUpdate.state, QuestDialog.state, QuestEntry.state.
+const (
+	QuestStateNone      uint8 = 0
+	QuestStateActive    uint8 = 1
+	QuestStateCompleted uint8 = 2
+)
+
+// QuestStateName maps a QuestState value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var QuestStateName = map[uint8]string{
+	QuestStateNone:      "none",
+	QuestStateActive:    "active",
+	QuestStateCompleted: "completed",
+}
+
+// QuestActionType values. Used by: QuestAction.action.
+const (
+	QuestActionTypeAccept   uint8 = 1
+	QuestActionTypeComplete uint8 = 2
+	QuestActionTypeAbandon  uint8 = 3
+)
+
+// QuestActionTypeName maps a QuestActionType value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var QuestActionTypeName = map[uint8]string{
+	QuestActionTypeAccept:   "accept",
+	QuestActionTypeComplete: "complete",
+	QuestActionTypeAbandon:  "abandon",
+}
+
 type CharSummary struct {
 	ID        uint64
 	Name      string
@@ -646,6 +690,27 @@ func (v *PrivateShopItem) decode(r *Reader) {
 	v.Count = r.U32()
 	v.Price = r.U64()
 	v.Name = r.String()
+}
+
+type QuestEntry struct {
+	QuestID     uint32
+	State       uint8
+	Progress    uint32
+	TargetCount uint32
+}
+
+func (v *QuestEntry) encode(w *Writer) {
+	w.U32(v.QuestID)
+	w.U8(v.State)
+	w.U32(v.Progress)
+	w.U32(v.TargetCount)
+}
+
+func (v *QuestEntry) decode(r *Reader) {
+	v.QuestID = r.U32()
+	v.State = r.U8()
+	v.Progress = r.U32()
+	v.TargetCount = r.U32()
 }
 
 type ShopItem struct {
@@ -1551,6 +1616,38 @@ func (p *DuelResponse) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// QuestAction is sent client to server.
+type QuestAction struct {
+	QuestID uint32
+	Action  uint8
+}
+
+func (p *QuestAction) Op() uint16 { return OpQuestAction }
+
+func (p *QuestAction) Encode(w *Writer) {
+	w.U32(p.QuestID)
+	w.U8(p.Action)
+}
+
+func (p *QuestAction) Decode(r *Reader) error {
+	p.QuestID = r.U32()
+	p.Action = r.U8()
+	return r.Err()
+}
+
+// MountToggle is sent client to server.
+type MountToggle struct {
+}
+
+func (p *MountToggle) Op() uint16 { return OpMountToggle }
+
+func (p *MountToggle) Encode(w *Writer) {
+}
+
+func (p *MountToggle) Decode(r *Reader) error {
+	return r.Err()
+}
+
 // CreateAccountResult is sent server to client.
 type CreateAccountResult struct {
 	OK     bool
@@ -1637,21 +1734,23 @@ func (p *CreateCharacterResult) Decode(r *Reader) error {
 
 // EnterWorld is sent server to client.
 type EnterWorld struct {
-	MapID     uint16
-	SelfID    uint32
-	X         float32
-	Y         float32
-	MapW      uint16
-	MapH      uint16
-	TileSize  float32
-	Vnum      uint32
-	Weapon    uint8
-	HP        int32
-	MaxHP     int32
-	Channel   uint8
-	Empire    uint8
-	Alignment int32
-	PkMode    uint8
+	MapID      uint16
+	SelfID     uint32
+	X          float32
+	Y          float32
+	MapW       uint16
+	MapH       uint16
+	TileSize   float32
+	Vnum       uint32
+	Weapon     uint8
+	HP         int32
+	MaxHP      int32
+	Channel    uint8
+	Empire     uint8
+	Alignment  int32
+	PkMode     uint8
+	IsMounted  bool
+	HorseLevel uint8
 }
 
 func (p *EnterWorld) Op() uint16 { return OpEnterWorld }
@@ -1672,6 +1771,8 @@ func (p *EnterWorld) Encode(w *Writer) {
 	w.U8(p.Empire)
 	w.I32(p.Alignment)
 	w.U8(p.PkMode)
+	w.Bool(p.IsMounted)
+	w.U8(p.HorseLevel)
 }
 
 func (p *EnterWorld) Decode(r *Reader) error {
@@ -1690,26 +1791,30 @@ func (p *EnterWorld) Decode(r *Reader) error {
 	p.Empire = r.U8()
 	p.Alignment = r.I32()
 	p.PkMode = r.U8()
+	p.IsMounted = r.Bool()
+	p.HorseLevel = r.U8()
 	return r.Err()
 }
 
 // Spawn is sent server to client.
 type Spawn struct {
-	ID        uint32
-	Kind      uint8
-	Vnum      uint32
-	Name      string
-	X         float32
-	Y         float32
-	Yaw       float32
-	HP        int32
-	MaxHP     int32
-	Weapon    uint8
-	Invisible bool
-	Empire    uint8
-	Alignment int32
-	PkMode    uint8
-	PvpFlag   bool
+	ID         uint32
+	Kind       uint8
+	Vnum       uint32
+	Name       string
+	X          float32
+	Y          float32
+	Yaw        float32
+	HP         int32
+	MaxHP      int32
+	Weapon     uint8
+	Invisible  bool
+	Empire     uint8
+	Alignment  int32
+	PkMode     uint8
+	PvpFlag    bool
+	IsMounted  bool
+	HorseLevel uint8
 }
 
 func (p *Spawn) Op() uint16 { return OpSpawn }
@@ -1730,6 +1835,8 @@ func (p *Spawn) Encode(w *Writer) {
 	w.I32(p.Alignment)
 	w.U8(p.PkMode)
 	w.Bool(p.PvpFlag)
+	w.Bool(p.IsMounted)
+	w.U8(p.HorseLevel)
 }
 
 func (p *Spawn) Decode(r *Reader) error {
@@ -1748,6 +1855,8 @@ func (p *Spawn) Decode(r *Reader) error {
 	p.Alignment = r.I32()
 	p.PkMode = r.U8()
 	p.PvpFlag = r.Bool()
+	p.IsMounted = r.Bool()
+	p.HorseLevel = r.U8()
 	return r.Err()
 }
 
@@ -2903,6 +3012,120 @@ func (p *PvPFlagUpdate) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// QuestList is sent server to client.
+type QuestList struct {
+	Quests []QuestEntry
+}
+
+func (p *QuestList) Op() uint16 { return OpQuestList }
+
+func (p *QuestList) Encode(w *Writer) {
+	w.U16(uint16(len(p.Quests)))
+	for i := range p.Quests {
+		p.Quests[i].encode(w)
+	}
+}
+
+func (p *QuestList) Decode(r *Reader) error {
+	if n := r.Count(); n > 0 {
+		p.Quests = make([]QuestEntry, n)
+		for i := 0; i < n; i++ {
+			p.Quests[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// QuestUpdate is sent server to client.
+type QuestUpdate struct {
+	QuestID     uint32
+	State       uint8
+	Progress    uint32
+	TargetCount uint32
+}
+
+func (p *QuestUpdate) Op() uint16 { return OpQuestUpdate }
+
+func (p *QuestUpdate) Encode(w *Writer) {
+	w.U32(p.QuestID)
+	w.U8(p.State)
+	w.U32(p.Progress)
+	w.U32(p.TargetCount)
+}
+
+func (p *QuestUpdate) Decode(r *Reader) error {
+	p.QuestID = r.U32()
+	p.State = r.U8()
+	p.Progress = r.U32()
+	p.TargetCount = r.U32()
+	return r.Err()
+}
+
+// QuestDialog is sent server to client.
+type QuestDialog struct {
+	NpcID            uint32
+	QuestID          uint32
+	Title            string
+	Text             string
+	State            uint8
+	RewardExp        uint64
+	RewardGold       uint64
+	RewardItemVnum   uint32
+	RewardItemCount  uint32
+	RewardHorseLevel uint8
+}
+
+func (p *QuestDialog) Op() uint16 { return OpQuestDialog }
+
+func (p *QuestDialog) Encode(w *Writer) {
+	w.U32(p.NpcID)
+	w.U32(p.QuestID)
+	w.String(p.Title)
+	w.String(p.Text)
+	w.U8(p.State)
+	w.U64(p.RewardExp)
+	w.U64(p.RewardGold)
+	w.U32(p.RewardItemVnum)
+	w.U32(p.RewardItemCount)
+	w.U8(p.RewardHorseLevel)
+}
+
+func (p *QuestDialog) Decode(r *Reader) error {
+	p.NpcID = r.U32()
+	p.QuestID = r.U32()
+	p.Title = r.String()
+	p.Text = r.String()
+	p.State = r.U8()
+	p.RewardExp = r.U64()
+	p.RewardGold = r.U64()
+	p.RewardItemVnum = r.U32()
+	p.RewardItemCount = r.U32()
+	p.RewardHorseLevel = r.U8()
+	return r.Err()
+}
+
+// MountUpdate is sent server to client.
+type MountUpdate struct {
+	EntityID   uint32
+	Mounted    bool
+	HorseLevel uint8
+}
+
+func (p *MountUpdate) Op() uint16 { return OpMountUpdate }
+
+func (p *MountUpdate) Encode(w *Writer) {
+	w.U32(p.EntityID)
+	w.Bool(p.Mounted)
+	w.U8(p.HorseLevel)
+}
+
+func (p *MountUpdate) Decode(r *Reader) error {
+	p.EntityID = r.U32()
+	p.Mounted = r.Bool()
+	p.HorseLevel = r.U8()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -2998,6 +3221,10 @@ func NewByOpcode(op uint16) Packet {
 		return &DuelRequest{}
 	case OpDuelResponse:
 		return &DuelResponse{}
+	case OpQuestAction:
+		return &QuestAction{}
+	case OpMountToggle:
+		return &MountToggle{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -3104,6 +3331,14 @@ func NewByOpcode(op uint16) Packet {
 		return &DuelEnd{}
 	case OpPvPFlagUpdate:
 		return &PvPFlagUpdate{}
+	case OpQuestList:
+		return &QuestList{}
+	case OpQuestUpdate:
+		return &QuestUpdate{}
+	case OpQuestDialog:
+		return &QuestDialog{}
+	case OpMountUpdate:
+		return &MountUpdate{}
 	}
 	return nil
 }

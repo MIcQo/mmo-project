@@ -174,6 +174,11 @@ type Entity struct {
 	duelPartnerID EntityID
 	duelExpireAt  time.Time
 
+	// --- quests & horses (Phase 9) ---
+	horseLevel int
+	isMounted  bool
+	quests     map[int]*QuestProgress
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32
@@ -229,6 +234,24 @@ type ActiveBuff struct {
 	Stat      string
 	Value     int
 	ExpiresAt time.Time
+}
+
+// QuestProgress tracks a character's state and objective progress for a quest.
+type QuestProgress struct {
+	QuestID  int
+	State    int // 0: none, 1: active, 2: completed
+	Progress int
+}
+
+// effectiveMoveSpeed returns the movement speed considering mount bonuses.
+func (e *Entity) effectiveMoveSpeed() float32 {
+	if !e.isMounted || e.horseLevel <= 0 {
+		return PlayerMoveSpeed
+	}
+	if e.horseLevel < 11 {
+		return PlayerMoveSpeed * 1.35
+	}
+	return PlayerMoveSpeed * 1.50
 }
 
 func (e *Entity) skillInfos() []protocol.SkillInfo {

@@ -132,6 +132,21 @@ type SaveSkillResult struct {
 	Err       error
 }
 
+type CompleteQuestResult struct {
+	ConnID         uint64
+	CharID         int64
+	QuestID        int
+	ConsumVnum     int
+	ConsumeCount   int
+	RewardExp      int64
+	RewardGold     int64
+	RewardItem     *db.InventoryItem
+	RewardHorseLvl int
+	NewGold        int64
+	NewHorseLevel  int
+	Err            error
+}
+
 func (DropResult) isResult()            {}
 func (PickupResult) isResult()          {}
 func (ProgressResult) isResult()        {}
@@ -142,6 +157,7 @@ func (RefineResult) isResult()          {}
 func (AllocSkillPointResult) isResult() {}
 func (SetJobResult) isResult()          {}
 func (SaveSkillResult) isResult()       {}
+func (CompleteQuestResult) isResult()   {}
 
 // ErrOverloaded means the critical queue was full. It surfaces to the player as
 // a failed pickup rather than being silently swallowed.
@@ -516,6 +532,77 @@ func (w *Writer) SaveCharacterProgress(p db.CharacterProgress, reply chan<- Resu
 		w.criticalDropped.Add(1)
 		slog.Error("persist: critical queue full, progress write deferred", "char_id", p.CharID, "version", p.Version)
 		return false
+	}
+}
+
+// SaveCharacterQuest persists quest progress/state on the critical queue.
+func (w *Writer) SaveCharacterQuest(charID int64, questID, state, progress int) {
+	j := func(ctx context.Context) {
+		if err := db.SaveCharacterQuest(ctx, w.pool, charID, questID, state, progress); err != nil {
+			slog.Warn("persist: save character quest failed", "char_id", charID, "quest_id", questID, "err", err)
+		}
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, quest write lost", "char_id", charID, "quest_id", questID)
+	}
+}
+
+// SetCharacterHorseLevel updates a character's horse level on the critical queue.
+func (w *Writer) SetCharacterHorseLevel(charID int64, level int) {
+	j := func(ctx context.Context) {
+		if err := db.SetCharacterHorseLevel(ctx, w.pool, charID, level); err != nil {
+			slog.Warn("persist: set character horse level failed", "char_id", charID, "horse_level", level, "err", err)
+		}
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, horse level write lost", "char_id", charID)
+	}
+}
+
+// CompleteQuest executes the atomic quest completion transaction.
+func (w *Writer) CompleteQuest(connID uint64, charID int64, questID int,
+	consumeVnum, consumeCount int,
+	rewardExp, rewardGold int64,
+	rewardHorseLevel int,
+	rewardItemVnum, rewardItemCount, targetSlot int,
+	reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		item, newGold, newHorseLvl, err := db.CompleteQuest(ctx, w.pool, charID, questID,
+			consumeVnum, consumeCount, rewardGold, rewardHorseLevel,
+			rewardItemVnum, rewardItemCount, targetSlot)
+		deliver(ctx, reply, CompleteQuestResult{
+			ConnID:         connID,
+			CharID:         charID,
+			QuestID:        questID,
+			ConsumVnum:     consumeVnum,
+			ConsumeCount:   consumeCount,
+			RewardExp:      rewardExp,
+			RewardGold:     rewardGold,
+			RewardItem:     item,
+			RewardHorseLvl: rewardHorseLevel,
+			NewGold:        newGold,
+			NewHorseLevel:  newHorseLvl,
+			Err:            err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, quest complete lost", "char_id", charID, "quest_id", questID)
+		go deliver(context.Background(), reply, CompleteQuestResult{
+			ConnID:  connID,
+			CharID:  charID,
+			QuestID: questID,
+			Err:     ErrOverloaded,
+		})
 	}
 }
 

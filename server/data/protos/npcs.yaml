@@ -41,3 +41,16 @@
   destinations:
     - {name: Highlands, target_map: 2, target_x: 80.0, target_y: 64.0, min_level: 3, price: 1000}
     - {name: Village, target_map: 1, target_x: 128.0, target_y: 128.0, min_level: 0, price: 1000}
+
+- vnum: 9006
+  name: Village Guard
+  type: quest
+
+- vnum: 9007
+  name: Biologist Chaegirab
+  type: quest
+
+- vnum: 9008
+  name: Stable Boy
+  type: stable_boy
+

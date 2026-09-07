@@ -187,3 +187,25 @@
   height: 1
   buy_price: 5000
   sell_price: 1000
+
+- vnum: 50005
+  name: Horse Medal
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 1000
+
+- vnum: 50051
+  name: Horse Picture
+  type: mount_item
+  stackable: false
+  height: 1
+  sell_price: 500
+
+- vnum: 50052
+  name: Armored Horse Book
+  type: mount_item
+  stackable: false
+  height: 1
+  sell_price: 1000
+
