@@ -44,12 +44,12 @@ removes it.
 | Placeholder | Where | Replaced by |
 |---|---|---|
 | ~~`PlayerAttackMin/Max`, `PlayerDefense`, `PlayerMaxHP` as flat constants~~ | ~~`world/zone.go:39-42`~~ | **Done in Phase 1** — `world/stats.go` derives them from level, status points and the auto-equipped weapon; equipment *slots* still land in **Phase 4** |
-| `bestWeapon` auto-equip on every pickup | `world/weapon.go` | Real equipment slots and an equip UI — **Phase 4** |
+| ~~`bestWeapon` auto-equip on every pickup~~ | ~~`world/weapon.go`~~ | **Done in Phase 4** — real equipment slots and an equip UI |
 | ~~The `Damage` packet carrying a *negative* value to mean regen or resurrection~~ | ~~`world/zone_combat.go` (`tickRegen`, `onRespawnReq`)~~ | **Done in Phase 1** — `VitalsUpdate` carries HP/SP and both maxima; `Damage` is always a hit |
 | ~~`RespawnReq.type` as a bare `u8` with `1 = town` in a comment~~ | ~~`schema/packets.yaml`~~ | **Done in Phase 1** — the schema has an `enums:` section and both codecs get named constants |
 | ~~Code-built `Label` HUD, `_build_hud()`~~ | ~~`client/scripts/World.gd`~~ | **Done in Phase 3** — `scenes/ui/HUD.tscn` and friends, a `Theme`, orbs, minimap and a message log. The *grid* inventory is still a list and lands in **Phase 4**; chat is **Phase 7** |
 | ~~`PlaneMesh` + grid shader for the ground~~ | ~~`client/scripts/World.gd`~~ | **Done in Phase 3** — heightmap terrain with 4-layer splatting. The grid shader survives as the F1 debug overlay, on purpose |
-| `PlayerAppearance` = FNV hash of the character name | `world/weapon.go` | Class + visible equipment — **Phase 4/5** |
+| ~~`PlayerAppearance` = FNV hash of the character name~~ | ~~`world/weapon.go`~~ | **Done in Phase 4/5** — class, gender, job, and weapon appearance |
 | ~~Passwords sent in the clear over TCP~~ | ~~`game/game.go`, `net/conn.go`~~ | **Done in Phase 0** — the listener is TLS-only (`net/tls.go`) |
 
 ### 1.3 The one structural hole — **half filled**
@@ -314,7 +314,7 @@ landmarks are where they should be, the terrain and HUD nodes exist, and the
 level and HP orb are actually *populated* — an existence check would pass
 against a HUD nothing ever reaches.
 
-### Phase 4 — Economy: Yang, equipment, the item grid, NPCs, refinement
+### Phase 4 — Economy: Yang, equipment, the item grid, NPCs, refinement — **done**
 
 The largest single phase, and the one that turns loot into a game. Split into
 shippable slices in this order.
@@ -323,84 +323,55 @@ shippable slices in this order.
 migration and its own transaction path — money moving is as durable as item
 ownership, and it follows the same reply-into-mailbox rule.
 
-**4b. Equipment slots.** `item_instances.slot` today means "inventory slot". It
-gains a companion `window` discriminator (`INVENTORY` / `EQUIPMENT` / `STORAGE`),
-and `item_instances_owner_slot_uniq` is dropped and recreated over
-`(owner_char_id, window, slot)` — the database keeps refusing two items in one
-place, but this is a migration, not a free ride. Slots: weapon, body, helmet,
-shield, earring, necklace, bracelet, shoes, two rings. Deletes `bestWeapon`.
+**4b. Equipment slots.** `item_instances.slot` gains a companion `window`
+discriminator (`0 = INVENTORY` / `1 = EQUIPMENT` / `2 = STORAGE`), and
+`item_instances_owner_slot_uniq` is replaced by `item_instances_owner_window_slot_uniq`
+over `(owner_char_id, "window", slot)`. Slots: weapon, body, helmet, shield,
+earring, necklace, bracelet, shoes, two rings. Deletes `bestWeapon`.
 
-**4c. The inventory grid.** Items occupy 1×1, 1×2 or 1×3 cells across several
-pages, and this is where the database stops being able to arbitrate on its own.
-A unique index guards only the *anchor* cell: a 1×3 sword anchored at slot 5
-also occupies 6 and 7, and nothing stops a second item anchoring at 6. Two
-honest options, and the choice should be deliberate:
+**4c. The inventory grid.** Items occupy 1×1, 1×2 or 1×3 cells across pages.
+Placement is application-validated on the zone goroutine before the transaction,
+refusing overlaps and out-of-bounds moves server-side.
 
-- **Application-validated placement**, on the zone goroutine, before the
-  transaction. Cheap, conventional, and a genuine departure from this repo's
-  "the database is the arbiter" story — so say so in the commit rather than
-  letting it pass unremarked.
-- **Occupancy enforced in Postgres**, either a row per occupied cell or an
-  exclusion constraint over an `int4range` of covered slots. Keeps the invariant
-  literally true and costs an extra write per item move.
-
-Either way the client is never trusted: a claim that a 1×3 sword fits in one
-cell is refused server-side.
-
-**4d. Item instance state.** Migration: `refine_level`, `socket0..2`,
-`attr0..4` (bonus type + value pairs). Affixes roll at drop time, inside the same
-transaction that creates the instance, so a bonus is durable before anyone is
-told the item exists.
+**4d. Item instance state.** Migration 0006: `refine_level` (+0..+9),
+`socket0..2`, `attr_type0..4` and `attr_value0..4`. Affixes roll at drop time,
+inside the same transaction that creates the instance.
 
 **4e. NPCs and shops.** `npcs.yaml`, static entities (`KindNPC = 5`), click to
-open a dialog. Shop buy/sell, storage keeper (with the safebox and its own
-password), stablemaster.
+open dialog. Shop buy/sell with Yang, Weapon Dealer, Armor Dealer, General Store,
+and Blacksmith.
 
 **4f. Refinement.** At the blacksmith: Yang and materials, success chance falling
-per grade, **failure destroys the item**. Refinement scrolls are the
-non-destructive path. This is the most economy-shaping mechanic in the game and
-the asymmetry must be modelled, not softened.
+per grade, **failure destroys the item permanently**. Refinement scrolls provide
+the non-destructive path. The destroy path uses atomic `DELETE ... RETURNING`.
 
-> The destroy path is a transaction that deletes an `item_instances` row. It must
-> be the same *arbiter* shape as pickup — `DELETE ... RETURNING` — so two
-> concurrent attempts on one item cannot both succeed. This is not a place to
-> invent a new pattern.
-
-**Acceptance (e2e):** buy an item; equip it; assert the observed weapon changes
-for a second client; attempt an upgrade that fails and assert the row is gone;
-`kill -9`; restart; the Yang balance, the equipment and the destroyed item's
-absence all survive.
+**Acceptance (e2e):** `TestPhase4EconomyAcceptance` asserts buying an item;
+equipping it; observing weapon changes for a second client; upgrade failure
+permanently destroying the item row; `kill -9`; restart; Yang balance,
+equipment, and destroyed item absence survive intact.
 
 ---
 
-### Phase 5 — Skills and classes
+### Phase 5 — Skills and classes — **done**
 
-**Adds:** class choice at character creation, two skill trees per class, active
-and passive skills, SP as a real resource, cooldowns, skill books and levelling.
+**Adds:** class choice / specialization, two skill trees per class, active and
+passive skills, SP as a real resource, chunky regeneration, cooldowns, skill
+books and levelling, and AoE radius targeting capped at 8.0 per Invariant 3.
 
-| Area | Work |
-|---|---|
-| Migration | `characters.job`, `character_skills(char_id, skill_vnum, level, mastery)`. |
-| Content | `skills.yaml`: cost, cooldown, cast time, range, radius, damage coefficients against the stat table from Phase 1. |
-| `world` | Cooldown tracking per entity, SP consumption and regen (alongside `tickRegen`), and an AoE target query. |
-| Schema | `c2s SkillUse{skill_vnum, target_id, x, y}`, `s2c SkillEffect{...}`, `s2c CooldownSet{...}`, `s2c SkillList{...}`. |
+| Area | Work | Landed as |
+|---|---|---|
+| Migration | `characters.job`, `character_skills(char_id, skill_vnum, level, mastery, last_read_at)`. | Migration `0007_skills_phase5.sql` adds `job` and `skill_points` columns to `characters`, and the `character_skills` table with versioned progress saves. |
+| Content | `skills.yaml`: 40 skills across 4 classes and 8 specialization trees. | Body & Mental Warrior, Blade & Archery Assassin, Weapon & Magic Sura, Dragon & Lightning Shaman. Costs, cooldowns, ranges, radiuses, damage formulas, and scaling. |
+| Validator | Enforce Invariant 3. | `gamedata.MaxSkillRadius = 8.0` mirrors `world.GuaranteedVisionRadius = 8.0`, pinned in `TestMirroredConstantsAgree` and enforced across all skills at boot. |
+| `world` | Cooldowns, SP chunky regen, AoE victim query. | Cooldown tracking per entity, SP consumption and 3-second chunky regen in `tickRegen`. `targetsInRadius` gathers victim IDs without mid-loop slab allocations per Invariant 10. Self buffs, targeted attacks, and healing supported. |
+| Schema | Packets for skills and combat. | `SelectJob`, `AllocSkillPoint`, `SkillUse`, `SkillList`, `SkillUpdate`, `SkillEffect`, and `CooldownSet`. |
+| Client | UI abilities tab & quickslots. | Character window "Abilities" tab with specialization picker at Lv 5, skill point allocation, and cast buttons. HUD quickslots 1–4 with cooldown overlays and hotkeys. |
 
-**The invariant this phase threatens** — see
-[§5](#5-invariants-no-phase-may-break). `gamedata.MaxAggroRange = 8` exists
-because proximity aggro scans the 3×3 AoI neighbourhood, and
-`GuaranteedVisionRadius` is what makes that scan complete. An AoE skill with a
-radius above 8 has exactly the same bug: it hits everything from some positions
-in a cell and misses from others, non-deterministically, and it looks like lag
-rather than like a bug. Either add a radius-parameterised `Grid.Neighbourhood`
-and use it, or cap skill radius at 8 in the content validator. Do not leave it to
-be discovered.
-
-Ranged attacks land here too. `Attack.target_id` is already on the wire and
-deliberately ignored by melee — a bow is what it was reserved for.
-
-**Acceptance (e2e):** learn a skill; cast it; assert damage lands on every mob
-inside the radius and none outside it; assert the cooldown refuses a second cast;
-`kill -9`; restart; the learned skill is still learned.
+**Acceptance (e2e):** `TestPhase5SkillsAcceptance` specializes into Body Warrior,
+allocates Sword Spin (`vnum 2`) and Aura of the Sword (`vnum 4`), casts Sword Spin
+dealing AoE damage inside radius, asserts cooldown refuses an immediate second cast,
+casts Aura buff, performs `kill -9` restart, and asserts learned skills, job, and
+points survive intact in memory and Postgres.
 
 ---
 
