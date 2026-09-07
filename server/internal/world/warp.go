@@ -22,10 +22,12 @@ import (
 // that re-read it would roll back whatever was earned since -- the same reason
 // a reconnect carries the evicted entity's state over.
 type WarpRequest struct {
-	Conn      *inet.Conn
-	Char      db.Character
-	TargetMap int
-	WarpID    string
+	Conn          *inet.Conn
+	Char          db.Character
+	TargetZoneID  int
+	TargetChannel int
+	TargetMap     int
+	WarpID        string
 }
 
 // ErrWarpLevelTooLow continues the ServerError codes the zone already uses
@@ -87,7 +89,11 @@ func (z *Zone) queueWarp(e *Entity, w *gamedata.Warp) {
 		return
 	}
 	e.warping = true
-	z.pendingWarps = append(z.pendingWarps, warpReq{entity: e.ID, warp: *w})
+	z.pendingWarps = append(z.pendingWarps, warpReq{
+		entity:        e.ID,
+		warp:          *w,
+		targetChannel: z.ChannelID,
+	})
 }
 
 // drainWarps performs the queued departures. It runs at the end of the tick,
@@ -110,8 +116,12 @@ func (z *Zone) drainWarps() {
 		// and a crash between the write and the arrival must not leave them
 		// standing on the pad about to warp again.
 		e.X, e.Y = w.TargetX, w.TargetY
-		snapshot := z.characterSnapshot(e, w.TargetMap)
-		z.saveProgressTo(e, w.TargetMap)
+		targetMap := w.TargetMap
+		if req.targetZoneID != 0 {
+			targetMap = req.targetZoneID
+		}
+		snapshot := z.characterSnapshot(e, targetMap)
+		z.saveProgressTo(e, targetMap)
 		e.warpSaved = true
 
 		conn := e.conn
@@ -120,7 +130,7 @@ func (z *Zone) drainWarps() {
 		z.removeEntity(e.ID, false)
 
 		slog.Info("player warped out", "map", z.MapID, "char", snapshot.Name,
-			"warp", w.ID, "to_map", w.TargetMap)
+			"warp", w.ID, "to_map", w.TargetMap, "to_zone", req.targetZoneID, "to_ch", req.targetChannel)
 
 		if z.warpOut == nil {
 			slog.Error("zone has no warp channel; the player is now nowhere",
@@ -129,7 +139,14 @@ func (z *Zone) drainWarps() {
 			continue
 		}
 		select {
-		case z.warpOut <- WarpRequest{Conn: conn, Char: snapshot, TargetMap: w.TargetMap, WarpID: w.ID}:
+		case z.warpOut <- WarpRequest{
+			Conn:          conn,
+			Char:          snapshot,
+			TargetZoneID:  req.targetZoneID,
+			TargetChannel: req.targetChannel,
+			TargetMap:     w.TargetMap,
+			WarpID:        w.ID,
+		}:
 		default:
 			// The handoff queue is full. Dropping the request would leave a
 			// connected client with no entity on any map, which is worse than a
@@ -167,6 +184,7 @@ func (z *Zone) characterSnapshot(e *Entity, mapID int) db.Character {
 		MaxSP:           e.maxSP,
 		Job:             e.job,
 		SkillPoints:     e.skillPoints,
+		Gold:            e.gold,
 		ProgressVersion: e.progressVersion,
 	}
 }

@@ -39,11 +39,21 @@ type ShopItem struct {
 	Price int `yaml:"price"`
 }
 
+type TeleportDest struct {
+	Name      string  `yaml:"name"`
+	TargetMap int     `yaml:"target_map"`
+	TargetX   float32 `yaml:"target_x"`
+	TargetY   float32 `yaml:"target_y"`
+	MinLevel  int     `yaml:"min_level"`
+	Price     int     `yaml:"price"`
+}
+
 type NPC struct {
-	Vnum      int        `yaml:"vnum"`
-	Name      string     `yaml:"name"`
-	Type      string     `yaml:"type"` // shop, blacksmith, storage
-	ShopItems []ShopItem `yaml:"shop_items"`
+	Vnum         int            `yaml:"vnum"`
+	Name         string         `yaml:"name"`
+	Type         string         `yaml:"type"` // shop, blacksmith, storage, teleporter
+	ShopItems    []ShopItem     `yaml:"shop_items"`
+	Destinations []TeleportDest `yaml:"destinations"`
 }
 
 type DropEntry struct {
@@ -240,6 +250,18 @@ type classesFile struct {
 	Classes              []Class `yaml:"classes"`
 }
 
+// Dungeon represents an instanced dungeon template defined in dungeons.yaml.
+type Dungeon struct {
+	Vnum        int     `yaml:"vnum"`
+	Name        string  `yaml:"name"`
+	TemplateMap int     `yaml:"template_map"`
+	MinLevel    int     `yaml:"min_level"`
+	DurationSec int     `yaml:"duration_sec"`
+	FallbackMap int     `yaml:"fallback_map"`
+	FallbackX   float32 `yaml:"fallback_x"`
+	FallbackY   float32 `yaml:"fallback_y"`
+}
+
 // Set is one immutable snapshot of all game content.
 type Set struct {
 	Items      map[int]*Item
@@ -249,6 +271,7 @@ type Set struct {
 	Spawns     []Spawn
 	Warps      []Warp
 	Skills     map[int]*Skill
+	Dungeons   map[int]*Dungeon
 
 	// Levels is indexed by level-1 and validated contiguous, so the last row
 	// is the cap.
@@ -305,6 +328,14 @@ func (s *Set) SkillsForJob(job int) []*Skill {
 		}
 	}
 	return out
+}
+
+// Dungeon returns the dungeon definition for a vnum, or nil.
+func (s *Set) Dungeon(vnum int) *Dungeon {
+	if s == nil || s.Dungeons == nil {
+		return nil
+	}
+	return s.Dungeons[vnum]
 }
 
 // Store publishes the current Set. Readers call Current with no locking.
@@ -372,6 +403,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "skills.yaml"), &skills); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	var dungeons []Dungeon
+	if err := readYAML(filepath.Join(dir, "dungeons.yaml"), &dungeons); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 
 	set := &Set{
 		Items:                make(map[int]*Item, len(items)),
@@ -381,6 +416,7 @@ func Load(dir string) (*Set, error) {
 		Spawns:               spawns,
 		Warps:                warps,
 		Skills:               make(map[int]*Skill, len(skills)),
+		Dungeons:             make(map[int]*Dungeon, len(dungeons)),
 		Levels:               levels,
 		Classes:              make([]*Class, 0, len(classes.Classes)),
 		StatusPointsPerLevel: classes.StatusPointsPerLevel,
@@ -423,6 +459,12 @@ func Load(dir string) (*Set, error) {
 			return nil, fmt.Errorf("skills.yaml: duplicate vnum %d", skills[i].Vnum)
 		}
 		set.Skills[skills[i].Vnum] = &skills[i]
+	}
+	for i := range dungeons {
+		if _, dup := set.Dungeons[dungeons[i].Vnum]; dup {
+			return nil, fmt.Errorf("dungeons.yaml: duplicate vnum %d", dungeons[i].Vnum)
+		}
+		set.Dungeons[dungeons[i].Vnum] = &dungeons[i]
 	}
 
 	if err := set.validate(); err != nil {
@@ -511,6 +553,18 @@ func (s *Set) validate() error {
 			}
 		case "blacksmith", "storage":
 			// valid
+		case "teleporter":
+			if len(npc.Destinations) == 0 {
+				return fmt.Errorf("npc %d (%s) teleporter must have at least one destination", npc.Vnum, npc.Name)
+			}
+			for _, d := range npc.Destinations {
+				if d.TargetMap <= 0 {
+					return fmt.Errorf("npc %d (%s) destination %q: target_map must be positive", npc.Vnum, npc.Name, d.Name)
+				}
+				if d.Price < 0 {
+					return fmt.Errorf("npc %d (%s) destination %q: price must be non-negative", npc.Vnum, npc.Name, d.Name)
+				}
+			}
 		default:
 			return fmt.Errorf("npc %d (%s): unknown type %q", npc.Vnum, npc.Name, npc.Type)
 		}
@@ -609,7 +663,25 @@ func (s *Set) validate() error {
 	if err := s.validateSkills(); err != nil {
 		return err
 	}
+	if err := s.validateDungeons(); err != nil {
+		return err
+	}
 	return s.validateClasses()
+}
+
+func (s *Set) validateDungeons() error {
+	for _, d := range s.Dungeons {
+		if d.Vnum <= 0 {
+			return fmt.Errorf("dungeon vnum %d must be positive", d.Vnum)
+		}
+		if d.TemplateMap <= 0 {
+			return fmt.Errorf("dungeon %d (%s): template_map must be positive", d.Vnum, d.Name)
+		}
+		if d.FallbackMap <= 0 {
+			return fmt.Errorf("dungeon %d (%s): fallback_map must be positive", d.Vnum, d.Name)
+		}
+	}
+	return nil
 }
 
 func (s *Set) validateSkills() error {

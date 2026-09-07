@@ -4,8 +4,12 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -14,29 +18,37 @@ import (
 	"mmo/server/internal/persist"
 )
 
-// Registry owns the zones.
-//
-// It replaces the fixed `map[int]*Zone` that was built once in main and never
-// mutated -- the roadmap's "one structural hole". Everything a warp needs sits
-// here: a zone can be looked up by map id from any goroutine, and the set is a
-// value the session layer holds rather than a literal it was handed at boot.
-//
-// The map of zones is written once, during Load, and only read afterwards, so
-// it needs no lock. Runtime creation and teardown -- instanced dungeons keyed by
-// party, channels -- is the next thing this type grows, and the reason it is a
-// type at all rather than a map: those need a lock and a lifetime, and callers
-// should already be going through a method.
-type Registry struct {
-	zones map[int]*Zone
-	warps []gamedata.Warp
+type channelMapKey struct {
+	channel int
+	mapID   int
 }
 
-// LoadRegistry reads every map named by the content set, builds a zone for each
-// and checks the warps against the collision maps.
+// Registry owns the zones.
 //
-// A map is a map because content references it: the set of zones is derived
-// from spawns.yaml rather than from a list in main, so adding a field map is a
-// content change and not a code change.
+// It supports multiple isolated channels for static maps (CH1, CH2, ...) and
+// dynamic instanced dungeons created on demand and torn down when empty.
+// Access to the zone map is synchronized by a RWMutex so instances can be
+// safely registered and destroyed at runtime.
+type Registry struct {
+	mu           sync.RWMutex
+	zones        map[int]*Zone
+	channelMaps  map[channelMapKey]*Zone
+	warps        []gamedata.Warp
+	channels     int
+	dataDir      string
+	data         *gamedata.Store
+	wr           *persist.Writer
+	pool         *pgxpool.Pool
+	tick         time.Duration
+	capacity     int
+	groundTTL    time.Duration
+	nextInstance atomic.Int64
+	warpOut      chan<- WarpRequest
+	ctx          context.Context
+}
+
+// LoadRegistry reads every map named by the content set, builds zones for each
+// channel, and checks the warps against the collision maps.
 func LoadRegistry(dataDir string, data *gamedata.Store, wr *persist.Writer,
 	pool *pgxpool.Pool, tick time.Duration, capacity int, groundTTL time.Duration) (*Registry, error) {
 
@@ -46,7 +58,29 @@ func LoadRegistry(dataDir string, data *gamedata.Store, wr *persist.Writer,
 		return nil, fmt.Errorf("no maps: spawns.yaml names none")
 	}
 
-	r := &Registry{zones: make(map[int]*Zone, len(ids)), warps: set.Warps}
+	channels := 2
+	if env := os.Getenv("MMO_CHANNELS"); env != "" {
+		if n, err := strconv.Atoi(env); err == nil && n >= 1 {
+			channels = n
+		}
+	}
+
+	r := &Registry{
+		zones:       make(map[int]*Zone),
+		channelMaps: make(map[channelMapKey]*Zone),
+		warps:       set.Warps,
+		channels:    channels,
+		dataDir:     dataDir,
+		data:        data,
+		wr:          wr,
+		pool:        pool,
+		tick:        tick,
+		capacity:    capacity,
+		groundTTL:   groundTTL,
+	}
+	r.nextInstance.Store(10000)
+
+	collMaps := make(map[int]*CollisionMap, len(ids))
 	for _, id := range ids {
 		path := filepath.Join(dataDir, "maps", fmt.Sprintf("map%02d.grid", id))
 		coll, err := LoadCollisionMap(path)
@@ -60,7 +94,19 @@ func LoadRegistry(dataDir string, data *gamedata.Store, wr *persist.Writer,
 		slog.Info("map loaded",
 			"map", coll.MapID, "tiles", fmt.Sprintf("%dx%d", coll.Width, coll.Height),
 			"spawn", fmt.Sprintf("%.0f,%.0f", coll.SpawnX, coll.SpawnY))
-		r.zones[id] = NewZone(id, coll, data, wr, pool, tick, capacity, groundTTL)
+		collMaps[id] = coll
+	}
+
+	for ch := 1; ch <= channels; ch++ {
+		for _, id := range ids {
+			coll := collMaps[id]
+			zoneID := (ch-1)*1000 + id
+			z := NewZone(id, coll, data, wr, pool, tick, capacity, groundTTL)
+			z.ID = zoneID
+			z.ChannelID = ch
+			r.zones[zoneID] = z
+			r.channelMaps[channelMapKey{channel: ch, mapID: id}] = z
+		}
 	}
 
 	if err := r.validateWarps(); err != nil {
@@ -88,20 +134,13 @@ func mapIDsIn(set *gamedata.Set) []int {
 	return out
 }
 
-// validateWarps checks the half gamedata cannot: that both ends of every warp
-// exist and are somewhere a player can stand.
-//
-// A pad on a blocked tile can never be reached; a destination on one strands
-// whoever arrives, and the relocate-on-enter rule in onEnter would silently
-// teleport them to the map's spawn point instead, which looks like the warp
-// went to the wrong place. Both are boot failures rather than surprises.
 func (r *Registry) validateWarps() error {
 	for _, w := range r.warps {
-		from, ok := r.zones[w.MapID]
+		from, ok := r.channelMaps[channelMapKey{channel: 1, mapID: w.MapID}]
 		if !ok {
 			return fmt.Errorf("warp %s is on map %d, which has no zone", w.ID, w.MapID)
 		}
-		to, ok := r.zones[w.TargetMap]
+		to, ok := r.channelMaps[channelMapKey{channel: 1, mapID: w.TargetMap}]
 		if !ok {
 			return fmt.Errorf("warp %s targets map %d, which has no zone", w.ID, w.TargetMap)
 		}
@@ -113,8 +152,6 @@ func (r *Registry) validateWarps() error {
 			return fmt.Errorf("warp %s lands on a blocked tile at (%.1f, %.1f) on map %d",
 				w.ID, w.TargetX, w.TargetY, w.TargetMap)
 		}
-		// Landing inside the pad you would arrive on sends the player straight
-		// back, which reads as the warp not working at all.
 		for _, other := range r.warps {
 			if other.MapID != w.TargetMap {
 				continue
@@ -128,14 +165,51 @@ func (r *Registry) validateWarps() error {
 	return nil
 }
 
-// Get returns the zone for a map, or nil.
-func (r *Registry) Get(mapID int) *Zone { return r.zones[mapID] }
+// SetWarpChannel sets the warp destination channel for all current and future zones.
+func (r *Registry) SetWarpChannel(ch chan<- WarpRequest) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.warpOut = ch
+	for _, z := range r.zones {
+		z.SetWarpChannel(ch)
+	}
+}
 
-// Has reports whether a map exists.
-func (r *Registry) Has(mapID int) bool { _, ok := r.zones[mapID]; return ok }
+// Get returns the zone for a zone ID, or nil.
+func (r *Registry) Get(zoneID int) *Zone {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.zones[zoneID]
+}
 
-// IDs lists the map ids, sorted.
+// GetChannelMap returns the static zone for a specific channel and map ID, or nil.
+func (r *Registry) GetChannelMap(channel int, mapID int) *Zone {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.channelMaps[channelMapKey{channel: channel, mapID: mapID}]
+}
+
+// Has reports whether a zone exists.
+func (r *Registry) Has(zoneID int) bool {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	_, ok := r.zones[zoneID]
+	return ok
+}
+
+// ChannelCount returns the number of active channels.
+func (r *Registry) ChannelCount() int {
+	return r.channels
+}
+
+// IDs lists all current zone ids, sorted.
 func (r *Registry) IDs() []int {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.idsLocked()
+}
+
+func (r *Registry) idsLocked() []int {
 	out := make([]int, 0, len(r.zones))
 	for id := range r.zones {
 		out = append(out, id)
@@ -144,34 +218,115 @@ func (r *Registry) IDs() []int {
 	return out
 }
 
-// Boot restores persisted state for every zone before any of them start
-// ticking, so no map is reachable in a half-loaded state.
+// Boot restores persisted state for every zone before any of them start ticking.
 func (r *Registry) Boot(ctx context.Context) error {
-	for _, id := range r.IDs() {
-		if err := r.zones[id].Boot(ctx); err != nil {
-			return fmt.Errorf("map %d: %w", id, err)
+	r.mu.Lock()
+	r.ctx = ctx
+	ids := r.idsLocked()
+	r.mu.Unlock()
+
+	for _, id := range ids {
+		z := r.Get(id)
+		if z != nil {
+			if err := z.Boot(ctx); err != nil {
+				return fmt.Errorf("map %d: %w", id, err)
+			}
 		}
 	}
 	return nil
 }
 
-// Run starts every zone's tick loop and returns a channel closed once they have
-// all stopped.
+// Run starts every initial zone's tick loop and returns a channel closed once they have all stopped.
 func (r *Registry) Run(ctx context.Context) <-chan struct{} {
+	r.mu.Lock()
+	r.ctx = ctx
+	ids := r.idsLocked()
+	r.mu.Unlock()
+
 	done := make(chan struct{})
-	remaining := make(chan struct{}, len(r.zones))
-	for _, id := range r.IDs() {
-		z := r.zones[id]
-		go func() {
-			z.Run(ctx)
-			remaining <- struct{}{}
-		}()
+	var wg sync.WaitGroup
+	for _, id := range ids {
+		z := r.Get(id)
+		if z != nil {
+			wg.Add(1)
+			go func(zone *Zone) {
+				defer wg.Done()
+				zone.Run(ctx)
+			}(z)
+		}
 	}
 	go func() {
-		for range len(r.zones) {
-			<-remaining
-		}
+		wg.Wait()
 		close(done)
 	}()
 	return done
+}
+
+// CreateInstance dynamically creates and boots a private dungeon zone.
+func (r *Registry) CreateInstance(templateMapID int, channel int, ownerID int64, fallbackMapID int, fallbackX, fallbackY float32) (*Zone, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	collPath := filepath.Join(r.dataDir, "maps", fmt.Sprintf("map%02d.grid", templateMapID))
+	coll, err := LoadCollisionMap(collPath)
+	if err != nil {
+		return nil, fmt.Errorf("instance template map %d: %w", templateMapID, err)
+	}
+
+	instanceID := int(r.nextInstance.Add(1))
+	z := NewZone(templateMapID, coll, r.data, r.wr, r.pool, r.tick, r.capacity, r.groundTTL)
+	z.ID = instanceID
+	z.ChannelID = channel
+	z.IsInstance = true
+	z.OwnerID = ownerID
+	z.FallbackMap = fallbackMapID
+	z.FallbackX = fallbackX
+	z.FallbackY = fallbackY
+	if r.warpOut != nil {
+		z.SetWarpChannel(r.warpOut)
+	}
+	z.onTeardown = func(id int) {
+		_ = r.DestroyInstance(id)
+	}
+
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	instCtx, instCancel := context.WithCancel(ctx)
+	z.cancel = instCancel
+
+	if err := z.Boot(instCtx); err != nil {
+		instCancel()
+		return nil, fmt.Errorf("boot instance %d: %w", instanceID, err)
+	}
+
+	r.zones[instanceID] = z
+	go z.Run(instCtx)
+
+	slog.Info("dynamic instance created", "instance_id", instanceID, "template_map", templateMapID, "owner", ownerID)
+	return z, nil
+}
+
+// DestroyInstance cleans up and unregisters an instanced dungeon zone.
+func (r *Registry) DestroyInstance(zoneID int) error {
+	r.mu.Lock()
+	z, ok := r.zones[zoneID]
+	if !ok {
+		r.mu.Unlock()
+		return fmt.Errorf("zone %d not found", zoneID)
+	}
+	if !z.IsInstance {
+		r.mu.Unlock()
+		return fmt.Errorf("zone %d is not an instance", zoneID)
+	}
+	delete(r.zones, zoneID)
+	cancel := z.cancel
+	r.mu.Unlock()
+
+	if cancel != nil {
+		cancel()
+	}
+	slog.Info("dynamic instance destroyed", "instance_id", zoneID)
+	return nil
 }

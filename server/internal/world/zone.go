@@ -2,6 +2,7 @@ package world
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"math"
 	"math/rand/v2"
@@ -180,14 +181,38 @@ func (CmdRefineItem) isCmd()      {}
 func (CmdSelectJob) isCmd()       {}
 func (CmdAllocSkillPoint) isCmd() {}
 func (CmdSkillUse) isCmd()        {}
+func (CmdTeleportSelect) isCmd()  {}
+func (CmdChangeChannel) isCmd()   {}
+func (CmdEnterInstance) isCmd()   {}
+
+type CmdTeleportSelect struct {
+	ConnID         uint64
+	NpcEntityID    uint32
+	DestinationIdx uint8
+}
+
+type CmdChangeChannel struct {
+	ConnID        uint64
+	TargetChannel int
+}
+
+type CmdEnterInstance struct {
+	ConnID       uint64
+	TargetZoneID int
+	SpawnX       float32
+	SpawnY       float32
+	MinLevel     int
+}
 
 // ---------------------------------------------------------------- zone
 
 // warpReq is a queued departure. The warp is copied rather than referenced
 // because a content reload may swap the set out from under the tick.
 type warpReq struct {
-	entity EntityID
-	warp   gamedata.Warp
+	entity        EntityID
+	warp          gamedata.Warp
+	targetZoneID  int
+	targetChannel int
 }
 
 type spawnSlot struct {
@@ -200,7 +225,20 @@ type spawnSlot struct {
 // Zone is one map, driven by a single goroutine. Nothing outside that goroutine
 // touches entity state; the outside world communicates through In and replies.
 type Zone struct {
-	MapID int
+	ID        int
+	ChannelID int
+	MapID     int
+
+	IsInstance  bool
+	OwnerID     int64
+	FallbackMap int
+	FallbackX   float32
+	FallbackY   float32
+
+	emptySince        time.Time
+	teardownRequested bool
+	cancel            context.CancelFunc
+	onTeardown        func(zoneID int)
 
 	coll *CollisionMap
 	grid *Grid
@@ -313,6 +351,8 @@ func NewZone(mapID int, coll *CollisionMap, data *gamedata.Store, wr *persist.Wr
 	}
 
 	return &Zone{
+		ID:        mapID,
+		ChannelID: 1,
 		MapID:     mapID,
 		groundTTL: groundTTL,
 		coll:      coll,
@@ -357,33 +397,35 @@ func (z *Zone) Submit(c Cmd) bool {
 // loop starts and is the read half of durability: without the ground-item load,
 // drops committed before a restart would sit in Postgres invisible to everyone.
 func (z *Zone) Boot(ctx context.Context) error {
-	// Sweep before hydrating. A drop whose lifetime ran out while the server was
-	// down must not come back for one tick and then vanish -- and clearing it
-	// here is also what keeps the row count from growing without bound across
-	// restarts.
-	swept, err := db.DeleteExpiredGroundItems(ctx, z.pool, z.MapID)
-	if err != nil {
-		return err
-	}
-	if swept > 0 {
-		slog.Info("zone: swept drops that expired while the server was down",
-			"map", z.MapID, "count", swept)
-	}
-
-	ground, err := db.LoadGroundItems(ctx, z.pool, z.MapID)
-	if err != nil {
-		return err
-	}
 	set := z.data.Current()
-	for _, g := range ground {
-		name := itemName(set, g.Vnum)
-		if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name,
-			g.X, g.Y, g.ExpiresAt, g.IsGold); e == nil {
-			slog.Warn("zone: slab full while restoring ground items", "map", z.MapID)
-			break
+	if z.pool != nil && !z.IsInstance {
+		// Sweep before hydrating. A drop whose lifetime ran out while the server was
+		// down must not come back for one tick and then vanish -- and clearing it
+		// here is also what keeps the row count from growing without bound across
+		// restarts.
+		swept, err := db.DeleteExpiredGroundItems(ctx, z.pool, z.MapID)
+		if err != nil {
+			return err
 		}
+		if swept > 0 {
+			slog.Info("zone: swept drops that expired while the server was down",
+				"map", z.MapID, "count", swept)
+		}
+
+		ground, err := db.LoadGroundItems(ctx, z.pool, z.MapID)
+		if err != nil {
+			return err
+		}
+		for _, g := range ground {
+			name := itemName(set, g.Vnum)
+			if e := z.spawnGroundEntity(g.GroundID, g.InstanceID, g.Vnum, g.Count, name,
+				g.X, g.Y, g.ExpiresAt, g.IsGold); e == nil {
+				slog.Warn("zone: slab full while restoring ground items", "map", z.MapID)
+				break
+			}
+		}
+		slog.Info("zone: restored ground items", "map", z.MapID, "count", len(ground))
 	}
-	slog.Info("zone: restored ground items", "map", z.MapID, "count", len(ground))
 
 	for _, sp := range set.Spawns {
 		if sp.MapID != z.MapID {
@@ -421,6 +463,13 @@ func (z *Zone) Run(ctx context.Context) {
 			started := time.Now()
 			z.tick()
 			z.recordTick(time.Since(started), started)
+			if z.teardownRequested {
+				z.shutdown()
+				if z.onTeardown != nil {
+					z.onTeardown(z.ID)
+				}
+				return
+			}
 		}
 	}
 }
@@ -537,6 +586,12 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onAllocSkillPoint(c)
 	case CmdSkillUse:
 		z.onSkillUse(c)
+	case CmdTeleportSelect:
+		z.onTeleportSelect(c)
+	case CmdChangeChannel:
+		z.onChangeChannel(c)
+	case CmdEnterInstance:
+		z.onEnterInstance(c)
 	}
 }
 
@@ -688,6 +743,8 @@ func (z *Zone) onEnter(c CmdEnter) {
 		c.Conn.SendRaw(frame)
 	}
 
+	z.emptySince = time.Time{}
+
 	c.Conn.Send(&protocol.EnterWorld{
 		MapID:    uint16(z.MapID),
 		SelfID:   uint32(e.ID),
@@ -700,6 +757,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 		Weapon:   uint8(e.Weapon),
 		HP:       int32(e.HP),
 		MaxHP:    int32(e.MaxHP),
+		Channel:  uint8(z.ChannelID),
 	})
 
 	// Inventory is sent before anything else so the bag is populated the moment
@@ -1113,10 +1171,16 @@ func itemName(set *gamedata.Set, vnum int) string {
 func (z *Zone) shutdown() {
 	z.slab.Each(func(e *Entity) {
 		if e.Kind == KindPlayer {
-			z.saveProgress(e)
+			if z.IsInstance && z.FallbackMap > 0 {
+				e.X = z.FallbackX
+				e.Y = z.FallbackY
+				z.saveProgressTo(e, z.FallbackMap)
+			} else {
+				z.saveProgress(e)
+			}
 		}
 	})
-	slog.Info("zone stopped", "map", z.MapID)
+	slog.Info("zone stopped", "map", z.MapID, "zone", z.ID)
 }
 
 // ---------------------------------------------------------------- persistence
@@ -1140,7 +1204,13 @@ func (z *Zone) checkpoint(e *Entity) {
 // along so a logout needs one write, not two. The zone has already applied the
 // change; the version lets Postgres discard a snapshot a newer one overtook,
 // and a refusal is remembered so the next checkpoint retries it.
-func (z *Zone) saveProgress(e *Entity) { z.saveProgressTo(e, z.MapID) }
+func (z *Zone) saveProgress(e *Entity) {
+	targetMap := z.MapID
+	if z.IsInstance {
+		targetMap = z.ID
+	}
+	z.saveProgressTo(e, targetMap)
+}
 
 // saveProgressTo writes the snapshot against a given map. A warp is the only
 // caller that passes anything but this zone's own id, and it is why map and
@@ -1227,3 +1297,141 @@ func (z *Zone) refuse(e *Entity, code uint16, msg string) {
 // SpawnPoint is the map's default arrival position, used when creating a
 // character and when an existing position turns out to be unwalkable.
 func (z *Zone) SpawnPoint() (float32, float32) { return z.coll.SpawnX, z.coll.SpawnY }
+
+// SpawnCoordinates returns the spawn point of the zone.
+func (z *Zone) SpawnCoordinates() (float32, float32) {
+	return z.SpawnPoint()
+}
+
+func (z *Zone) onTeleportSelect(c CmdTeleportSelect) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer || player.HP <= 0 || player.warping {
+		return
+	}
+
+	npc := z.slab.Get(EntityID(c.NpcEntityID))
+	if npc == nil || npc.Kind != KindNPC {
+		z.refuse(player, 50, "npc not found")
+		return
+	}
+	if dist2D(player.X, player.Y, npc.X, npc.Y) > NpcInteractionRange {
+		z.refuse(player, 51, "too far away from NPC")
+		return
+	}
+	set := z.data.Current()
+	proto := set.NPCs[npc.Vnum]
+	if proto == nil || proto.Type != "teleporter" {
+		z.refuse(player, 52, "not a teleporter")
+		return
+	}
+	if int(c.DestinationIdx) >= len(proto.Destinations) {
+		z.refuse(player, 53, "invalid destination")
+		return
+	}
+	dest := proto.Destinations[c.DestinationIdx]
+	if player.level < dest.MinLevel {
+		z.refuse(player, ErrWarpLevelTooLow, fmt.Sprintf("you must be level %d to go there", dest.MinLevel))
+		return
+	}
+	price := int64(dest.Price)
+	if player.gold < price {
+		z.refuse(player, 55, "not enough Yang")
+		return
+	}
+
+	player.gold -= price
+	if player.conn != nil {
+		player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
+	}
+
+	player.warping = true
+	warp := gamedata.Warp{
+		ID:        fmt.Sprintf("teleport_%d_%d", npc.Vnum, c.DestinationIdx),
+		TargetMap: dest.TargetMap,
+		TargetX:   dest.TargetX,
+		TargetY:   dest.TargetY,
+		MinLevel:  dest.MinLevel,
+	}
+	z.pendingWarps = append(z.pendingWarps, warpReq{
+		entity:        player.ID,
+		warp:          warp,
+		targetChannel: z.ChannelID,
+	})
+}
+
+func (z *Zone) onChangeChannel(c CmdChangeChannel) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer || player.HP <= 0 || player.warping {
+		return
+	}
+	if z.IsInstance {
+		if player.conn != nil {
+			player.conn.Send(&protocol.ChangeChannelResult{
+				OK:      false,
+				Channel: uint8(z.ChannelID),
+				Reason:  "cannot change channel in instance",
+			})
+		}
+		return
+	}
+	if c.TargetChannel == z.ChannelID {
+		if player.conn != nil {
+			player.conn.Send(&protocol.ChangeChannelResult{
+				OK:      false,
+				Channel: uint8(z.ChannelID),
+				Reason:  "already on this channel",
+			})
+		}
+		return
+	}
+
+	player.warping = true
+	warp := gamedata.Warp{
+		ID:        fmt.Sprintf("ch_change_%d_to_%d", z.ChannelID, c.TargetChannel),
+		TargetMap: z.MapID,
+		TargetX:   player.X,
+		TargetY:   player.Y,
+	}
+	z.pendingWarps = append(z.pendingWarps, warpReq{
+		entity:        player.ID,
+		warp:          warp,
+		targetChannel: c.TargetChannel,
+	})
+}
+
+func (z *Zone) onEnterInstance(c CmdEnterInstance) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer || player.HP <= 0 || player.warping {
+		return
+	}
+	if player.level < c.MinLevel {
+		z.refuse(player, ErrWarpLevelTooLow, fmt.Sprintf("you must be level %d to enter this dungeon", c.MinLevel))
+		return
+	}
+
+	player.warping = true
+	warp := gamedata.Warp{
+		ID:        fmt.Sprintf("instance_%d", c.TargetZoneID),
+		TargetMap: c.TargetZoneID,
+		TargetX:   c.SpawnX,
+		TargetY:   c.SpawnY,
+	}
+	z.pendingWarps = append(z.pendingWarps, warpReq{
+		entity:        player.ID,
+		warp:          warp,
+		targetZoneID:  c.TargetZoneID,
+		targetChannel: z.ChannelID,
+	})
+}

@@ -23,6 +23,9 @@ const OP_REFINE_ITEM := 0x0111
 const OP_SELECT_JOB := 0x0112
 const OP_ALLOC_SKILL_POINT := 0x0113
 const OP_SKILL_USE := 0x0114
+const OP_CHANGE_CHANNEL := 0x0115
+const OP_TELEPORT_SELECT := 0x0116
+const OP_DUNGEON_ENTER := 0x0117
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -55,6 +58,8 @@ const OP_SKILL_LIST := 0x021D
 const OP_SKILL_UPDATE := 0x021E
 const OP_SKILL_EFFECT := 0x021F
 const OP_COOLDOWN_SET := 0x0220
+const OP_CHANGE_CHANNEL_RESULT := 0x0221
+const OP_DUNGEON_ENTER_RESULT := 0x0222
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -77,6 +82,9 @@ const OPCODE_NAME := {
 	0x0112: "SelectJob",
 	0x0113: "AllocSkillPoint",
 	0x0114: "SkillUse",
+	0x0115: "ChangeChannel",
+	0x0116: "TeleportSelect",
+	0x0117: "DungeonEnter",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -109,6 +117,8 @@ const OPCODE_NAME := {
 	0x021E: "SkillUpdate",
 	0x021F: "SkillEffect",
 	0x0220: "CooldownSet",
+	0x0221: "ChangeChannelResult",
+	0x0222: "DungeonEnterResult",
 }
 
 # RespawnType
@@ -137,6 +147,7 @@ const WINDOW_TYPE_STORAGE := 2
 const NPC_TYPE_SHOP := 0
 const NPC_TYPE_BLACKSMITH := 1
 const NPC_TYPE_STORAGE := 2
+const NPC_TYPE_TELEPORTER := 3
 
 # TileAttr
 const TILE_ATTR_BLOCKED := 1
@@ -296,6 +307,30 @@ class SkillInfo extends RefCounted:
 		vnum = r.get_u32()
 		level = r.get_u8()
 		mastery = r.get_u8()
+
+class TeleportDestination extends RefCounted:
+	var name: String = ""
+	var target_map: int = 0
+	var target_x: float = 0.0
+	var target_y: float = 0.0
+	var min_level: int = 0
+	var price: int = 0
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, name)
+		w.put_u16(target_map)
+		w.put_float(target_x)
+		w.put_float(target_y)
+		w.put_u16(min_level)
+		w.put_u32(price)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		name = Packets._get_string(r)
+		target_map = r.get_u16()
+		target_x = r.get_float()
+		target_y = r.get_float()
+		min_level = r.get_u16()
+		price = r.get_u32()
 
 class CreateAccount extends RefCounted:
 	const OPCODE := 0x0101
@@ -617,6 +652,48 @@ class SkillUse extends RefCounted:
 		x = r.get_float()
 		y = r.get_float()
 
+class ChangeChannel extends RefCounted:
+	const OPCODE := 0x0115
+	var channel: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(channel)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		channel = r.get_u8()
+
+class TeleportSelect extends RefCounted:
+	const OPCODE := 0x0116
+	var npc_id: int = 0
+	var destination_idx: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(npc_id)
+		w.put_u8(destination_idx)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		npc_id = r.get_u32()
+		destination_idx = r.get_u8()
+
+class DungeonEnter extends RefCounted:
+	const OPCODE := 0x0117
+	var dungeon_vnum: int = 0
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u32(dungeon_vnum)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		dungeon_vnum = r.get_u32()
+
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
 	var ok: bool = false
@@ -701,6 +778,7 @@ class EnterWorld extends RefCounted:
 	var weapon: int = 0
 	var hp: int = 0
 	var max_hp: int = 0
+	var channel: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -717,6 +795,7 @@ class EnterWorld extends RefCounted:
 		w.put_u8(weapon)
 		w.put_32(hp)
 		w.put_32(max_hp)
+		w.put_u8(channel)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		map_id = r.get_u16()
@@ -730,6 +809,7 @@ class EnterWorld extends RefCounted:
 		weapon = r.get_u8()
 		hp = r.get_32()
 		max_hp = r.get_32()
+		channel = r.get_u8()
 
 class Spawn extends RefCounted:
 	const OPCODE := 0x0206
@@ -1220,6 +1300,7 @@ class NpcDialog extends RefCounted:
 	var name: String = ""
 	var dialog_type: int = 0
 	var shop_items: Array = []
+	var teleport_destinations: Array = []
 
 	func opcode() -> int:
 		return OPCODE
@@ -1230,6 +1311,9 @@ class NpcDialog extends RefCounted:
 		w.put_u8(dialog_type)
 		w.put_u16(shop_items.size())
 		for item in shop_items:
+			item.encode(w)
+		w.put_u16(teleport_destinations.size())
+		for item in teleport_destinations:
 			item.encode(w)
 
 	func decode(r: StreamPeerBuffer) -> void:
@@ -1242,6 +1326,12 @@ class NpcDialog extends RefCounted:
 			var item := Packets.ShopItem.new()
 			item.decode(r)
 			shop_items.append(item)
+		var n_teleport_destinations := r.get_u16()
+		teleport_destinations = []
+		for _i in range(n_teleport_destinations):
+			var item := Packets.TeleportDestination.new()
+			item.decode(r)
+			teleport_destinations.append(item)
 
 class RefineResult extends RefCounted:
 	const OPCODE := 0x021B
@@ -1367,6 +1457,44 @@ class CooldownSet extends RefCounted:
 		skill_vnum = r.get_u32()
 		cooldown_ms = r.get_u32()
 
+class ChangeChannelResult extends RefCounted:
+	const OPCODE := 0x0221
+	var ok: bool = false
+	var channel: int = 0
+	var reason: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		w.put_u8(channel)
+		Packets._put_string(w, reason)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		channel = r.get_u8()
+		reason = Packets._get_string(r)
+
+class DungeonEnterResult extends RefCounted:
+	const OPCODE := 0x0222
+	var ok: bool = false
+	var instance_id: int = 0
+	var reason: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		w.put_u32(instance_id)
+		Packets._put_string(w, reason)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		instance_id = r.get_u32()
+		reason = Packets._get_string(r)
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -1408,6 +1536,12 @@ static func new_by_opcode(op: int):
 		return Packets.AllocSkillPoint.new()
 	elif op == 0x0114:
 		return Packets.SkillUse.new()
+	elif op == 0x0115:
+		return Packets.ChangeChannel.new()
+	elif op == 0x0116:
+		return Packets.TeleportSelect.new()
+	elif op == 0x0117:
+		return Packets.DungeonEnter.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -1472,4 +1606,8 @@ static func new_by_opcode(op: int):
 		return Packets.SkillEffect.new()
 	elif op == 0x0220:
 		return Packets.CooldownSet.new()
+	elif op == 0x0221:
+		return Packets.ChangeChannelResult.new()
+	elif op == 0x0222:
+		return Packets.DungeonEnterResult.new()
 	return null

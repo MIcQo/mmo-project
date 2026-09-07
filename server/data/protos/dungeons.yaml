@@ -1,0 +1,11 @@
+# Instanced dungeon definitions.
+# Each dungeon defines a template map, entry level, time limit, and fallback safezone on exit/crash.
+
+- vnum: 10001
+  name: "Demon Outpost"
+  template_map: 2
+  min_level: 1
+  duration_sec: 600
+  fallback_map: 1
+  fallback_x: 128.0
+  fallback_y: 128.0

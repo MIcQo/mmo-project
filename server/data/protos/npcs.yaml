@@ -34,3 +34,10 @@
 - vnum: 9005
   name: Storage Keeper
   type: storage
+
+- vnum: 9012
+  name: Teleporter
+  type: teleporter
+  destinations:
+    - {name: Highlands, target_map: 2, target_x: 80.0, target_y: 64.0, min_level: 3, price: 1000}
+    - {name: Village, target_map: 1, target_x: 128.0, target_y: 128.0, min_level: 0, price: 1000}

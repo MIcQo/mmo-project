@@ -46,6 +46,8 @@ signal skill_list_received(job: int, skill_points: int, skills: Array)
 signal skill_updated(skill_points: int, skill_vnum: int, level: int, mastery: int)
 signal skill_effect_received(pkt)
 signal cooldown_set(skill_vnum: int, cooldown_ms: int)
+signal channel_changed(ok: bool, channel: int, reason: String)
+signal dungeon_entered(ok: bool, instance_id: int, reason: String)
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
 # to listen: the grid is state on this singleton, not an event, because it
@@ -332,6 +334,10 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			skill_effect_received.emit(pkt)
 		Packets.OP_COOLDOWN_SET:
 			cooldown_set.emit(pkt.skill_vnum, pkt.cooldown_ms)
+		Packets.OP_CHANGE_CHANNEL_RESULT:
+			channel_changed.emit(pkt.ok, pkt.channel, pkt.reason)
+		Packets.OP_DUNGEON_ENTER_RESULT:
+			dungeon_entered.emit(pkt.ok, pkt.instance_id, pkt.reason)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -481,4 +487,24 @@ func send_skill_use(skill_vnum: int, target_id: int, x: float = 0.0, y: float = 
 	pkt.x = x
 	pkt.y = y
 	send(pkt)
+
+
+func send_change_channel(channel: int) -> void:
+	var pkt := Packets.ChangeChannel.new()
+	pkt.channel = channel
+	send(pkt)
+
+
+func send_teleport_select(npc_id: int, destination_idx: int) -> void:
+	var pkt := Packets.TeleportSelect.new()
+	pkt.npc_id = npc_id
+	pkt.destination_idx = destination_idx
+	send(pkt)
+
+
+func send_dungeon_enter(dungeon_vnum: int) -> void:
+	var pkt := Packets.DungeonEnter.new()
+	pkt.dungeon_vnum = dungeon_vnum
+	send(pkt)
+
 

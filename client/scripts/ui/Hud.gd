@@ -30,6 +30,7 @@ const BigMapScene := preload("res://scenes/ui/BigMap.tscn")
 const ChatLogScene := preload("res://scenes/ui/ChatLog.tscn")
 const ShopDialogScene := preload("res://scenes/ui/ShopDialog.tscn")
 const RefineDialogScene := preload("res://scenes/ui/RefineDialog.tscn")
+const TeleportDialogScene := preload("res://scenes/ui/TeleportDialog.tscn")
 
 signal stat_allocated(stat: int)
 signal respawn_requested(type: int)
@@ -37,6 +38,7 @@ signal minimap_zoom(delta: int)
 signal shop_buy_requested(npc_id: int, vnum: int, count: int)
 signal shop_sell_requested(npc_id: int, window: int, slot: int, count: int)
 signal refine_requested(slot: int, use_scroll: bool)
+signal teleport_requested(npc_id: int, destination_index: int)
 signal unequip_requested(slot_index: int)
 signal equip_requested(slot_index: int)
 signal use_item_requested(slot_index: int)
@@ -69,6 +71,7 @@ var _inventory_window: GameWindow = null
 var _equipment_window: GameWindow = null
 var _shop_dialog: GameWindow = null
 var _refine_dialog: GameWindow = null
+var _teleport_dialog: GameWindow = null
 var _big_map: GameWindow = null
 var _chat: GameWindow = null
 var _respawn_dialog: Control = null
@@ -136,6 +139,10 @@ func _ready() -> void:
 	_refine_dialog = _add_window(RefineDialogScene)
 	_refine_dialog.refine_requested.connect(func(slot: int, use_scroll: bool):
 		refine_requested.emit(slot, use_scroll)
+	)
+	_teleport_dialog = _add_window(TeleportDialogScene)
+	_teleport_dialog.teleport_requested.connect(func(npc_id: int, destination_index: int):
+		teleport_requested.emit(npc_id, destination_index)
 	)
 	_big_map = _add_window(BigMapScene)
 	_chat = _add_window(ChatLogScene)
@@ -422,6 +429,11 @@ func open_refine() -> void:
 func on_refine_result(ok: bool, destroyed: bool, new_level: int) -> void:
 	if _refine_dialog != null:
 		_refine_dialog.on_refine_result(ok, destroyed, new_level)
+
+
+func open_teleport(id: int, npc_name: String, destinations: Array) -> void:
+	if _teleport_dialog != null:
+		_teleport_dialog.open_teleport(id, npc_name, destinations)
 
 
 func set_skills(job: int, skill_points: int, skills: Array, player_level: int, player_class: int) -> void:

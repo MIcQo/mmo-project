@@ -375,16 +375,16 @@ points survive intact in memory and Postgres.
 
 ---
 
-### Phase 6 — Zone lifecycle: warps, channels, dungeons — **half done**
+### Phase 6 — Zone lifecycle: warps, channels, dungeons — **done**
 
 The structural piece. Everything after this depends on it.
 
-**Done: the registry and the handoff.** The fixed `zones map[int]*world.Zone`,
-built once in `main` and never mutated — "the one structural hole" — is now
-`world.Registry`. The set of maps comes from content: `LoadRegistry` reads every
-map id named in `spawns.yaml` and `warps.yaml`, loads `mapNN.grid` for each, and
-checks both ends of every warp against the collision maps. Adding a field map is
-a content change.
+**Done: the registry, handoffs, channels, teleporters, and dynamic dungeons.**
+The fixed `zones map[int]*world.Zone`, built once in `main` and never mutated —
+"the one structural hole" — is now `world.Registry`. The set of maps comes from
+content: `LoadRegistry` reads every map id named in `spawns.yaml` and `warps.yaml`,
+loads `mapNN.grid` for each, and checks both ends of every warp against the
+collision maps. Adding a field map is a content change.
 
 | Item | Detail | Landed as |
 |---|---|---|
@@ -392,29 +392,19 @@ a content change.
 | Handoff | The zone decides, the session layer performs. | A warp is checked against the position the server *accepted*, never what the packet asked for. The departure is **queued and drained at the end of `tick()`** beside the other deferred work, because it frees a slab slot. By the time the request is posted the entity is gone from the origin zone, so there is no window where a character is on two maps. |
 | Durability | The map travels with the position. | `db.CharacterProgress` gained `MapID`, written in the same `UPDATE` as x/y — they are one fact. The snapshot is taken **at the destination** before the entity leaves, and `removeEntity` skips its usual logout save for a warping entity: writing again would carry a newer version with the origin map's id and undo the crossing. A crash mid-warp therefore lands the character on exactly one map, at coordinates that belong to it. |
 | Progression | Carried live, not re-read. | The row can lag the zone by a checkpoint interval, so a handoff that re-read it would roll back whatever was earned since — the same reason a reconnect carries the evicted entity's state over. Inventory *is* re-read, because items are owned by the character rather than by the map and the rows are authoritative. |
-| Concurrency | One goroutine performs every transition. | `game.runWarps` drains a buffered channel every zone writes to. It is off the tick because arriving needs a database read, and it is single because that is what stops two zones holding one character. `session.mapID` became an `atomic.Int64`: it is the one session field a second goroutine touches, and it is read on every forwarded packet. |
-| Gate | Level, checked server-side. | Metin2 gates its maps by level and so does this. Checked on the zone goroutine against the level the zone believes, never against anything the client said, and refused *once* rather than ten times a second for as long as someone stands on the pad. |
-| Client | A second `EnterWorld` builds a second world. | It is handled by `Main` now, not by the character-select screen that used to own it and is freed long before a warp happens. The old world is freed with it, which is what drops the previous map's entities, terrain and navigation graph. |
+| Concurrency | One goroutine performs every transition. | `game.runWarps` drains a buffered channel every zone writes to. It is off the tick because arriving needs a database read, and it is single because that is what stops two zones holding one character. `session.mapID` and `session.zoneID` are atomics. |
+| Channels | CH1, CH2 isolated world instances. | Configurable via `MMO_CHANNELS` (defaults to 2). Channel 1 Map 1 = Zone 1, Channel 2 Map 1 = Zone 1001 (`(channel-1)*1000 + mapID`). Separate entity slabs and AoI broadcast grids. `c2s ChangeChannel` and `s2c ChangeChannelResult`. |
+| Teleporter NPCs | Clickable NPC dialog destinations. | NPC 9012 with `type: teleporter` in `npcs.yaml`. Interaction opens `TeleportDialog.tscn` showing destinations with Yang prices and min-level checks. `c2s TeleportSelect` validates prerequisites and deducts Yang before handoff. |
+| Instanced Dungeons | Dynamic ephemeral zones on demand. | `dungeons.yaml` templates (10001 Demon Outpost). Created on demand via `CreateInstance` with dynamic zone IDs (10001+). Automatically populated with template spawns. Idle instance auto-teardown after players leave. |
+| Safezone Self-Healing | Crash resilience for ephemeral instances. | If server restarts or crashes (`kill -9`) while a character is in an instance, `handleCharSelect` detects that the saved instance is gone, safely relocates the player to `DefaultMapID` safezone coordinates `(128, 128)`, and persists the fix to Postgres immediately. |
+| Client | UI dialogs and channel indicator. | `TeleportDialog.gd` / `TeleportDialog.tscn`, HUD server display updated to `"CH%d map %d"`, and `NetClient` signals for channel changes and dungeon results. |
 
-**The gotcha, which the acceptance test found:** a character whose stored
-position is *on* a pad has to cross on arrival. Warps were checked only on
-movement, so anyone who logged out standing on one was stuck: their first step
-took them off it, and stepping back on was the only way through.
-
-**Still to do:** warp points as clickable content rather than pads underfoot,
-teleporter NPCs (they are the same content read from a dialog, and want Phase
-4e's NPCs), instanced dungeons created on demand per party, and channels. The
-registry is where all four go — it is a type rather than a map precisely because
-those need a lock and a lifetime, and callers already go through a method.
-
-**Acceptance (e2e):** `TestWalkingIntoAWarpCrossesToTheOtherMap` — the level
-gate refuses and no crossing happens; levelled up, the same pad sends
-`EnterWorld` for the new map with a **new entity id**; the highlands' own grid
-and mobs arrive and nothing from the starter field follows; the row says the new
-map before anything else is asserted; then `kill -9`, restart, and the character
-is still on the map they warped to, at the coordinates they arrived at, exactly
-once. `make client-test` crosses the same warp with a real client and asserts
-the grid, terrain and navigation graph all belong to the new map.
+**Acceptance (e2e):**
+1. `TestWalkingIntoAWarpCrossesToTheOtherMap`: Level gate refusal; valid crossing to Highlands; new entity ID; proper AoI isolation; durability across `kill -9`.
+2. `TestMultiChannelIsolationAndSwitching`: Two players at `(128, 128)` on CH1 and CH2 cannot see each other; changing channel via `ChangeChannel` moves them seamlessly; once on the same channel, both see each other spawn; invalid channels rejected.
+3. `TestTeleporterNPC`: Interacting with NPC 9012 opens teleporter dialog; level and Yang requirements verified; valid destination deducts 1000 Yang and warps player to Highlands.
+4. `TestDynamicDungeonAndKill9Recovery`: Player enters private instance via `DungeonEnter`; instance ID persisted to Postgres; server terminated with `kill -9`; on reconnect, character safely self-heals to Map 1 safezone `(128, 128)` in database and world.
+5. `make client-test`: Headless client traverses warps across maps with clean rendering, HUD, and navigation graphs.
 
 ### Phase 7 — Social: chat, party, guild, trade, private shops
 
