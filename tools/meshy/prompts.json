@@ -1,5 +1,5 @@
 {
-  "_comment": "Text-to-3D prompts for the eight appearance slots. Index = CreateCharacter.appearance (0..7), order [Warrior, Assassin, Sura, Shaman] x [Male, Female] -- the wire contract. `file` is the output name EntityView.PLAYER_MODELS loads; note the assassin class ships as Ninja_M/Ninja_F. The prompts keep the originals' archetype, silhouette weight and warm red/brown/gold palette, and deliberately differ in every specific design element. Ninja_F, Sura_M and Shaman_M were re-prompted after a first pass produced a near-untextured figure and two generic brown coats: the rewrites name an explicit high-contrast garment (a crimson sash against black cloth, crimson lining inside a black coat) rather than a colour scheme, which is what the model reliably renders.",
+  "_comment": "Text-to-3D prompts for the eight appearance slots. Index = CreateCharacter.appearance (0..7), order [Warrior, Assassin, Sura, Shaman] x [Male, Female] -- the wire contract. `file` is the output name EntityView.PLAYER_MODELS loads; note the assassin class ships as Ninja_M/Ninja_F. The prompts keep the originals' archetype, silhouette weight and warm red/brown/gold palette, and deliberately differ in every specific design element. Ninja_F, Sura_M, Shaman_M and Ninja_M were re-prompted after earlier passes produced a near-untextured figure and several generic orange-brown coats: the rewrites name an explicit high-contrast garment rather than a colour scheme, which is what the model reliably renders. `texture_prompt` overrides `shared_texture_prompt` for the refine pass and is how a slot is held to a colour -- Sura_M and Ninja_M are meant to be black and kept drifting warm, so theirs names the colour to avoid as well as the one to use.",
   "shared_suffix": "stylized low-poly game character, full body, standing straight in a strict T-pose with arms held horizontally out to the sides, bare hands, no weapon, no props, no base or pedestal, hand-painted diffuse texture, matte non-metallic surfaces, clean readable silhouette, single connected mesh, oriental fantasy MMORPG art style",
   "characters": [
     {
@@ -21,7 +21,8 @@
       "file": "Ninja_M",
       "class": "assassin",
       "gender": "male",
-      "prompt": "A lean agile male assassin with short sandy hair and a dark cloth half-mask around his neck, wearing a cropped charcoal sleeveless jacket with an orange sash tied at the waist, forearm wraps, tight slate-grey trousers tucked into soft split-toe boots, narrow shoulders and a light wiry build"
+      "prompt": "A lean agile male assassin dressed entirely in black, with short sandy hair and a black cloth half-mask pulled down around his neck. He wears a cropped near-black sleeveless jacket, black forearm wraps, tight black trousers tucked into soft black split-toe boots, and a single narrow deep crimson sash knotted at the waist. No hood. Almost the entire outfit is black; only the thin sash is coloured",
+      "texture_prompt": "hand-painted stylized game texture, matte surfaces, flat even lighting, no baked shadows. The garment is BLACK: near-black charcoal cloth and blackened dark grey iron, value kept very dark. No orange, no rust, no tan, no warm brown anywhere. The only saturated colour is a small amount of deep crimson used as an accent."
     },
     {
       "appearance": 3,
@@ -35,7 +36,8 @@
       "file": "Sura_M",
       "class": "sura",
       "gender": "male",
-      "prompt": "A tall gaunt male dark sorcerer with a bare muscular chest, long straight ash-white hair and pale skin, wearing blackened iron shoulder plates with a spiked left pauldron, a heavy studded gorget set with a red gem, crossed black leather chest straps, a long open floor-length coat of black cloth with a bright crimson inner lining, wide black trousers and pointed armoured greaves, sinister and ornate"
+      "prompt": "A tall gaunt male dark sorcerer dressed entirely in black: bare pale chest, long straight ash-white hair, blackened iron shoulder plates with a spiked left pauldron, a black studded gorget set with one deep crimson gem, crossed black leather chest straps, a long open floor-length near-black coat with a thin crimson lining, black trousers and pointed black greaves",
+      "texture_prompt": "hand-painted stylized game texture, matte surfaces, flat even lighting, no baked shadows. The garment is BLACK: near-black charcoal cloth and blackened dark grey iron, value kept very dark. No orange, no rust, no tan, no warm brown anywhere. The only saturated colour is a small amount of deep crimson used as an accent."
     },
     {
       "appearance": 5,
@@ -58,5 +60,6 @@
       "gender": "female",
       "prompt": "A graceful female mystic healer with long wavy chestnut hair, wearing a jade-green sleeveless dress with a gold-embroidered bodice and a layered ankle-length skirt, long detached silk sleeves, a beaded talisman necklace and soft wrapped sandals, slim elegant proportions"
     }
-  ]
+  ],
+  "shared_texture_prompt": "hand-painted stylized game texture, matte non-metallic surfaces, flat even lighting, no baked shadows, no ambient occlusion, colours exactly as described in the model prompt"
 }
