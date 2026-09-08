@@ -1,13 +1,23 @@
 ---
 name: add-content
-description: Add or change game content — items, mobs, drop tables, spawns, the level table and the class table — in server/data/protos/*.yaml, with the cross-reference rules that are validated at boot. Use when adding a weapon, a monster, a loot table, a spawn region, or retuning experience or class stats.
+description: Add or change items, warps, maps, the level table and the class table in server/data/protos/*.yaml, with the cross-reference rules that are validated at boot. Use when adding a weapon or armour piece, placing a warp pad, adding a map, or retuning experience or class stats. For monsters, metin stones, drop tables and spawn regions use add-mob; for shops, teleporters and quest givers use add-npc.
 ---
 
 # Adding content
 
-Content lives in `server/data/protos/`: `items.yaml`, `mobs.yaml`,
-`drops.yaml`, `spawns.yaml`, `warps.yaml`, `levels.yaml`, `classes.yaml`. They
-load into an immutable `gamedata.Set` published behind an `atomic.Pointer`.
+Content lives in `server/data/protos/`. It loads into an immutable
+`gamedata.Set` published behind an `atomic.Pointer`.
+
+This skill covers `items.yaml`, `warps.yaml`, `maps.yaml`, `levels.yaml` and
+`classes.yaml`. Two neighbouring skills own the rest, because a rule written
+down twice drifts:
+
+- **`/add-mob`** — `mobs.yaml` (monsters and metin stones), `drops.yaml`, and
+  the mob rows of `spawns.yaml`.
+- **`/add-npc`** — `npcs.yaml` and its spawn rows.
+
+`quests.yaml`, `skills.yaml` and `dungeons.yaml` have no skill yet; read
+`gamedata.Set.validate()` before editing them.
 
 **Which maps exist is content too.** `world.LoadRegistry` builds a zone for
 every map id named in `spawns.yaml` or `warps.yaml`, and loads
@@ -37,13 +47,18 @@ rather than checking at the point of use.
   (materials and every weapon) and a `2xx` block; follow the neighbours rather
   than starting a new range.
 - `weapon_type` must be one of `unarmed`, `sword_1h`, `dagger`, `axe_2h`,
-  `staff`, `crossbow`, or empty. It selects the client's animation set, so a
+  `staff`, `crossbow`, `bow`, or empty. It selects the client's animation set, so a
   typo would otherwise render every attack as a punch — `KnownWeaponTypes` in
   `gamedata` mirrors the `WeaponType` constants in
   `server/internal/world/weapon.go` and rejects it at boot instead. Adding a
   new weapon type means touching all three: the constant, that mirror map, and
   the `ANIMATIONS` table in `client/scripts/EntityView.gd`.
 - An item with `type: weapon` **must** have a non-empty `weapon_type`.
+- `equip_slot` must be one of `weapon`, `armor`, `helmet`, `shield`, `earring`,
+  `necklace`, `bracelet`, `shoes`, `talisman`, `gloves`, or empty
+  (`gamedata.KnownEquipSlots`).
+- `height` is how many inventory rows the item occupies, 1..3. Omitted or ≤ 0 is
+  normalised to 1 at load; anything above 3 is refused.
 - `stackable: true` means a pickup merges into a slot the character already
   holds of that vnum instead of taking a new one. It is read at pickup time and
   passed into the transaction (`db.PickupGroundItem`), because the database has
@@ -53,139 +68,23 @@ rather than checking at the point of use.
   inventory on login and after every pickup, so a new weapon changes animations
   for the wielder and every observer as soon as it is looted.
 
-## Drop tables
+## Drop tables, mobs and metin stones
 
-```yaml
-- id: skeleton_captain
-  entries:
-    - {vnum: 101, chance: 35, min: 1, max: 2}
-    - {vnum: 108, chance: 5, min: 1, max: 1}
-```
-
-- `id` unique — existing tables are named after the mob that uses them. Every
-  `vnum` must exist in `items.yaml`.
-- `chance` is a percentage, 0–100. Each entry rolls independently, so one kill
-  can yield several stacks.
-- `min >= 1` and `max >= min`.
-
-## Mobs
-
-```yaml
-- vnum: 1007
-  name: Skeleton Captain
-  max_hp: 60
-  attack_min: 4
-  attack_max: 8
-  defense: 2
-  move_speed: 3.0
-  attack_range: 1.8
-  attack_speed_ms: 1200
-  aggro_range: 0.0
-  chase_range: 14.0
-  respawn_sec: 30
-  exp: 12
-  weapon_type: sword_1h
-  drop_table: skeleton_captain
-```
-
-- `vnum` unique, in the `1xxx` block used by mobs; `max_hp` positive;
-  `weapon_type` from the same list as items.
-- `drop_table` may be empty, but if set it must exist in `drops.yaml`.
-- `rank` is `normal` (the default when omitted), `cursed`, `boss` or `metin`.
-- `exp` is what the killing blow credits to the player; it must not be
-  negative. The Training Dummy's `exp` is tuned so three kills leave level 1
-  (`world.TestDummyExpReachesLevelTwoInThreeKills`), because the acceptance
-  test levels up on it.
-- Scale: a level-1 player has ~800 HP, ~9 HP/s regeneration, unarmed attack 7
-  and defence 3-4; a starter weapon adds 3-15. Tune `attack_min/max` and
-  `max_hp` against that, not against the old 100-HP MVP numbers.
-
-**Rank decides proximity aggro only.** Every rank retaliates when hit; only
-`cursed` and `boss` pick their own fights. A mob declared aggressive must be
-able to act on it, so for those two ranks `aggro_range`, `move_speed` and
-`chase_range` must all be positive — otherwise it would be nominally dangerous
-forever and never move.
-
-`aggro_range` must be **≤ 8** (`gamedata.MaxAggroRange`). Proximity aggro scans
-the 3×3 area-of-interest neighbourhood, which is only guaranteed to contain
-entities within `world.GuaranteedVisionRadius`. A larger range would aggro or
-not depending on where in its cell the mob happened to stand.
-`world.TestMirroredConstantsAgree` pins the two constants together.
-
-## Metin stones
-
-A stone is a mob row with `rank: metin` and a wave schedule. Its HP, defence,
-`exp` and `drop_table` mean exactly what a mob's do; only its behaviour differs.
-
-```yaml
-- vnum: 2001
-  name: Metin of Sorrow
-  rank: metin
-  max_hp: 1200
-  attack_min: 0
-  attack_max: 0
-  defense: 5
-  move_speed: 0.0
-  attack_range: 0.0
-  attack_speed_ms: 100000
-  aggro_range: 0.0
-  chase_range: 0.0
-  respawn_sec: 300
-  exp: 800
-  weapon_type: unarmed
-  drop_table: metin_sorrow
-  waves:
-    - {at_hp_pct: 80, mob_vnum: 1001, count: 2}
-    - {at_hp_pct: 55, mob_vnum: 1001, count: 3}
-    - {at_hp_pct: 30, mob_vnum: 1002, count: 3}
-```
-
-- `vnum` in the `2xxx` block, to keep stones apart from walkers at a glance.
-- `move_speed`, `aggro_range` and `chase_range` must all be **zero**. A stone
-  never moves, never hunts and never retaliates; it answers a hit with a wave.
-- `waves` is required, and only a metin may carry one.
-- `at_hp_pct` is 1..99 and must **strictly descend**. The crossing loop walks the
-  schedule once, advancing an index, which is what lets one large hit cross
-  several rungs at a time.
-- `count` is 1..`gamedata.MaxWaveCount` (8).
-- `mob_vnum` must exist, must not itself be a metin, and **must have
-  `move_speed > 0` and `chase_range > 0`**. A summon that cannot chase is left
-  standing by `tickMobBrain`'s passive early-out, and a wave of statues reads as
-  an AI bug rather than as bad content.
-- Wave mobs want ordinary `rank: normal`. Summons get their target injected
-  directly, so `Aggressive()` never matters, and normal rank stops them also
-  hunting passers-by.
-
-Summons **despawn when the stone breaks**. That is what bounds them: a stone
-never regenerates and its schedule only descends, so one stone can never put more
-than the sum of its counts on the field.
-
-Place a stone with a **fixed point** — a `min == max` region in `spawns.yaml` —
-because a stone is a landmark and one that moved every restart would not be one.
-Leave `SummonRingRadius` (3) of walkable, non-safezone ground around it, and keep
-it well clear of any `cursed` or `boss` field: a player fighting a stone inside
-someone else's aggro range is fighting two things at once.
+Moved to **`/add-mob`**, together with the mob rows of `spawns.yaml`. Drop
+entries reference `items.yaml`, so a new loot table usually means adding the
+item here first and the table there.
 
 ## Spawns
 
-```yaml
-- map_id: 1
-  mob_vnum: 1007
-  count: 8
-  respawn_sec: 30
-  region: {min_x: 100, min_y: 100, max_x: 160, max_y: 160}
-```
+Moved to **`/add-mob`** (mobs) and **`/add-npc`** (NPCs) — both share
+`spawns.yaml`, and its `mob_vnum` field resolves against either file.
 
-- `mob_vnum` must exist in `mobs.yaml`; `count` positive; the region must not be
-  inverted (`max >= min` on both axes).
-- Spawn regions must sit on walkable ground and **clear of a safezone** —
-  combat is refused inside one, so a mob standing there is unkillable.
-  `server/data/maps/map01.grid` is generated by `make seed`, and its landmarks —
-  the rock cluster, the river, the safezone — are named constants in
-  `server/cmd/mapgen` because the acceptance test walks into them. Do not place
-  a spawn region over one without checking `make e2e` still passes.
-- Mob instances are never persisted. They are recreated from this file on every
-  boot, which is why a restart repopulates the world.
+Two things about spawns still belong here, because they are about the map
+rather than about what stands on it: a region must sit on **walkable ground and
+clear of a safezone** (combat is refused inside one, so a mob standing there is
+unkillable), and `server/data/maps/mapNN.grid` is generated by `make seed` with
+its landmarks as named constants in `server/cmd/mapgen`, because the acceptance
+test walks into them.
 
 ## Warps
 
@@ -279,12 +178,8 @@ depends on for its kill → drop → loot → restart sequence.
 ## Checklist
 
 - [ ] `vnum` / `id` unique within its file
-- [ ] Every cross-reference resolves: drop entries → items, mob → drop table,
-      spawn → mob
 - [ ] `weapon_type` is a known name; `type: weapon` implies one is set
-- [ ] `cursed`/`boss` have positive `aggro_range`, `move_speed`, `chase_range`
-- [ ] `aggro_range` ≤ 8
-- [ ] Spawn region non-inverted and on walkable ground
+- [ ] `equip_slot` is a known name; `height` is 1..3
 - [ ] Warps written in pairs; both pad and landing walkable; landing not inside
       another pad, and outside the town ring at a safezone
 - [ ] New map? `mapDef` in `cmd/mapgen/maps.go`, spawns, a warp to reach it, and

@@ -131,7 +131,15 @@ after substantive changes:
 ## Skills
 
 - `/add-packet` — add a packet to the schema and wire both sides.
-- `/add-content` — add or change items, mobs, drop tables and spawns.
+- `/add-content` — items, warps, maps, the level table and the class table.
+- `/add-mob` — monsters, metin stones, drop tables, mob spawns.
+- `/add-npc` — shops, teleporters, quest givers, skill teachers, NPC spawns.
+
+The three content skills partition `server/data/protos/` between them on
+purpose: a rule written down in two of them drifts, and `/add-content` had
+already fallen behind the mob schema once. `quests.yaml`, `skills.yaml` and
+`dungeons.yaml` are not covered by any of them yet — read
+`gamedata.Set.validate()` first.
 
 ## Scope
 
