@@ -597,6 +597,7 @@ packets:
       {name: attack_max, type: i32},
       {name: defense, type: i32},
       {name: alignment, type: i32},
+      {name: rank_name, type: string},
       {name: pk_mode, type: u8, enum: PKMode}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per

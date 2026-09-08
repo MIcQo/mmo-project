@@ -116,6 +116,7 @@ func TestStatusUpdateRoundTrip(t *testing.T) {
 		Level: 42, Exp: 3_000_000_000, ExpNext: 4_000_000_001,
 		ST: 90, HT: 12, DX: 7, IQ: 3, Points: 5,
 		AttackMin: 120, AttackMax: 140, Defense: 55,
+		Alignment: 15000, RankName: "Chivalric", PkMode: PKModeFree,
 	}
 	w := NewWriter(256)
 	frame, err := EncodeFrame(w, in)

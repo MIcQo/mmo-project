@@ -168,12 +168,13 @@ type Entity struct {
 	shopItems     []protocol.PrivateShopItem
 
 	// --- PvP & empires (Phase 8) ---
-	empire        int
-	alignment     int
-	pkMode        int
-	pvpFlagUntil  time.Time
-	duelPartnerID EntityID
-	duelExpireAt  time.Time
+	empire            int
+	alignment         int
+	pkMode            int
+	pvpFlagUntil      time.Time
+	duelPartnerID     EntityID
+	duelExpireAt      time.Time
+	lastAlignmentTick time.Time
 
 	// --- quests & horses (Phase 9) ---
 	horseLevel int

@@ -966,10 +966,31 @@ static func alignment_title(val: int) -> String:
 	elif val <= -8000:
 		return "[Malicious] "
 	elif val <= -4000:
-		return "[Roguelike] "
-	elif val <= -1000:
+		return "[Fraudulent] "
+	elif val <= -1:
 		return "[Aggressive] "
 	return ""
+
+
+static func alignment_tier_name(val: int) -> String:
+	if val >= 12000:
+		return "Chivalric"
+	elif val >= 8000:
+		return "Noble"
+	elif val >= 4000:
+		return "Good"
+	elif val >= 1000:
+		return "Friendly"
+	elif val >= 0:
+		return "Neutral"
+	elif val >= -3999:
+		return "Aggressive"
+	elif val >= -7999:
+		return "Fraudulent"
+	elif val >= -11999:
+		return "Malicious"
+	else:
+		return "Cruel"
 
 
 func _refresh_label() -> void:
@@ -985,10 +1006,10 @@ func _refresh_label() -> void:
 		return
 	if kind == KIND_PLAYER:
 		var title := alignment_title(alignment)
-		var prefix := "[Aggressive] " if pvp_flag else ""
+		var prefix := "[Aggressive] " if (pvp_flag and title != "[Aggressive] ") else ""
 		_label.text = "%s%s%s\n%d/%d" % [prefix, title, entity_name, hp, max_hp]
 		var col := Color(1.0, 1.0, 1.0)
-		if pvp_flag or alignment < -1000:
+		if pvp_flag or alignment < 0:
 			col = Color(1.0, 0.25, 0.25)
 		elif empire == 1:
 			col = Color(1.0, 0.45, 0.45) # Shinsoo (Red)

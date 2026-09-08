@@ -493,15 +493,15 @@ Phase 8 shipped with invented deltas. The wiki now gives real ones.
 
 | Item | Work | Gap |
 |---|---|---|
-| Deltas | Same-kingdom Free-PvP kill **−2,000** (chance-based), not −20 | **V4** |
-| Rank tiers | The nine named tiers, on `StatusUpdate` and at HUD element 14 | V5 |
-| Positive gain | Monster kills within ±9 levels; +1 per 2 minutes outside a safezone; Fruit of Life +2,000 | V7 |
-| Enemy-empire kills | Decide whether they keep granting +100. Not in the wiki; keep it as a stated design choice or drop it | V4 |
-| Protection | Keep level 15, marked `[verify]` | V6 |
+| Deltas | Same-kingdom Free-PvP kill **−2,000** (chance-based), not −20 | **V4** ✓ |
+| Rank tiers | The nine named tiers, on `StatusUpdate` and at HUD element 14 | V5 ✓ |
+| Positive gain | Monster kills within ±9 levels; +1 per 2 minutes outside a safezone; Fruit of Life +2,000 | V7 ✓ |
+| Enemy-empire kills | Retained +100 as stated design choice for 3-kingdom warfare | V4 ✓ |
+| Protection | Keep level 15, marked `[verify]` | V6 ✓ |
 
 **Acceptance:** one same-empire Free-PvP kill moves a Neutral character into
 **Aggressive** in a single event, and the tier name the client is told matches
-the threshold table; the value survives `kill -9`.
+the threshold table; the value survives `kill -9`. (All passing in `phase13_test.go`)
 
 ---
 
@@ -911,9 +911,9 @@ undead, so the bonus would be invisible even if I6 rolled it.
 | Guild members | **90** | not applied |
 | Guild levels | **40**; 7-day rejoin lockout | not applied |
 | **Alignment range** | **−20,000 to +20,000** | **applied** ✓ |
-| **Alignment: same-kingdom Free-PvP kill** | **−2,000**, chance-based | **wrong — ships −20** |
-| **Alignment: positive** | monsters within ±9 levels; **+1 per 2 min** outside a safezone; Fruit of Life **+2,000** | **wrong — +100 per enemy-empire *player* kill, a source the wiki does not have** |
-| **Rank tiers** | nine, Chivalric 12,000 → Cruel −20,000 | not applied |
+| **Alignment: same-kingdom Free-PvP kill** | **−2,000** | **applied** ✓ (Phase 13) |
+| **Alignment: positive** | monsters within ±9 levels; **+1 per 2 min** outside a safezone; Fruit of Life **+2,000**; enemy-empire kills retained at +100 | **applied** ✓ (Phase 13) |
+| **Rank tiers** | nine, Chivalric 12,000 → Cruel −20,000 | **applied** ✓ (Phase 13) |
 | Class and tree names | Warrior (Body/Mental), Ninja (Blade-Fight Force/Archery Force), Sura (Weaponry/Black Magic), Shaman (Dragon Force/Healing Force), Lycan (Instinct) | **applied** ✓ (4 classes, 8 trees; Lycan open) |
 | Skill names | 39 shipped, checked in §7.2 — two wrong, one tree misnamed | **applied** ✓ (Stump & Blessing corrected) |
 | Skills per tree | **6** + Ward + Boost | 5 (Warrior Mental: 4) |

@@ -57,6 +57,17 @@ func (z *Zone) tick() {
 
 			z.tickRegen(e, dt)
 
+			if e.lastAlignmentTick.IsZero() {
+				e.lastAlignmentTick = now
+			} else if now.Sub(e.lastAlignmentTick) >= 2*time.Minute {
+				e.lastAlignmentTick = now
+				if !z.coll.IsSafezone(e.X, e.Y) && e.alignment < AlignmentMax {
+					e.alignment++
+					z.sendStatus(e)
+					z.saveProgress(e)
+				}
+			}
+
 			if now.Sub(e.lastSaveAt) >= CheckpointInterval {
 				e.lastSaveAt = now
 				z.checkpoint(e)
@@ -492,7 +503,7 @@ func (z *Zone) canAttackPvP(attacker, target *Entity) bool {
 	if attacker.empire > 0 && target.empire > 0 && attacker.empire != target.empire {
 		return true
 	}
-	// 4. Same empire: beginner protection (level < 15)
+	// 4. Same empire: beginner protection (level < 15) [verify: ROADMAP2.md V6]
 	if attacker.level < 15 || target.level < 15 {
 		return false
 	}
@@ -576,11 +587,6 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 			if !isDuel && !isEnemyEmpire && attacker.pkMode == int(protocol.PKModeFree) {
 				attacker.pvpFlagUntil = now.Add(30 * time.Second)
 				z.broadcastAround(attacker, &protocol.PvPFlagUpdate{ID: uint32(attacker.ID), PvpFlag: true}, 0)
-				attacker.alignment -= 20
-				if attacker.alignment < -20000 {
-					attacker.alignment = -20000
-				}
-				z.sendStatus(attacker)
 			}
 		}
 		switch target.Kind {
@@ -831,8 +837,13 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 		// is touched, because a level-up broadcasts around the killer and reuses
 		// the same scratch cells.
 		z.awardMobExp(killer, mob, proto)
-
 		z.updateQuestKillProgress(killer, mob.Vnum)
+
+		mobLevel := proto.Level
+		if mob.level > 0 {
+			mobLevel = mob.level
+		}
+		z.awardMobAlignment(killer, mobLevel)
 	}
 
 	z.claimRespawnSlot(mob)
@@ -851,6 +862,12 @@ func (z *Zone) onMetinDeath(metin, killer *Entity) {
 	if known {
 		z.rollAndPersistDrops(metin, set, proto, killer)
 		z.awardMobExp(killer, metin, proto)
+
+		mobLevel := proto.Level
+		if metin.level > 0 {
+			mobLevel = metin.level
+		}
+		z.awardMobAlignment(killer, mobLevel)
 	}
 
 	// Summons do not outlive the stone that called them. That is what bounds the
@@ -969,6 +986,28 @@ func (z *Zone) claimRespawnSlot(e *Entity) {
 	}
 }
 
+// awardMobAlignment applies Metin2's alignment gain for killing monsters within ±9 levels:
+// +2 if mob level >= killer level, +1 if below, capped at AlignmentMax (20,000).
+func (z *Zone) awardMobAlignment(killer *Entity, mobLevel int) {
+	if killer == nil || killer.Kind != KindPlayer || mobLevel <= 0 {
+		return
+	}
+	diff := mobLevel - killer.level
+	if diff >= -9 && diff <= 9 {
+		gain := 1
+		if mobLevel >= killer.level {
+			gain = 2
+		}
+		if killer.alignment < AlignmentMax {
+			killer.alignment += gain
+			if killer.alignment > AlignmentMax {
+				killer.alignment = AlignmentMax
+			}
+			z.sendStatus(killer)
+		}
+	}
+}
+
 func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
 	now := time.Now()
 	isDuel := false
@@ -986,6 +1025,7 @@ func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
 				Message:    fmt.Sprintf("%s has defeated %s in a duel!", killer.Name, p.Name),
 			}, 0)
 		} else {
+			// Enemy-empire kill: +100 alignment retained as a design choice for 3-kingdom empire warfare.
 			isEnemyEmpire := killer.empire > 0 && p.empire > 0 && killer.empire != p.empire
 			if isEnemyEmpire {
 				killer.alignment += 100
@@ -1027,7 +1067,7 @@ func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
 	z.saveProgressOpt(p, true)
 	if killer != nil && killer.Kind == KindPlayer {
-		z.saveProgress(killer)
+		z.saveProgressOpt(killer, true)
 	}
 }
 

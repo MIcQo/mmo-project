@@ -91,6 +91,8 @@ var _skill_points := 0
 var _skills: Array = []
 var _player_level := 1
 var _player_class := 0
+var _character_name := ""
+var _last_status = null
 
 
 func _window_ready() -> void:
@@ -221,7 +223,28 @@ func level_text() -> String:
 
 
 func set_identity(character_name: String) -> void:
-	_name.text = character_name
+	_character_name = character_name
+	_update_name_display()
+
+
+func _update_name_display() -> void:
+	var rname := ""
+	var align := 0
+	if _last_status != null:
+		if "rank_name" in _last_status:
+			rname = str(_last_status.rank_name)
+		if "alignment" in _last_status:
+			align = int(_last_status.alignment)
+	if rname != "" and rname != "Neutral":
+		_name.text = "[%s] %s" % [rname, _character_name]
+	else:
+		_name.text = _character_name
+	if _last_status != null:
+		if rname == "":
+			rname = "Neutral"
+		_name.tooltip_text = "Alignment: %d (%s)" % [align, rname]
+	else:
+		_name.tooltip_text = ""
 
 
 func set_vitals(hp: int, max_hp: int, sp: int, max_sp: int) -> void:
@@ -232,6 +255,8 @@ func set_vitals(hp: int, max_hp: int, sp: int, max_sp: int) -> void:
 # set_status takes the last StatusUpdate, or null before the first has arrived.
 # Dashes until then: the window never guesses a number the server has not sent.
 func set_status(pkt) -> void:
+	_last_status = pkt
+	_update_name_display()
 	if pkt == null:
 		for key in _progress_values:
 			_progress_values[key].text = "-"

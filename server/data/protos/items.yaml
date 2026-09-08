@@ -209,3 +209,12 @@
   height: 1
   sell_price: 1000
 
+- vnum: 71107
+  name: Fruit of Life
+  type: potion
+  stackable: true
+  height: 1
+  alignment_gain: 2000
+  buy_price: 50000
+  sell_price: 10000
+

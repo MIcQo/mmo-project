@@ -112,11 +112,17 @@ func TestPvPFreeModeLevel15(t *testing.T) {
 	if p2.HP >= startHP {
 		t.Fatalf("p2 took no damage from Free PK mode: %d -> %d", startHP, p2.HP)
 	}
-	if p1.alignment >= 1000 {
-		t.Fatalf("p1 alignment should decrease on friendly PK hit, got %d", p1.alignment)
+	if p1.alignment != 1000 {
+		t.Fatalf("p1 alignment should not decrease on hit (only on kill), got %d", p1.alignment)
 	}
 	if p1.pvpFlagUntil.IsZero() {
 		t.Fatal("p1 should have aggressive PvP flag set after attacking friendly player")
+	}
+
+	// Now kill p2: alignment drops by -2000 in a single event
+	z.onPlayerDeath(p2, p1)
+	if p1.alignment != -1000 {
+		t.Fatalf("p1 alignment after kill = %d, want -1000", p1.alignment)
 	}
 }
 

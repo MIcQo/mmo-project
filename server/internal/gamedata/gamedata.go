@@ -18,20 +18,21 @@ import (
 )
 
 type Item struct {
-	Vnum       int    `yaml:"vnum"`
-	Name       string `yaml:"name"`
-	Type       string `yaml:"type"`
-	Stackable  bool   `yaml:"stackable"`
-	AttackMin  int    `yaml:"attack_min"`
-	AttackMax  int    `yaml:"attack_max"`
-	Defense    int    `yaml:"defense"`
-	Heal       int    `yaml:"heal"`
-	WeaponType string `yaml:"weapon_type"`
-	EquipSlot  string `yaml:"equip_slot"`
-	Height     int    `yaml:"height"`
-	BuyPrice   int    `yaml:"buy_price"`
-	SellPrice  int    `yaml:"sell_price"`
-	RefineVnum int    `yaml:"refine_vnum"`
+	Vnum          int    `yaml:"vnum"`
+	Name          string `yaml:"name"`
+	Type          string `yaml:"type"`
+	Stackable     bool   `yaml:"stackable"`
+	AttackMin     int    `yaml:"attack_min"`
+	AttackMax     int    `yaml:"attack_max"`
+	Defense       int    `yaml:"defense"`
+	Heal          int    `yaml:"heal"`
+	WeaponType    string `yaml:"weapon_type"`
+	EquipSlot     string `yaml:"equip_slot"`
+	Height        int    `yaml:"height"`
+	BuyPrice      int    `yaml:"buy_price"`
+	SellPrice     int    `yaml:"sell_price"`
+	RefineVnum    int    `yaml:"refine_vnum"`
+	AlignmentGain int    `yaml:"alignment_gain"`
 }
 
 type ShopItem struct {

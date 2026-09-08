@@ -2300,6 +2300,7 @@ type StatusUpdate struct {
 	AttackMax int32
 	Defense   int32
 	Alignment int32
+	RankName  string
 	PkMode    uint8
 }
 
@@ -2318,6 +2319,7 @@ func (p *StatusUpdate) Encode(w *Writer) {
 	w.I32(p.AttackMax)
 	w.I32(p.Defense)
 	w.I32(p.Alignment)
+	w.String(p.RankName)
 	w.U8(p.PkMode)
 }
 
@@ -2334,6 +2336,7 @@ func (p *StatusUpdate) Decode(r *Reader) error {
 	p.AttackMax = r.I32()
 	p.Defense = r.I32()
 	p.Alignment = r.I32()
+	p.RankName = r.String()
 	p.PkMode = r.U8()
 	return r.Err()
 }

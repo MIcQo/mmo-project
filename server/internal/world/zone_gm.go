@@ -312,6 +312,21 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 		z.onPlayerDeath(player, nil)
 		z.replyGM(c, player, true, "killed player")
 
+	case "alignment":
+		if len(args) < 1 {
+			z.replyGM(c, player, false, "usage: /alignment <points>")
+			return
+		}
+		val, err := strconv.Atoi(args[0])
+		if err != nil || val < AlignmentMin || val > AlignmentMax {
+			z.replyGM(c, player, false, fmt.Sprintf("alignment must be %d..%d", AlignmentMin, AlignmentMax))
+			return
+		}
+		player.alignment = val
+		z.sendStatus(player)
+		z.saveProgressOpt(player, true)
+		z.replyGM(c, player, true, fmt.Sprintf("alignment set to %d (%s)", player.alignment, RankTierName(player.alignment)))
+
 	default:
 		z.replyGM(c, player, false, fmt.Sprintf("unknown GM command: %s", c.Command))
 	}

@@ -826,6 +826,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 		e.empire = 1
 	}
 	e.alignment = c.Char.Alignment
+	e.lastAlignmentTick = time.Now()
 	e.pkMode = c.Char.PKMode
 	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
 	for _, it := range c.Inv {
@@ -1499,6 +1500,7 @@ func (z *Zone) sendStatus(e *Entity) {
 		AttackMin: int32(e.stats.AttackMin), AttackMax: int32(e.stats.AttackMax),
 		Defense:   int32(e.stats.Defense),
 		Alignment: int32(e.alignment),
+		RankName:  RankTierName(e.alignment),
 		PkMode:    uint8(e.pkMode),
 	})
 }

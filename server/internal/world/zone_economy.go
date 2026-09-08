@@ -309,6 +309,15 @@ func (z *Zone) onUseItem(c CmdUseItem) {
 		z.broadcastAround(player, vitalsPacketFor(player), 0)
 	}
 
+	if proto.AlignmentGain > 0 {
+		player.alignment += proto.AlignmentGain
+		if player.alignment > AlignmentMax {
+			player.alignment = AlignmentMax
+		}
+		z.sendStatus(player)
+		z.saveProgressOpt(player, true)
+	}
+
 	// Consume 1 count
 	if it.Count > 1 {
 		it.Count--

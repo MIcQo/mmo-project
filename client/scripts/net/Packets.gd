@@ -1900,6 +1900,7 @@ class StatusUpdate extends RefCounted:
 	var attack_max: int = 0
 	var defense: int = 0
 	var alignment: int = 0
+	var rank_name: String = ""
 	var pk_mode: int = 0
 
 	func opcode() -> int:
@@ -1918,6 +1919,7 @@ class StatusUpdate extends RefCounted:
 		w.put_32(attack_max)
 		w.put_32(defense)
 		w.put_32(alignment)
+		Packets._put_string(w, rank_name)
 		w.put_u8(pk_mode)
 
 	func decode(r: StreamPeerBuffer) -> void:
@@ -1933,6 +1935,7 @@ class StatusUpdate extends RefCounted:
 		attack_max = r.get_32()
 		defense = r.get_32()
 		alignment = r.get_32()
+		rank_name = Packets._get_string(r)
 		pk_mode = r.get_u8()
 
 class ServerError extends RefCounted:
