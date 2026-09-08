@@ -133,6 +133,13 @@ func open_at(where: Vector2) -> void:
 func close() -> void:
 	visible = false
 	_dragging = false
+	# A hidden node can still hold keyboard focus, and World.gd stops reading
+	# movement and action keys while a text field has it. Closing a window with
+	# a focused line -- chat, the community name box -- would otherwise leave
+	# the player unable to move with nothing on screen explaining why.
+	var focus := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	if focus != null and is_ancestor_of(focus):
+		focus.release_focus()
 	closed.emit()
 
 

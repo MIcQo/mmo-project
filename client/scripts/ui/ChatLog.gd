@@ -109,6 +109,11 @@ func _refresh() -> void:
 
 func _on_input_submitted(text: String) -> void:
 	text = text.strip_edges()
+	# Focus is released whatever the line said, including an empty one. World.gd
+	# stops reading the keyboard while a LineEdit holds focus -- otherwise
+	# typing "was" would walk the character -- so a field that keeps focus after
+	# Enter leaves the player unable to move, attack or loot.
+	_input.release_focus()
 	if text.is_empty():
 		return
 	_input.clear()

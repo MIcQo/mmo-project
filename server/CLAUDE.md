@@ -159,6 +159,10 @@ at boot, not when something dies. When you add a field to `Item`, `Mob`,
 `DropTable`, `Spawn`, `Level` or `Class`, add its rule to `validate()` in the
 same change.
 
+Item `width` and `height` are both bounded there now. For a while only `height`
+was, which is the shape of omission to look for: a field added beside an
+existing one, and its neighbour's rule not copied.
+
 The loaded `Set` is immutable behind an `atomic.Pointer`. Never mutate a loaded
 proto. `Reload()` swaps only if every file parsed, so a typo leaves the running
 set untouched.
@@ -178,6 +182,14 @@ as a skeleton.
 
 `world.TestMirroredConstantsAgree` pins all three — if you change one, that test
 tells you about the others.
+
+`gamedata.MaxItemWidth` (5) mirrors `db.InventoryCols`. It is duplicated rather
+than imported because `gamedata` loads YAML and has no business importing the
+database layer, so `world/entity.go` carries a compile-time assertion instead —
+an array index that is 0 only while the two agree. Change one and `world` stops
+compiling. The bound matters because an item wider than a page can never satisfy
+`CanFitItem`'s `col+width > InventoryCols` test: `FindFreeSlot` then refuses
+every slot and the item silently fails to drop, forever, with nothing logged.
 
 ## Config
 

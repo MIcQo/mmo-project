@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"mmo/server/internal/auth"
 	"mmo/server/internal/db"
 	inet "mmo/server/internal/net"
 	"mmo/server/internal/protocol"
@@ -99,11 +100,15 @@ func NewSocialCoordinator(s *Server) *SocialCoordinator {
 }
 
 func (sc *SocialCoordinator) OnPlayerEnter(ch db.Character, c *inet.Conn, sess *session) {
+	// Read before taking the lock. Login is not a hot path, but sc.mu is the
+	// coordinator-wide mutex and a query held under it blocks every chat
+	// broadcast, party update and trade in flight.
+	friendsList, _ := db.GetFriends(sc.server.ctx, sc.server.pool, ch.ID)
+	blocksList, _ := db.GetBlocks(sc.server.ctx, sc.server.pool, ch.ID)
+
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
-	friendsList, _ := db.GetFriends(sc.server.ctx, sc.server.pool, ch.ID)
-	blocksList, _ := db.GetBlocks(sc.server.ctx, sc.server.pool, ch.ID)
 	friendsMap := make(map[string]bool, len(friendsList))
 	for _, f := range friendsList {
 		friendsMap[f] = true
@@ -129,11 +134,15 @@ func (sc *SocialCoordinator) OnPlayerEnter(ch db.Character, c *inet.Conn, sess *
 	sc.playersByCharID[ch.ID] = p
 	sc.playersByName[strings.ToLower(ch.Name)] = p
 
+	// This function holds sc.mu under a defer for its whole body, so the sends
+	// -- which take the lock themselves -- go on their own goroutine. They read
+	// the coordinator by char id rather than closing over p, so a player who
+	// disconnects in between resolves to nil instead of to a stale entry.
 	if len(friendsList) > 0 {
-		sc.sendFriendListLocked(p)
+		go sc.sendFriendList(ch.ID)
 	}
 	if len(blocksList) > 0 {
-		sc.sendBlockListLocked(p)
+		go sc.sendBlockList(ch.ID)
 	}
 
 	// Check if already in party
@@ -1451,39 +1460,90 @@ func (sc *SocialCoordinator) UpdatePlayerLevel(charID int64, level int) {
 
 // ---------------------------------------------------------------- Community & Guild Request
 
-func (sc *SocialCoordinator) sendFriendListLocked(p *OnlinePlayer) {
-	if p == nil || p.Conn == nil {
+// sendFriendList reads the list from Postgres and pushes it to one player.
+//
+// **The query runs outside sc.mu, and must keep doing so.** That mutex is the
+// coordinator-wide one: Call, Guild and Party chat, trade, party and
+// OnPlayerEnter all take it. Holding it across a database round trip lets one
+// client stall every other player on the server simply by repeating
+// FriendRemove -- the connection rate limiter allows 200 packets a second, and
+// each one would park the writer lock for the length of a query.
+//
+// So the shape here is: query, then take the lock only long enough to resolve
+// presence and copy out the connection, then send with the lock released.
+func (sc *SocialCoordinator) sendFriendList(charID int64) {
+	friends, err := db.GetFriends(sc.server.ctx, sc.server.pool, charID)
+	if err != nil {
+		slog.Warn("failed to read friends", "char", charID, "err", err)
 		return
 	}
-	friends, _ := db.GetFriends(sc.server.ctx, sc.server.pool, p.CharID)
+	sc.mu.RLock()
+	var conn *inet.Conn
 	entries := make([]protocol.FriendEntry, 0, len(friends))
-	for _, name := range friends {
-		_, online := sc.playersByName[strings.ToLower(name)]
-		entries = append(entries, protocol.FriendEntry{
-			Name:   name,
-			Online: online,
-		})
+	if p := sc.playersByCharID[charID]; p != nil {
+		conn = p.Conn
+		for _, name := range friends {
+			_, online := sc.playersByName[strings.ToLower(name)]
+			entries = append(entries, protocol.FriendEntry{
+				Name:   name,
+				Online: online,
+			})
+		}
 	}
-	p.Conn.Send(&protocol.FriendList{Friends: entries})
+	sc.mu.RUnlock()
+	if conn != nil {
+		conn.Send(&protocol.FriendList{Friends: entries})
+	}
 }
 
-func (sc *SocialCoordinator) sendBlockListLocked(p *OnlinePlayer) {
-	if p == nil || p.Conn == nil {
+// sendBlockList is sendFriendList's twin, and the same rule about sc.mu holds.
+// A block list carries no presence, so it needs the lock only to find the
+// connection.
+func (sc *SocialCoordinator) sendBlockList(charID int64) {
+	blocks, err := db.GetBlocks(sc.server.ctx, sc.server.pool, charID)
+	if err != nil {
+		slog.Warn("failed to read blocks", "char", charID, "err", err)
 		return
 	}
-	blocks, _ := db.GetBlocks(sc.server.ctx, sc.server.pool, p.CharID)
+	sc.mu.RLock()
+	var conn *inet.Conn
+	if p := sc.playersByCharID[charID]; p != nil {
+		conn = p.Conn
+	}
+	sc.mu.RUnlock()
+	if conn == nil {
+		return
+	}
 	entries := make([]protocol.BlockEntry, 0, len(blocks))
 	for _, name := range blocks {
-		entries = append(entries, protocol.BlockEntry{
-			Name: name,
-		})
+		entries = append(entries, protocol.BlockEntry{Name: name})
 	}
-	p.Conn.Send(&protocol.BlockList{Blocks: entries})
+	conn.Send(&protocol.BlockList{Blocks: entries})
+}
+
+// communityTarget validates a name a client sent for a friend or block list.
+//
+// These lists are keyed by name rather than by char_id -- a friend need not be
+// online, or exist yet -- so the column takes whatever the client types, up to
+// the frame size, a hundred times over. Reusing the character-creation rule
+// keeps a list entry the same shape as a real character name, so a string that
+// could never belong to anyone is refused at the door instead of sitting in the
+// table forever.
+//
+// A refusal is silent. The client cannot enumerate other players' names to
+// begin with, and a distinct error would only confirm which strings are
+// well-formed.
+func communityTarget(raw string) (string, bool) {
+	name := strings.TrimSpace(raw)
+	if err := auth.ValidateCharacterName(name); err != nil {
+		return "", false
+	}
+	return name, true
 }
 
 func (sc *SocialCoordinator) HandleFriendAdd(c *inet.Conn, sess *session, pkt *protocol.FriendAdd) {
-	targetName := strings.TrimSpace(pkt.TargetName)
-	if targetName == "" {
+	targetName, ok := communityTarget(pkt.TargetName)
+	if !ok {
 		return
 	}
 	sc.mu.Lock()
@@ -1510,14 +1570,15 @@ func (sc *SocialCoordinator) HandleFriendAdd(c *inet.Conn, sess *session, pkt *p
 		}
 		p.Friends[targetName] = true
 		p.Friends[strings.ToLower(targetName)] = true
-		sc.sendFriendListLocked(p)
 	}
 	sc.mu.Unlock()
+	// After the unlock: sendFriendList queries Postgres and takes sc.mu itself.
+	sc.sendFriendList(sess.charID)
 }
 
 func (sc *SocialCoordinator) HandleFriendRemove(c *inet.Conn, sess *session, pkt *protocol.FriendRemove) {
-	targetName := strings.TrimSpace(pkt.TargetName)
-	if targetName == "" {
+	targetName, ok := communityTarget(pkt.TargetName)
+	if !ok {
 		return
 	}
 	if err := db.RemoveFriend(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
@@ -1531,14 +1592,14 @@ func (sc *SocialCoordinator) HandleFriendRemove(c *inet.Conn, sess *session, pkt
 			delete(p.Friends, targetName)
 			delete(p.Friends, strings.ToLower(targetName))
 		}
-		sc.sendFriendListLocked(p)
 	}
 	sc.mu.Unlock()
+	sc.sendFriendList(sess.charID)
 }
 
 func (sc *SocialCoordinator) HandleBlockAdd(c *inet.Conn, sess *session, pkt *protocol.BlockAdd) {
-	targetName := strings.TrimSpace(pkt.TargetName)
-	if targetName == "" {
+	targetName, ok := communityTarget(pkt.TargetName)
+	if !ok {
 		return
 	}
 	sc.mu.Lock()
@@ -1565,9 +1626,9 @@ func (sc *SocialCoordinator) HandleBlockAdd(c *inet.Conn, sess *session, pkt *pr
 		}
 		p.Blocks[targetName] = true
 		p.Blocks[strings.ToLower(targetName)] = true
-		sc.sendBlockListLocked(p)
 	}
 	sc.mu.Unlock()
+	sc.sendBlockList(sess.charID)
 
 	sc.server.forward(c, sess, world.CmdBlockSync{
 		ConnID:      c.ID,
@@ -1577,8 +1638,8 @@ func (sc *SocialCoordinator) HandleBlockAdd(c *inet.Conn, sess *session, pkt *pr
 }
 
 func (sc *SocialCoordinator) HandleBlockRemove(c *inet.Conn, sess *session, pkt *protocol.BlockRemove) {
-	targetName := strings.TrimSpace(pkt.TargetName)
-	if targetName == "" {
+	targetName, ok := communityTarget(pkt.TargetName)
+	if !ok {
 		return
 	}
 	if err := db.RemoveBlock(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
@@ -1592,9 +1653,9 @@ func (sc *SocialCoordinator) HandleBlockRemove(c *inet.Conn, sess *session, pkt 
 			delete(p.Blocks, targetName)
 			delete(p.Blocks, strings.ToLower(targetName))
 		}
-		sc.sendBlockListLocked(p)
 	}
 	sc.mu.Unlock()
+	sc.sendBlockList(sess.charID)
 
 	sc.server.forward(c, sess, world.CmdBlockSync{
 		ConnID:      c.ID,

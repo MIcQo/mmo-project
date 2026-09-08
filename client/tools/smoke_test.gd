@@ -202,6 +202,9 @@ func _run(world: Node) -> void:
 	else:
 		failures.append_array(_check_layout_spec(hud))
 		failures.append_array(_check_window_behaviour(hud))
+	failures.append_array(_check_item_grid())
+	if hud != null:
+		failures.append_array(_check_typing_gate(world, hud))
 
 	# ---- the HUD is not merely present, it is populated --------------------
 	# Existence checks would pass against a HUD that never receives anything.
@@ -537,19 +540,188 @@ func _check_layout_spec(hud) -> Array[String]:
 	for _n in LayoutSpec.ELEMENTS:
 		if LayoutSpec.ELEMENTS[_n].get("window", false):
 			spec_windows[_n] = true
-	var windows_node := hud.get_node_or_null("Root/Windows")
-	if windows_node != null:
-		for child in windows_node.get_children():
-			if child is GameWindow:
-				var wname := child.window_title
-				# Match by title since GameWindow children don't store their spec key.
-				var matched := false
-				for _sn in spec_windows:
-					if LayoutSpec.ELEMENTS[_sn].title == wname:
-						matched = true
-						break
-				if not matched:
-					found.append("spec: GameWindow titled '%s' exists in _windows but has no spec entry" % wname)
+	var windows_node: Node = hud.get_node_or_null("Root/Windows")
+	# A missing container is a failure, not a skip. Every window in the HUD is
+	# parented here by _add_window, so if this path ever moves, the reverse
+	# check silently stops checking anything -- which is the one outcome a guard
+	# against silent drift must not have.
+	if windows_node == null:
+		found.append("spec: no Root/Windows node -- the reverse window check cannot run")
+		return found
+	for child in windows_node.get_children():
+		# _add_window casts to GameWindow, so a window whose script forgot to
+		# extend it is added as null and never appears here at all. Count the
+		# children instead: the cast failure shows up as a shortfall.
+		if child is GameWindow:
+			var wname: String = child.window_title
+			# Match by title since GameWindow children don't store their spec key.
+			var matched := false
+			for _sn in spec_windows:
+				if LayoutSpec.ELEMENTS[_sn].title == wname:
+					matched = true
+					break
+			if not matched:
+				found.append("spec: GameWindow titled '%s' exists in _windows but has no spec entry" % wname)
+
+	# Forward direction of the same guard: a spec entry marked `window` must
+	# have a real GameWindow behind it. Without this, deleting a window while
+	# leaving its spec row -- or a script that fails the GameWindow cast, which
+	# is how all four Phase 18 windows shipped -- passes clean.
+	var live_titles := {}
+	for child in windows_node.get_children():
+		if child is GameWindow:
+			live_titles[child.window_title] = true
+	for _sn in spec_windows:
+		var want: String = LayoutSpec.ELEMENTS[_sn].title
+		if not live_titles.has(want):
+			found.append("spec: '%s' is a window in the spec but no GameWindow titled '%s' is in _windows" % [_sn, want])
+
+	return found
+
+
+# _check_typing_gate asserts that a focused text line both suppresses the game
+# keys and gives the keyboard back.
+#
+# Every game key is a bare letter, so World._typing() gates movement, the action
+# keys and the hotkeys while a LineEdit has focus. That gate is only safe if the
+# focus is always returned: a field that keeps it after Enter leaves the player
+# unable to move, attack or loot, with nothing on screen to explain why -- a
+# worse failure than the typing-walks-you bug the gate fixes.
+#
+# So this asserts both halves. The empty submission is deliberate: it is the
+# path that returns early, and therefore the one where releasing focus is
+# easiest to forget.
+func _check_typing_gate(world, hud) -> Array[String]:
+	var found: Array[String] = []
+	var chat = hud.chat()
+	if chat == null:
+		found.append("typing: the HUD has no chat window")
+		return found
+	var input = chat.get("_input")
+	if input == null:
+		found.append("typing: the chat window has no _input line")
+		return found
+
+	if not world.has_method("_typing"):
+		found.append("typing: World._typing() is gone -- the game keys are no longer gated while typing")
+		return found
+
+	chat.open_at(LayoutSpec.ELEMENTS["chat"].at)
+	input.grab_focus()
+	if get_viewport().gui_get_focus_owner() != input:
+		found.append("typing: the chat line would not take focus, so the gate cannot be tested")
+		return found
+	if not world._typing():
+		found.append("typing: World._typing() is false while the chat line has focus -- WASD would walk the character mid-sentence")
+
+	# Enter on an empty line: the early-return path.
+	input.text = ""
+	input.text_submitted.emit("")
+	if get_viewport().gui_get_focus_owner() == input:
+		found.append("typing: the chat line kept focus after an empty Enter -- the player cannot move, attack or loot")
+	if world._typing():
+		found.append("typing: World._typing() is still true after Enter -- the game keys never come back")
+
+	# Closing a window must also hand the keyboard back, for windows whose field
+	# is dismissed rather than submitted.
+	input.grab_focus()
+	chat.close()
+	if get_viewport().gui_get_focus_owner() == input:
+		found.append("typing: closing a window left its focused line holding the keyboard")
+
+	return found
+
+
+# _check_item_grid asserts the client's copy of the inventory rectangle against
+# the same cases world/phase18_grid_test.go asserts on the server.
+#
+# This is the shape of assertion CLAUDE.md reserves for client-test: the server
+# and the client both compute which cells an item occupies, and Go can only
+# prove its own half. If the two disagree the client draws a free cell the
+# server will refuse, or hides one it would accept -- and nothing anywhere
+# reports it. Compression was the worked example of this failure mode; the
+# grid is the second.
+#
+# The expected values are literals lifted from the Go test, not recomputed from
+# ItemGrid's own constants, so a change to the rectangle turns this red instead
+# of quietly agreeing with itself.
+func _check_item_grid() -> Array[String]:
+	var found: Array[String] = []
+	var rows: int = LayoutSpec.INVENTORY_ROWS   # 9
+	var cols: int = LayoutSpec.INVENTORY_COLUMNS  # 5
+	var page: int = cols * rows                 # 45
+
+	# A 2x3 anchored at slot 0 owns rows 0..2, columns 0..1: six cells, of which
+	# five are body cells. In slot numbers those are 1, 5, 6, 10, 11.
+	var shield := {"slot": 0, "name": "Tower Shield", "width": 2, "height": 3}
+	var covered := ItemGrid.covered_cells({0: shield}, 0, page, rows)
+	var want_body := [1, 5, 6, 10, 11]
+	for s in want_body:
+		if not covered.has(s):
+			found.append("grid: a 2x3 at slot 0 does not cover slot %d" % s)
+	if covered.size() != want_body.size():
+		found.append("grid: a 2x3 at slot 0 covers %d body cells, want %d"
+			% [covered.size(), want_body.size()])
+	# The anchor draws itself and must not appear as a body cell, or a click on
+	# it would resolve through the covered map instead of the item map.
+	if covered.has(0):
+		found.append("grid: the anchor slot 0 was reported as a body cell")
+	# Slot 2 is row 0, column 2 -- one column clear of the shield.
+	if covered.has(2):
+		found.append("grid: a 2-wide item at column 0 reaches column 2")
+
+	# first_free_slot, against the Go test's third case. Row 0 full of 1x1s and
+	# a blocker at slot 11 (row 2, column 1): a 2x3 cannot start at slot 5 or 6
+	# because it would need cell (2,1), so the first fit is slot 7.
+	var items := {}
+	for i in cols:
+		items[i] = {"slot": i, "name": "x", "width": 1, "height": 1}
+	items[11] = {"slot": 11, "name": "blocker", "width": 1, "height": 1}
+	var got_1x1 := ItemGrid.first_free_slot(items, 1, 1, page, rows)
+	if got_1x1 != 5:
+		found.append("grid: first free 1x1 is slot %d, want 5" % got_1x1)
+	var got_2x3 := ItemGrid.first_free_slot(items, 2, 3, page, rows)
+	if got_2x3 != 7:
+		found.append("grid: first free 2x3 is slot %d, want 7" % got_2x3)
+
+	# The horizontal edge, mirroring the Go test's case 2. With every cell but
+	# column 4 taken, a 1-wide item fits at slot 4 and a 2-wide one fits nowhere
+	# at all: column 4 + width 2 is 6, past the five columns. A client that
+	# wrapped onto the next row instead of refusing would return a slot here.
+	var only_last_col := {}
+	for r in rows:
+		for cc in cols - 1:
+			var s: int = r * cols + cc
+			only_last_col[s] = {"slot": s, "name": "f", "width": 1, "height": 1}
+	var edge_1 := ItemGrid.first_free_slot(only_last_col, 1, 1, page, rows)
+	if edge_1 != 4:
+		found.append("grid: with only column 4 free, first free 1x1 is slot %d, want 4" % edge_1)
+	var edge_2 := ItemGrid.first_free_slot(only_last_col, 2, 1, page, rows)
+	if edge_2 != -1:
+		found.append("grid: a 2-wide item was placed at slot %d in column 4" % edge_2)
+
+	# The vertical edge, mirroring the Go test's case 3. With rows 0..6 taken,
+	# a 2-tall item fits at row 7 and a 3-tall one does not: row 7 + 3 is 10,
+	# past the nine rows.
+	var last_two_rows := {}
+	for r in rows - 2:
+		for cc in cols:
+			var s2: int = r * cols + cc
+			last_two_rows[s2] = {"slot": s2, "name": "f", "width": 1, "height": 1}
+	var tall_2 := ItemGrid.first_free_slot(last_two_rows, 1, 2, page, rows)
+	if tall_2 != 35:
+		found.append("grid: with rows 0-6 full, first free 1x2 is slot %d, want 35" % tall_2)
+	var tall_3 := ItemGrid.first_free_slot(last_two_rows, 1, 3, page, rows)
+	if tall_3 != -1:
+		found.append("grid: a 3-tall item was placed at slot %d with two rows left" % tall_3)
+
+	# A full page has nowhere to put anything, and must say so rather than
+	# returning slot 0.
+	var full := {}
+	for i in page:
+		full[i] = {"slot": i, "name": "f", "width": 1, "height": 1}
+	if ItemGrid.first_free_slot(full, 1, 1, page, rows) != -1:
+		found.append("grid: a full page reported a free slot")
 
 	return found
 
@@ -574,7 +746,7 @@ func _check_counts(name: String, node: Node, spec: Dictionary) -> Array[String]:
 				% [name, node.get_child_count(), spec.pearls])
 	if spec.has("slots"):
 		var slots := _count_named(node, "Slot")
-		if name == "inventory" or name == "equipment":
+		if name == "inventory" or name == "equipment" or spec.get("panel_slots", false):
 			# Counted from the body, because GameWindow's title bar is itself a
 			# Panel and would otherwise read as a forty-sixth slot.
 			slots = _count_panels(node.get_node("Body"))

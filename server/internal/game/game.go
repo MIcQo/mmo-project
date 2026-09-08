@@ -316,17 +316,36 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 	case *protocol.ClosePrivateShop:
 		s.forward(c, sess, world.CmdClosePrivateShop{ConnID: c.ID})
 
-	// Phase 18: Community & Guild Request
-	case *protocol.FriendAdd:
-		s.social.HandleFriendAdd(c, sess, pkt)
-	case *protocol.FriendRemove:
-		s.social.HandleFriendRemove(c, sess, pkt)
-	case *protocol.BlockAdd:
-		s.social.HandleBlockAdd(c, sess, pkt)
-	case *protocol.BlockRemove:
-		s.social.HandleBlockRemove(c, sess, pkt)
-	case *protocol.GuildRequestInfo:
-		s.social.HandleGuildRequestInfo(c, sess)
+	// Phase 18: Community & Guild Request.
+	//
+	// Gated here rather than in each handler because every one of them reaches
+	// Postgres with sess.charID, and sess.charID is only set on entering the
+	// world. Without the gate a connection that has done nothing but complete
+	// the TLS handshake can drive the rate limiter's 200 packets a second of
+	// DELETEs and SELECTs against the shared pool with char_id = 0 -- no
+	// player's rows are at risk, but the database is. The add handlers happened
+	// to be covered by their playersByCharID lookup and the remove handlers
+	// were not, which is exactly the asymmetry one place fixes.
+	case *protocol.FriendAdd, *protocol.FriendRemove, *protocol.BlockAdd,
+		*protocol.BlockRemove, *protocol.GuildRequestInfo:
+		// Dropped in silence, as forward() drops an in-world command from a
+		// session that is not in the world. A reply would tell an unauthenticated
+		// prober which opcodes exist.
+		if sess.phase != phaseInWorld || sess.charID == 0 {
+			return
+		}
+		switch pkt := pkt.(type) {
+		case *protocol.FriendAdd:
+			s.social.HandleFriendAdd(c, sess, pkt)
+		case *protocol.FriendRemove:
+			s.social.HandleFriendRemove(c, sess, pkt)
+		case *protocol.BlockAdd:
+			s.social.HandleBlockAdd(c, sess, pkt)
+		case *protocol.BlockRemove:
+			s.social.HandleBlockRemove(c, sess, pkt)
+		case *protocol.GuildRequestInfo:
+			s.social.HandleGuildRequestInfo(c, sess)
+		}
 
 	// Phase 8: PvP & Empires
 	case *protocol.SetPKMode:

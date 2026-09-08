@@ -150,9 +150,21 @@ Every window is a `GameWindow`: a title bar that drags, a close X, a body with a
 tight stylebox. Fixed size, opened at the spec's position, not anchored to a
 screen edge -- which is how the original behaves.
 
+- **A window script must `extends GameWindow`, not `extends Control`.**
+  `Hud._add_window` does `scene.instantiate() as GameWindow`, so a script that
+  extends Control makes that cast return **null** -- the window is silently
+  never added, every method call on it is a no-op, and `window_title` in the
+  `.tscn` is an unknown property. All four Phase 18 windows shipped this way.
+  The layout spec guard now catches it from both directions.
 - **Subclasses must not define `_ready`.** `GameWindow` uses it to build the
   chrome; override `_window_ready()` instead. A subclass that defines `_ready`
   without calling `super()` silently gets no title bar.
+- **A new `class_name` needs an import pass before `make client-test`.**
+  Godot resolves them through `.godot/global_script_class_cache.cfg`, which the
+  headless run does not rebuild: the symptom is `Could not find type "X" in the
+  current scope` for a file that is plainly there. Run
+  `godot --headless --import --path client` once. That is also what generates
+  the `.gd.uid` file, which is tracked.
 - **Dragging reads the position off the event**, not `get_global_mouse_position()`.
   The event is authoritative for what just happened, and it is what makes a drag
   testable at all -- a synthesised event carries its own coordinates.
@@ -185,6 +197,17 @@ symptom is damage numbers drifting away from the mob they belong to.
 - **Damage numbers, hit effects and the level-up ring must not become `ANIM_*`
   constants** in `EntityView.gd`. `check_assets.py` requires every one of those
   to exist in every GLB.
+
+The inventory and the safebox share `ItemGrid.gd`, and that is not tidiness.
+`ItemGrid.covered_cells` restates `world.Entity.MarkGrid` -- an item anchored at
+a slot owns the width-by-height rectangle with that slot as its top-left corner
+-- and `first_free_slot` restates `FindFreeSlot`. A second copy would drift, and
+the symptom is a cell the client draws free that the server refuses, which
+nothing reports. `smoke_test._check_item_grid` asserts both against the same
+literals `server/internal/world/phase18_grid_test.go` uses.
+
+The client never decides a placement. It suggests a destination slot; the server
+re-runs the same test and its answer wins.
 
 Chat is `ChatLog.gd` with the reference's seven channel tabs. Only Info (what
 the client says about itself) and Server (what the server refused) carry
@@ -269,6 +292,18 @@ counterparts.
 Every HUD `Button` sets `focus_mode = Control.FOCUS_NONE`. A focused Button
 treats Space as a press, and Space is attack; the status window's `+` buttons
 would otherwise spend a status point on every swing.
+
+`LineEdit` is the same problem one layer up, and it cuts both ways. Every game
+key is a bare letter, so `World._typing()` gates movement, the action keys and
+the whole hotkey block whenever a `LineEdit` or `TextEdit` holds focus --
+without it, typing a name into the community window walks the character and
+opens four windows on the way. The corollary is that **any field that takes
+Enter must `release_focus()`**, unconditionally, including on an empty line: a
+field that keeps focus after submit leaves the player unable to move, attack or
+loot, with nothing on screen to explain it. `GameWindow.close()` releases focus
+held by its own subtree for the same reason. Keys routed through
+`_unhandled_input` -- ESC, ALT+G, ALT+M -- need no guard, because a focused
+LineEdit consumes the event first.
 
 The status window shows dashes until the first `StatusUpdate` arrives. It never
 guesses a number the server has not sent.

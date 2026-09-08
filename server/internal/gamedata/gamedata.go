@@ -17,6 +17,12 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// MaxItemWidth is the widest an item may be, and it is the inventory's column
+// count. It is duplicated here rather than imported because this package loads
+// YAML and has no business importing the database layer; world/entity.go
+// asserts at compile time that the two agree.
+const MaxItemWidth = 5
+
 // ItemBonus is an innate or socket/affix attribute modification on an item.
 type ItemBonus struct {
 	Type  uint8 `yaml:"type"`
@@ -668,6 +674,17 @@ func (s *Set) validate() error {
 		}
 		if it.Height > 3 {
 			return fmt.Errorf("item %d (%s): height %d must be 1..3", it.Vnum, it.Name, it.Height)
+		}
+		// Width is bounded by the grid it has to fit into, not by taste. An
+		// item wider than a page can never satisfy CanFitItem's `col+width >
+		// InventoryCols` test, so FindFreeSlot refuses every slot and the item
+		// silently vanishes on every drop and every purchase. Caught at boot
+		// because there is no later moment that reports it.
+		if it.Width <= 0 {
+			it.Width = 1
+		}
+		if it.Width > MaxItemWidth {
+			return fmt.Errorf("item %d (%s): width %d must be 1..%d", it.Vnum, it.Name, it.Width, MaxItemWidth)
 		}
 		if !KnownEquipSlots[it.EquipSlot] {
 			return fmt.Errorf("item %d (%s): unknown equip_slot %q", it.Vnum, it.Name, it.EquipSlot)

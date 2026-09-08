@@ -54,6 +54,19 @@ signal move_item_requested(src_slot: int, dst_slot: int)
 signal skill_allocated(vnum: int)
 signal job_selected(job: int)
 signal skill_use_requested(vnum: int)
+# Phase 18. The safebox moves items between window 0 and window 2; the two
+# signals are separate because a withdrawal has to find a free bag slot and a
+# rearrangement inside the safebox does not.
+signal storage_withdraw_requested(storage_slot: int, item: Dictionary)
+signal storage_move_requested(src_slot: int, dst_slot: int)
+signal storage_deposit_requested(inventory_slot: int, item: Dictionary)
+signal guild_leave_requested()
+signal guild_info_requested()
+signal friend_add_requested(name: String)
+signal friend_remove_requested(name: String)
+signal block_add_requested(name: String)
+signal block_remove_requested(name: String)
+signal logout_requested()
 
 @onready var _root: Control = $Root
 @onready var _windows: Control = $Root/Windows
@@ -175,11 +188,22 @@ func _ready() -> void:
 	_respawn_dialog.respawn_requested.connect(func(type: int): respawn_requested.emit(type))
 
 	_storage_dialog = _add_window(StorageDialogScene)
+	_storage_dialog.withdraw_requested.connect(func(slot: int, it: Dictionary):
+		storage_withdraw_requested.emit(slot, it)
+	)
+	_storage_dialog.storage_moved.connect(func(src: int, dst: int):
+		storage_move_requested.emit(src, dst)
+	)
 	_guild_window = _add_window(GuildWindowScene)
-	_guild_window.guild_leave_requested.connect(func(): pass)  # wired in World.gd
-	_guild_window.guild_info_requested.connect(func(): pass)   # wired in World.gd
+	_guild_window.guild_leave_requested.connect(func(): guild_leave_requested.emit())
+	_guild_window.guild_info_requested.connect(func(): guild_info_requested.emit())
 	_community_dialog = _add_window(CommunityDialogScene)
+	_community_dialog.friend_add_requested.connect(func(n: String): friend_add_requested.emit(n))
+	_community_dialog.friend_remove_requested.connect(func(n: String): friend_remove_requested.emit(n))
+	_community_dialog.block_add_requested.connect(func(n: String): block_add_requested.emit(n))
+	_community_dialog.block_remove_requested.connect(func(n: String): block_remove_requested.emit(n))
 	_system_menu = _add_window(SystemMenuScene)
+	_system_menu.logout_requested.connect(func(): logout_requested.emit())
 
 	# 16, 29, 38 of the reference's bottom-right cluster. The other two it shows
 	# there -- currency and community -- have no system behind them.
@@ -429,6 +453,20 @@ func set_inventory(items: Dictionary) -> void:
 		_inventory_window.set_items(items)
 
 
+func set_storage(items: Dictionary) -> void:
+	if _storage_dialog != null:
+		_storage_dialog.set_items(items)
+
+
+func storage_items() -> Dictionary:
+	return _storage_dialog.items() if _storage_dialog != null else {}
+
+
+func set_guild_info(guild_id: int, guild_name: String, level: int, master_id: int, members: Array) -> void:
+	if _guild_window != null:
+		_guild_window.set_info(guild_id, guild_name, level, master_id, members)
+
+
 func set_weapon(weapon_name: String) -> void:
 	if _equipment_window != null:
 		_equipment_window.set_weapon(weapon_name)
@@ -534,6 +572,12 @@ func _on_inventory_item_right_clicked(slot: int, item: Dictionary) -> void:
 		return
 	if _shop_dialog != null and _shop_dialog.visible:
 		shop_sell_requested.emit(_shop_dialog.npc_id, 0, slot, item.get("count", 1))
+		return
+	# With the safebox open, a right-click deposits rather than equips. It is
+	# checked after the shop and the blacksmith because those are opened by
+	# standing at one specific NPC, and the safebox is another.
+	if _storage_dialog != null and _storage_dialog.visible:
+		storage_deposit_requested.emit(slot, item)
 		return
 	var vnum: int = item.get("vnum", 0)
 	if vnum == 103:
@@ -682,12 +726,14 @@ func open_storage() -> void:
 
 func open_guild() -> void:
 	if _guild_window != null:
-		_guild_window.open_at(LayoutSpec.ELEMENTS["guild"].at)
+		# The window's own opener, not open_at: opening is what asks the server
+		# for a fresh roster.
+		_guild_window.open_guild()
 
 
 func open_community() -> void:
 	if _community_dialog != null:
-		_community_dialog.open_at(LayoutSpec.ELEMENTS["community"].at)
+		_community_dialog.open_community()
 
 
 func toggle_system_menu() -> void:

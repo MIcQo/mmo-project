@@ -62,6 +62,32 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 
 	set := z.data.Current()
 
+	// The safebox is a place, not a permission. Every other NPC service checks
+	// that the player is standing at the NPC that provides it; until Phase 18
+	// nothing could open this window, so the touching move went unguarded. A
+	// client is not a security boundary, so the range is enforced here rather
+	// than by the window being shut.
+	//
+	// The scan reads the slab and neither allocates nor frees, which is what
+	// Slab.Each requires. It mirrors the blacksmith's check below.
+	if c.SrcWindow == db.WindowStorage || c.DstWindow == db.WindowStorage {
+		nearKeeper := false
+		z.slab.Each(func(e *Entity) {
+			if nearKeeper || e.Kind != KindNPC {
+				return
+			}
+			if npcProto := set.NPCs[e.Vnum]; npcProto != nil && npcProto.Type == "storage" {
+				if dist2D(player.X, player.Y, e.X, e.Y) <= NpcInteractionRange {
+					nearKeeper = true
+				}
+			}
+		})
+		if !nearKeeper {
+			z.refuse(player, 38, "must be near the Storage Keeper to use the safebox")
+			return
+		}
+	}
+
 	// Locate source item
 	var srcItem *InventoryEntry
 	if c.SrcWindow == db.WindowEquipment {
@@ -159,6 +185,18 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 		if c.SrcWindow == db.WindowStorage && c.SrcSlot == c.DstSlot {
 			return // no-op
 		}
+		// The safebox is a grid, not a list of 45 pigeonholes. Without this the
+		// destination slot is only range-checked, so a 2x3 item lands at storage
+		// slot 44 and hangs off the page -- a placement the identical item is
+		// refused three slots away in the bag.
+		ignoredID := int64(0)
+		if c.SrcWindow == db.WindowStorage {
+			ignoredID = srcItem.InstanceID
+		}
+		if !player.CanFitItemIn(db.WindowStorage, c.DstSlot, srcItem.Width, srcItem.Height, ignoredID) {
+			z.refuse(player, 40, "item does not fit in that safebox slot")
+			return
+		}
 		// If swapping with an existing item in storage back into inventory:
 		if c.SrcWindow == db.WindowInventory {
 			var dstStorageItem *InventoryEntry
@@ -251,12 +289,40 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 		return
 	}
 
-	// Clear old grid cells
-	if r.SrcWindow == db.WindowInventory {
-		player.ClearGrid(r.SrcSlot, srcItem.Width, srcItem.Height)
+	// Re-validate the destination against the grid as it stands *now*.
+	//
+	// onMoveItem graded this placement when the packet arrived, but Postgres
+	// decides at commit time whether the move is a plain move or a swap, and the
+	// in-memory grid is not updated until here. Two MoveItem packets sent back
+	// to back are drained in the same tick, so both are graded against identical
+	// pre-move state: the first commits and moves an item into the cell the
+	// second was told was free. Applying the second anyway MarkGrids an
+	// unvalidated box over live cells, after which gridOcc attributes one item's
+	// cells to another, a later ClearGrid frees cells that are still occupied,
+	// and FindFreeSlot starts handing out slots that overlap.
+	//
+	// The item's own cells are ignored -- it is about to vacate them.
+	if r.DstWindow == db.WindowInventory || r.DstWindow == db.WindowStorage {
+		if !player.CanFitItemIn(r.DstWindow, r.DstSlot, srcItem.Width, srcItem.Height, srcItem.InstanceID) {
+			// The row has already moved in Postgres, so the mirror is what is
+			// wrong: refuse the client's view and resend the truth rather than
+			// letting the two drift apart.
+			slog.Warn("zone: move committed into a cell that is no longer free",
+				"char", player.charID, "dst_window", r.DstWindow, "dst_slot", r.DstSlot)
+			z.refuse(player, 40, "item does not fit in that slot")
+			z.resendInventory(player)
+			return
+		}
 	}
-	if r.DstWindow == db.WindowInventory && dstItem != nil {
-		player.ClearGrid(r.DstSlot, dstItem.Width, dstItem.Height)
+
+	// Clear old grid cells. The safebox has its own page in the same grid, so
+	// both windows are freed here -- a storage cell left marked is a slot the
+	// player can never use again.
+	if r.SrcWindow == db.WindowInventory || r.SrcWindow == db.WindowStorage {
+		player.ClearGridIn(r.SrcWindow, r.SrcSlot, srcItem.Width, srcItem.Height)
+	}
+	if (r.DstWindow == db.WindowInventory || r.DstWindow == db.WindowStorage) && dstItem != nil {
+		player.ClearGridIn(r.DstWindow, r.DstSlot, dstItem.Width, dstItem.Height)
 	}
 
 	// Apply swap / move
@@ -307,6 +373,7 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 			player.MarkGrid(r.SrcSlot, dstCopy.Width, dstCopy.Height, dstCopy.InstanceID)
 		}
 		player.storage = append(player.storage, entryCopy)
+		player.MarkGridIn(db.WindowStorage, r.DstSlot, entryCopy.Width, entryCopy.Height, entryCopy.InstanceID)
 	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowInventory {
 		entryCopy := *srcItem
 		if srcIdx >= 0 {
@@ -322,13 +389,16 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 				player.inventory = append(player.inventory[:dstIdx], player.inventory[dstIdx+1:]...)
 			}
 			player.storage = append(player.storage, dstCopy)
+			player.MarkGridIn(db.WindowStorage, r.SrcSlot, dstCopy.Width, dstCopy.Height, dstCopy.InstanceID)
 		}
 		player.inventory = append(player.inventory, entryCopy)
 		player.MarkGrid(r.DstSlot, entryCopy.Width, entryCopy.Height, entryCopy.InstanceID)
 	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowStorage {
 		srcItem.Slot = r.DstSlot
+		player.MarkGridIn(db.WindowStorage, r.DstSlot, srcItem.Width, srcItem.Height, srcItem.InstanceID)
 		if dstItem != nil {
 			dstItem.Slot = r.SrcSlot
+			player.MarkGridIn(db.WindowStorage, r.SrcSlot, dstItem.Width, dstItem.Height, dstItem.InstanceID)
 		}
 	}
 
@@ -413,6 +483,7 @@ func (z *Zone) resendInventory(player *Entity) {
 			Count:       uint32(st.Count),
 			Name:        itemName(set, st.Vnum),
 			RefineLevel: uint8(st.RefineLevel),
+			Width:       uint8(st.Width),
 			Height:      uint8(st.Height),
 			Socket0:     uint32(st.Sockets[0]),
 			Socket1:     uint32(st.Sockets[1]),

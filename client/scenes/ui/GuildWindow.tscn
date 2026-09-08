@@ -19,14 +19,26 @@ layout_mode = 0
 layout_mode = 2
 theme_override_constants/separation = 4
 
-[node name="Title" type="Label" parent="Body/Box"]
-layout_mode = 2
-text = "Guild"
-horizontal_alignment = 1
-
 [node name="Info" type="Label" parent="Body/Box"]
 layout_mode = 2
-text = "(guild info)"
+theme_override_font_sizes/font_size = 10
+text = "You are not in a guild."
+autowrap_mode = 2
+
+[node name="MembersHeader" type="Label" parent="Body/Box"]
+layout_mode = 2
+theme_override_font_sizes/font_size = 9
+theme_override_colors/font_color = Color(0.9, 0.8, 0.3, 1)
+text = "Members"
+
+[node name="MembersScroll" type="ScrollContainer" parent="Body/Box"]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="Members" type="VBoxContainer" parent="Body/Box/MembersScroll"]
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 1
 
 [node name="Leave" type="Button" parent="Body/Box"]
 layout_mode = 2
@@ -34,4 +46,4 @@ text = "Leave Guild"
 
 [node name="Request" type="Button" parent="Body/Box"]
 layout_mode = 2
-text = "Request Info"
+text = "Refresh"

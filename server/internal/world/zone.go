@@ -903,6 +903,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 			e.MarkGrid(it.Slot, width, height, it.InstanceID)
 		} else if it.Window == db.WindowStorage {
 			e.storage = append(e.storage, entry)
+			e.MarkGridIn(db.WindowStorage, it.Slot, width, height, it.InstanceID)
 		}
 	}
 	if e.equipment[EquipSlotWeapon] != nil {
@@ -962,7 +963,11 @@ func (z *Zone) onEnter(c CmdEnter) {
 	slots := make([]protocol.InvSlot, 0, len(c.Inv))
 	for _, it := range c.Inv {
 		proto := set.Items[it.Vnum]
+		width := uint8(1)
 		height := uint8(1)
+		if proto != nil && proto.Width > 0 {
+			width = uint8(proto.Width)
+		}
 		if proto != nil && proto.Height > 0 {
 			height = uint8(proto.Height)
 		}
@@ -974,6 +979,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 			Count:       uint32(it.Count),
 			Name:        itemName(set, it.Vnum),
 			RefineLevel: uint8(it.RefineLevel),
+			Width:       width,
 			Height:      height,
 			Socket0:     uint32(it.Sockets[0]),
 			Socket1:     uint32(it.Sockets[1]),
@@ -2023,7 +2029,7 @@ func (z *Zone) onTradeApply(c CmdTradeApply) {
 	}
 	p.gold = c.Gold
 	p.inventory = nil
-	p.gridOcc = [4][9][5]int64{}
+	p.ResetInventoryGrid()
 	set := z.data.Current()
 	for _, it := range c.Items {
 		if it.Window != db.WindowInventory {

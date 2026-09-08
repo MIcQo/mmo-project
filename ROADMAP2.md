@@ -605,6 +605,60 @@ a dodge is a distinct `Damage` outcome, not a zero. (All passing in `phase17_com
 client claiming it fits; `make client-test` **fails** when a window exists with
 no `layout_spec` entry.
 
+**Status: complete.** Both acceptance criteria are asserted and were
+mutation-tested — the guard was watched failing before it was believed.
+
+- `TestPhase18GridOccupancyRefused` is the acceptance sentence literally: a 2×3
+  shield into row 4 column 0, where the column is three cells deep and free but
+  the neighbouring column is not. The older `…WidthOverflowRefused` refuses on
+  the page edge before the occupancy scan runs, so it never reached this path.
+- The layout-spec guard now runs **both** ways. A window with no spec row and a
+  spec row with no window each fail, and a missing `Root/Windows` fails rather
+  than skipping — verified by deleting a spec entry and watching it go red.
+- `_check_item_grid` in `smoke_test.gd` asserts the client's rectangle against
+  the same literals `phase18_grid_test.go` asserts on the server. This is the
+  §"What a Go test cannot prove" case: both halves compute the footprint, Go can
+  only prove its own, and a disagreement draws a cell the server will refuse.
+
+Four defects found in the work as it stood, all of the silent kind:
+
+| Defect | Effect |
+|---|---|
+| The four new windows were `extends Control`, not `GameWindow` | `Hud._add_window` casts, so all four were **null** and `make client-test` never parsed |
+| `Width` never populated on the login `Inventory` or on `resendInventory`'s storage rows | Every item reached the client 0 wide; the grid could not be drawn |
+| `gamedata.validate()` bounded `height` 1..3 and `width` not at all | An item wider than the page fails `CanFitItem` in every slot and silently never drops |
+| No proximity gate on storage moves | Before Phase 18 no client could open the safebox; after it, any client deposits from anywhere on the map (now error 38, `TestPhase18SafeboxRequiresTheKeeper`) |
+
+**protocol-authority-reviewer** was then run over the c2s surface, as
+`CLAUDE.md` requires after a packet change, and found five more. All are fixed:
+
+| Finding | Why it mattered |
+|---|---|
+| `sendFriendListLocked` ran a Postgres round trip **under `sc.mu`** | That mutex is coordinator-wide — Call/Guild/Party chat, trade, party and `OnPlayerEnter` all take it. At the rate limiter's 200 packets a second, one client repeating `FriendRemove` parks the writer lock and stalls *every other player*. The query now runs before the lock is taken |
+| `FriendRemove`, `BlockRemove` and `GuildRequestInfo` had **no phase gate** | `sess.charID` is only set on entering the world, so a connection that had done nothing but the TLS handshake could drive DELETEs and SELECTs with `char_id = 0`. The add handlers happened to be covered by their `playersByCharID` lookup and the removes were not — exactly the asymmetry one gate in `OnPacket` removes |
+| The commit-time swap race | `onMoveItem` grades a placement when the packet arrives; Postgres decides at commit whether it is a swap; the mirror updates only in `onMoveCommitted`. Two packets in one tick are both graded against pre-move state, and the second then `MarkGrid`s an unvalidated box over live cells — after which `gridOcc` attributes one item's cells to another and `FindFreeSlot` hands out overlapping slots. The destination is now re-graded at commit |
+| **The safebox had no occupancy model at all** | `dst_slot` was only range-checked, so a 2×3 sat at storage slot 44 and hung off the page — a placement the identical item is refused three slots away in the bag. Storage now has a page in the same `gridOcc`, so it reuses the one rectangle rather than a second copy of it |
+| `target_name` unbounded and unvalidated | The friend and block lists are keyed by name, so the column took whatever the client sent, up to the frame size, a hundred times over. Now `auth.ValidateCharacterName`, the rule character creation already uses |
+
+Two consequences of giving storage a grid page are worth knowing: `onTradeApply`
+rebuilds only the bag, so its whole-grid reset became `ResetInventoryGrid` --
+zeroing all five pages would have wiped the safebox's occupancy while its items
+survived. And `MarkGrid`/`ClearGrid` are now one `paintGrid` differing only in
+the value written, so a clear can never cover a different rectangle than the
+mark it undoes.
+
+The reviewer separately confirmed clean: no bypass of the proximity gate, no
+c2s packet carries `width` or `height` (both are `s2c` only), instance
+ownership is never taken from a packet, and opcode/direction integrity holds.
+
+**S1 (skill window) is deliberately not built.** `V` is no longer a placeholder:
+it opens the character window's Abilities tab, which carries job selection, skill
+points, per-skill level and mastery and the `+` buttons — §6.4's "still a
+placeholder" is stale. What a dedicated window 20 adds over that tab is rank
+progression, Soul Stone / Talent Potion and the equipment-page switch, and none
+of those systems exists. A second window would re-frame the same list. It stays
+open, and is the one row of this table not closed.
+
 ---
 
 ### Phase 19 — Guild depth, PvP depth, the long tail
@@ -671,17 +725,17 @@ Fourteen, up from nine.
 | Window | Key | Wiki # | Gap |
 |---|---|---|---|
 | **Skill window** | `V` | 20 | S1 — skills shipped; the window did not. Rank progression, Soul Stone / Talent Potion, the equipment-page switch |
-| **Guild** | `ALT+G` | 5 | N5 — guilds shipped; the window did not |
-| **Community** | `ALT+M` | 37 | N8 |
+| ~~**Guild**~~ | `ALT+G` | 5 | **Built, Phase 18.** Roster with rank, level and presence, from `GuildInfo` |
+| ~~**Community**~~ | `ALT+M` | 37 | **Built, Phase 18.** Friends and blocks with add/remove and presence. Spouse still missing |
 | **Leadership** | — | 3 | N4 |
 | **Private shop** | — | 33 | N7 — the packets exist, the window does not |
-| **Safebox / storeroom** | — | 32 | 4e |
+| ~~**Safebox**~~ | — | 32 | **Built, Phase 18.** 45 slots sharing `ItemGrid` with the bag; deposits gated on the Storage Keeper |
 | **Emotions** | `B` | 21 | L7 |
 | **Belt / Costume** | — | 31/34 | L6, L5 |
 | **Alchemy / Pet** | `O` / `P` | 9/8 | L3, L4 |
 | **Group search / Events / Cards / Combat Zone** | `SHIFT+J` / `CTRL+E` / `J` | 12/6/40/13 | L8, V8 |
 | **Titles / Relics / Bonuses** | — | 17/18/19 | L8 — and `alignment` has nowhere to go without 14/17 |
-| **System menu** | `ESC` | — | **Missing, and it is the first menu a player opens** |
+| ~~**System menu**~~ | `ESC` | — | **Built, Phase 18.** Resume, settings (inert), log out |
 | **Private message** | `SHIFT+ENTER` | — | N1 — whisper works on the wire, has no window |
 
 ### 6.4 Keybinds
@@ -690,15 +744,15 @@ Fourteen, up from nine.
 |---|---|---|---|
 | `C` `I` `M` `L` | Character, Inventory, Map, Chat log | same | match |
 | `N` | Quests | Quests | **now real** — Phase 9 |
-| `V` | Skill tab | Skills | **still a placeholder**, though skills exist |
+| `V` | Skill tab | Skills | opens the Abilities tab, which is **real** — job trees, points, level and mastery. A separate window 20 is deliberately not built (Phase 18) |
 | `B` | Emotions | Emotions | placeholder (L7) |
 | `U` | — | Equipment | ours, from the separate equipment window |
-| `ESC` | System menu | — | **missing** |
+| `ESC` | System menu | System menu | **now real** — Phase 18 |
 | `SHIFT+M` | Toggle minimap | — | missing |
 | `SHIFT+1..4` | Quickslot pages | — | missing; the pages exist, the binding does not |
 | `CTRL+leftclick` | Item to quickslot | — | missing |
 | `SHIFT+ENTER` | PM window | — | missing (N1) |
-| `ALT+G` / `ALT+M` | Guild, Community | — | missing (N5, N8) |
+| `ALT+G` / `ALT+M` | Guild, Community | Guild, Community | **now real** — Phase 18 |
 | `P` `O` `K` `J` | Pet, Alchemy, Auto-Hunt, Cards | — | missing |
 | `CTRL+1-9` | Free emotions | — | missing |
 | `SHIFT+J` / `CTRL+E` | Group search, Events | — | missing |

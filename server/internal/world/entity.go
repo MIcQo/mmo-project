@@ -62,6 +62,13 @@ const (
 	StorageSlots = 45
 )
 
+// gamedata bounds an item's width at load time so that an unplaceable item is
+// a boot failure rather than a drop that silently never lands. It cannot import
+// db for the real column count, so it carries its own copy; this package
+// imports both, and this array index is 0 only while they agree. If they ever
+// diverge, world stops compiling rather than shipping a bound that is a guess.
+var _ = [1]struct{}{}[db.InventoryCols-gamedata.MaxItemWidth]
+
 // makeEntityID masks both halves. Without the generation mask, a slot recycled
 // more than 4096 times would overflow into the index bits and produce an ID
 // that resolves to a *different* slot.
@@ -151,7 +158,12 @@ type Entity struct {
 	equipment      [10]*InventoryEntry
 	inventory      []InventoryEntry
 	storage        []InventoryEntry
-	gridOcc        [4][9][5]int64
+	// Four inventory pages plus one for the safebox, which is the same 9x5
+	// shape. Giving storage a page rather than its own array is what lets
+	// CanFitItem, MarkGrid and ClearGrid be the single implementation of the
+	// rectangle for both windows -- a second copy is how the safebox would
+	// drift back into accepting placements the bag refuses.
+	gridOcc        [5][9][5]int64
 	lastSaveAt     time.Time
 	invisibleUntil time.Time
 
@@ -542,9 +554,42 @@ func PageRowColToSlot(page, row, col int) int {
 	return page*db.SlotsPerPage + row*db.InventoryCols + col
 }
 
-// CanFitItem returns true if an item of the given width and height can be placed starting at slot.
+// storagePage is the gridOcc page the safebox occupies, immediately after the
+// four inventory pages.
+const storagePage = db.InventoryPages
+
+// gridPageFor maps a wire window and slot to a page in gridOcc and the slot's
+// offset within it, or reports false for a window that has no grid. Equipment
+// is a paper doll with named slots and no geometry, so it has none.
+func gridPageFor(window, slot int) (page, local int, ok bool) {
+	switch window {
+	case db.WindowInventory:
+		if slot < 0 || slot >= db.TotalInventorySlots {
+			return 0, 0, false
+		}
+		return slot / db.SlotsPerPage, slot % db.SlotsPerPage, true
+	case db.WindowStorage:
+		if slot < 0 || slot >= StorageSlots {
+			return 0, 0, false
+		}
+		return storagePage, slot, true
+	}
+	return 0, 0, false
+}
+
+// CanFitItem returns true if an item of the given width and height can be placed
+// starting at slot in the inventory.
 func (e *Entity) CanFitItem(slot int, width int, height int, ignoreInstID int64) bool {
-	if slot < 0 || slot >= db.TotalInventorySlots {
+	return e.CanFitItemIn(db.WindowInventory, slot, width, height, ignoreInstID)
+}
+
+// CanFitItemIn is CanFitItem against a named window. The safebox is graded by
+// the same rectangle as the bag: without this a 2x3 item sits at storage slot
+// 44 and hangs off the page, a placement the identical item is refused three
+// slots away in the inventory.
+func (e *Entity) CanFitItemIn(window int, slot int, width int, height int, ignoreInstID int64) bool {
+	page, local, ok := gridPageFor(window, slot)
+	if !ok {
 		return false
 	}
 	if width <= 0 {
@@ -553,7 +598,7 @@ func (e *Entity) CanFitItem(slot int, width int, height int, ignoreInstID int64)
 	if height <= 0 {
 		height = 1
 	}
-	page, row, col := SlotToPageRowCol(slot)
+	row, col := local/db.InventoryCols, local%db.InventoryCols
 	if col+width > db.InventoryCols {
 		return false // Hangs off the right edge of the page
 	}
@@ -571,44 +616,64 @@ func (e *Entity) CanFitItem(slot int, width int, height int, ignoreInstID int64)
 	return true
 }
 
-// FindFreeSlot finds the first linear slot index that can fit an item of given width and height.
+// FindFreeSlot finds the first linear slot index in the inventory that can fit
+// an item of given width and height.
 func (e *Entity) FindFreeSlot(width int, height int) (int, bool) {
-	if width <= 0 {
-		width = 1
+	return e.FindFreeSlotIn(db.WindowInventory, width, height)
+}
+
+// FindFreeSlotIn is FindFreeSlot against a named window.
+func (e *Entity) FindFreeSlotIn(window int, width int, height int) (int, bool) {
+	limit := db.TotalInventorySlots
+	if window == db.WindowStorage {
+		limit = StorageSlots
 	}
-	if height <= 0 {
-		height = 1
-	}
-	for slot := 0; slot < db.TotalInventorySlots; slot++ {
-		if e.CanFitItem(slot, width, height, 0) {
+	for slot := 0; slot < limit; slot++ {
+		if e.CanFitItemIn(window, slot, width, height, 0) {
 			return slot, true
 		}
 	}
 	return -1, false
 }
 
-// MarkGrid fills gridOcc for an item with the given instance ID across its 2D bounding box.
+// MarkGrid fills gridOcc for an inventory item with the given instance ID
+// across its 2D bounding box.
 func (e *Entity) MarkGrid(slot int, width int, height int, instID int64) {
-	if slot < 0 || slot >= db.TotalInventorySlots {
-		return
-	}
-	if width <= 0 {
-		width = 1
-	}
-	if height <= 0 {
-		height = 1
-	}
-	page, row, col := SlotToPageRowCol(slot)
-	for r := row; r < row+height && r < db.InventoryRows; r++ {
-		for c := col; c < col+width && c < db.InventoryCols; c++ {
-			e.gridOcc[page][r][c] = instID
-		}
+	e.MarkGridIn(db.WindowInventory, slot, width, height, instID)
+}
+
+// MarkGridIn is MarkGrid against a named window.
+func (e *Entity) MarkGridIn(window int, slot int, width int, height int, instID int64) {
+	e.paintGrid(window, slot, width, height, instID)
+}
+
+// ClearGrid frees the 2D grid cells occupied by an inventory item at slot.
+func (e *Entity) ClearGrid(slot int, width int, height int) {
+	e.ClearGridIn(db.WindowInventory, slot, width, height)
+}
+
+// ClearGridIn is ClearGrid against a named window.
+func (e *Entity) ClearGridIn(window int, slot int, width int, height int) {
+	e.paintGrid(window, slot, width, height, 0)
+}
+
+// ResetInventoryGrid zeroes the four inventory pages and leaves the safebox
+// page alone. A caller that rebuilds only the bag -- onTradeApply is the one --
+// must not take the safebox's occupancy with it: the storage entries survive
+// the rebuild, so their cells have to as well, or the next deposit is graded
+// against a grid that believes the safebox is empty.
+func (e *Entity) ResetInventoryGrid() {
+	for page := 0; page < db.InventoryPages; page++ {
+		e.gridOcc[page] = [9][5]int64{}
 	}
 }
 
-// ClearGrid frees the 2D grid cells occupied by an item starting at slot.
-func (e *Entity) ClearGrid(slot int, width int, height int) {
-	if slot < 0 || slot >= db.TotalInventorySlots {
+// paintGrid writes one value across an item's rectangle. Marking and clearing
+// differ only in that value, and writing them as one function is what keeps a
+// clear from ever covering a different set of cells than the mark it undoes.
+func (e *Entity) paintGrid(window int, slot int, width int, height int, value int64) {
+	page, local, ok := gridPageFor(window, slot)
+	if !ok {
 		return
 	}
 	if width <= 0 {
@@ -617,10 +682,10 @@ func (e *Entity) ClearGrid(slot int, width int, height int) {
 	if height <= 0 {
 		height = 1
 	}
-	page, row, col := SlotToPageRowCol(slot)
+	row, col := local/db.InventoryCols, local%db.InventoryCols
 	for r := row; r < row+height && r < db.InventoryRows; r++ {
 		for c := col; c < col+width && c < db.InventoryCols; c++ {
-			e.gridOcc[page][r][c] = 0
+			e.gridOcc[page][r][c] = value
 		}
 	}
 }

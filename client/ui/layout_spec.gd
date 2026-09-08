@@ -119,7 +119,14 @@ static var ELEMENTS := {
 	"party_frame": {"path": "Root/PartyFrame", "wiki": "2", "size": Vector2(160, 200)},
 	"quest_dialog": {"window": true, "title": "Quest", "size": Vector2(320, 240), "at": Vector2(400, 200)},
 	"quest": {"window": true, "title": "Quest Log", "wiki": "22", "size": Vector2(280, 320), "at": Vector2(400, 200)},
-	"safebox": {"window": true, "title": "Safebox", "wiki": "32", "size": Vector2(176, 350), "at": Vector2(400, 200)},
+	# One inventory page: 5 wide, 9 deep. `panel_slots` says to count the Panels
+	# under Body rather than nodes named "Slot", because ItemGrid builds its
+	# cells in code and does not name them.
+	"safebox": {
+		"window": true, "title": "Safebox", "wiki": "32",
+		"size": Vector2(176, 350), "at": Vector2(400, 200),
+		"slots": 45, "panel_slots": true,
+	},
 	"guild": {"window": true, "title": "Guild", "wiki": "5", "size": Vector2(240, 280), "at": Vector2(400, 200)},
 	"community": {"window": true, "title": "Community", "wiki": "37", "size": Vector2(200, 260), "at": Vector2(400, 200)},
 	"system_menu": {"window": true, "title": "System", "size": Vector2(140, 180), "at": Vector2(570, 270)},

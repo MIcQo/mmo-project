@@ -100,6 +100,16 @@ var _hud: CanvasLayer = null
 var _sfx: Node = null
 var _inventory := {}          # slot -> item dict
 var _equipment := {}          # slot -> item dict
+# The safebox. Its slots are numbered from 0 like the inventory's, so keeping
+# them in the same dictionary would have storage slot 3 silently evict bag slot
+# 3. They are separate windows on the wire and separate dictionaries here.
+var _storage := {}            # slot -> item dict
+
+# db.TotalInventorySlots (4 pages of 45) and world.StorageSlots (one page).
+# Used only to bound a search for a free destination slot; the server checks
+# the real bounds and refuses anything past them.
+const INVENTORY_SLOTS := 180
+const STORAGE_SLOTS := 45
 var _gold: int = 0
 # The debug overlay starts hidden. It was on by default when the world was a
 # grey plane and a few labels; over terrain and a real HUD it is chrome in front
@@ -659,6 +669,13 @@ func _process(delta: float) -> void:
 	if _hud != null:
 		_hud.damage_numbers().tick(delta, _camera)
 
+	# Every window hotkey is a bare letter, so none of them may fire while a
+	# text field has the keyboard. Only the polled keys need this guard: ESC,
+	# ALT+G and ALT+M go through _unhandled_input, which a focused LineEdit
+	# already shields by consuming the event first.
+	if _typing():
+		return
+
 	if Input.is_action_just_pressed("toggle_debug"):
 		_debug_visible = not _debug_visible
 		if _hud != null:
@@ -702,15 +719,36 @@ func _effective_move_speed() -> float:
 	return base
 
 
+# _typing reports whether a text field owns the keyboard.
+#
+# Every game key is a plain letter -- WASD walks, X loots, I opens the bag --
+# so without this, typing a friend's name into the community window walks the
+# character across the map and opens four windows on the way. `Input.is_action`
+# reads the raw device and knows nothing about focus, which is why the check has
+# to be here rather than in the input map.
+#
+# It gates movement, action keys and hotkeys alike. Chat has had the same hole
+# since its input line was enabled.
+func _typing() -> bool:
+	var focus := get_viewport().gui_get_focus_owner()
+	return focus is LineEdit or focus is TextEdit
+
+
 func _predict_local_movement(delta: float) -> void:
 	if _local == null or _local.hp <= 0:
 		return
-
 	# Input is interpreted in the camera's yaw frame, not world axes: pressing W
 	# walks away from the camera whichever way it is facing. This is the part
 	# that makes the orbit camera feel right.
-	var strafe := Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
-	var advance := Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
+	#
+	# While a text field has focus the keyboard reads as neutral, which drops
+	# through to the else branch below: a click-to-walk already in flight keeps
+	# running, so opening a chat line does not stop the character mid-stride.
+	var strafe := 0.0
+	var advance := 0.0
+	if not _typing():
+		strafe = Input.get_action_strength("move_right") - Input.get_action_strength("move_left")
+		advance = Input.get_action_strength("move_forward") - Input.get_action_strength("move_back")
 
 	var direction: Vector2 = _rig.right2d() * strafe + _rig.forward2d() * advance
 	if direction.length_squared() > 0.0:
@@ -790,6 +828,9 @@ func _steer_to_cursor() -> void:
 
 
 func _handle_action_keys() -> void:
+	# Space is attack and X is loot; both are characters a player may be typing.
+	if _typing():
+		return
 	if Input.is_action_pressed("attack"):
 		_attack_current_target(Input.is_action_just_pressed("attack"))
 	elif _mouse_attacking:
@@ -1205,6 +1246,7 @@ func _on_ground_item_removed(ground_id: int) -> void:
 func _on_inventory(slots: Array) -> void:
 	_inventory.clear()
 	_equipment.clear()
+	_storage.clear()
 	for s in slots:
 		var item_data := {
 			"instance_id": s.instance_id,
@@ -1212,32 +1254,40 @@ func _on_inventory(slots: Array) -> void:
 			"name": s.name,
 			"count": s.count,
 			"refine_level": s.refine_level,
+			"width": s.width,
 			"height": s.height,
 			"window": s.window,
 			"slot": s.slot,
 		}
-		if s.window == Packets.WINDOW_TYPE_EQUIPMENT:
-			_equipment[s.slot] = item_data
-		else:
-			_inventory[s.slot] = item_data
+		_bag_for(s.window)[s.slot] = item_data
 	_refresh_inventory()
 
 
+# _bag_for maps a wire window id to the dictionary that holds it. Equipment,
+# inventory and safebox all number their slots from zero, so the window is the
+# only thing that tells them apart.
+func _bag_for(window: int) -> Dictionary:
+	match window:
+		Packets.WINDOW_TYPE_EQUIPMENT: return _equipment
+		Packets.WINDOW_TYPE_STORAGE: return _storage
+	return _inventory
+
+
 func _on_item_added(pkt) -> void:
+	# width and height ride on ItemAdd. Defaulting them to 1 here would draw a
+	# 2x3 shield as a single cell until something else resent the whole bag.
 	var item_data := {
 		"instance_id": pkt.instance_id,
 		"vnum": pkt.vnum,
 		"name": pkt.name,
 		"count": pkt.count,
-		"refine_level": 0,
-		"height": 1,
+		"refine_level": pkt.refine_level if "refine_level" in pkt else 0,
+		"width": pkt.width if "width" in pkt else 1,
+		"height": pkt.height if "height" in pkt else 1,
 		"window": pkt.window if "window" in pkt else 0,
 		"slot": pkt.slot,
 	}
-	if item_data["window"] == Packets.WINDOW_TYPE_EQUIPMENT:
-		_equipment[pkt.slot] = item_data
-	else:
-		_inventory[pkt.slot] = item_data
+	_bag_for(item_data["window"])[pkt.slot] = item_data
 	_refresh_inventory()
 	if _sfx != null:
 		_sfx.play_pickup()
@@ -1245,10 +1295,7 @@ func _on_item_added(pkt) -> void:
 
 
 func _on_item_removed(window: int, slot: int) -> void:
-	if window == Packets.WINDOW_TYPE_EQUIPMENT:
-		_equipment.erase(slot)
-	else:
-		_inventory.erase(slot)
+	_bag_for(window).erase(slot)
 	_refresh_inventory()
 
 
@@ -1408,8 +1455,11 @@ func _on_guild_invite_received(guild_id: int, guild_name: String, inviter_name: 
 	Net.send_guild_invite_response(guild_id, true)
 
 
-func _on_guild_info_received(_guild_id: int, guild_name: String, level: int, _master_id: int, members: Array) -> void:
-	_log("Guild '%s' (Lv %d): %d members" % [guild_name, level, members.size()], "Guild")
+func _on_guild_info_received(guild_id: int, guild_name: String, level: int, master_id: int, members: Array) -> void:
+	if _hud != null:
+		_hud.set_guild_info(guild_id, guild_name, level, master_id, members)
+	if guild_id != 0:
+		_log("Guild '%s' (Lv %d): %d members" % [guild_name, level, members.size()], "Guild")
 
 
 func _on_open_private_shop_result(ok: bool, reason: String) -> void:
@@ -1532,6 +1582,21 @@ func _build_hud() -> void:
 		Net.send_select_job(job)
 	)
 	_hud.skill_use_requested.connect(_on_hud_skill_use_requested)
+	_hud.storage_deposit_requested.connect(_on_storage_deposit_requested)
+	_hud.storage_withdraw_requested.connect(_on_storage_withdraw_requested)
+	_hud.storage_move_requested.connect(func(src: int, dst: int):
+		Net.send_move_item(Packets.WINDOW_TYPE_STORAGE, src, Packets.WINDOW_TYPE_STORAGE, dst)
+	)
+	_hud.guild_info_requested.connect(func(): Net.send_guild_request_info())
+	_hud.guild_leave_requested.connect(func(): Net.send_guild_leave())
+	_hud.friend_add_requested.connect(func(n: String): Net.send_friend_add(n))
+	_hud.friend_remove_requested.connect(func(n: String): Net.send_friend_remove(n))
+	_hud.block_add_requested.connect(func(n: String): Net.send_block_add(n))
+	_hud.block_remove_requested.connect(func(n: String): Net.send_block_remove(n))
+	_hud.logout_requested.connect(func():
+		Net.disconnect_from_server()
+		get_tree().change_scene_to_file("res://scenes/Main.tscn")
+	)
 	_hud.set_debug_visible(_debug_visible)
 	var ch: int = int(enter_packet.channel) if enter_packet.channel != 0 else 1
 	_hud.set_server("CH%d map %d" % [ch, enter_packet.map_id])
@@ -1571,6 +1636,7 @@ func _refresh_inventory() -> void:
 	if _hud != null:
 		_hud.set_inventory(_inventory)
 		_hud.set_equipment(_equipment)
+		_hud.set_storage(_storage)
 
 
 func _update_target_label() -> void:
@@ -1814,6 +1880,35 @@ func _on_mount_updated(entity_id: int, mounted: bool, horse_level: int) -> void:
 		view = _entities.get(entity_id)
 	if view != null and view.has_method("set_mounted"):
 		view.set_mounted(mounted, horse_level)
+
+
+# Deposit and withdraw are ordinary MoveItem packets across windows 0 and 2.
+# The destination slot has to be named, so the client picks the first one the
+# item fits in, using ItemGrid.first_free_slot -- the same scan the server's
+# FindFreeSlot does. When the two disagree the server refuses and says so;
+# nothing here is authority.
+func _on_storage_deposit_requested(inventory_slot: int, item: Dictionary) -> void:
+	var dst := ItemGrid.first_free_slot(
+		_storage,
+		int(item.get("width", 1)), int(item.get("height", 1)),
+		STORAGE_SLOTS, LayoutSpec.INVENTORY_ROWS)
+	if dst < 0:
+		_log("The safebox has no room for that.", "Info")
+		return
+	Net.send_move_item(Packets.WINDOW_TYPE_INVENTORY, inventory_slot,
+		Packets.WINDOW_TYPE_STORAGE, dst)
+
+
+func _on_storage_withdraw_requested(storage_slot: int, item: Dictionary) -> void:
+	var dst := ItemGrid.first_free_slot(
+		_inventory,
+		int(item.get("width", 1)), int(item.get("height", 1)),
+		INVENTORY_SLOTS, LayoutSpec.INVENTORY_ROWS)
+	if dst < 0:
+		_log("Your inventory has no room for that.", "Info")
+		return
+	Net.send_move_item(Packets.WINDOW_TYPE_STORAGE, storage_slot,
+		Packets.WINDOW_TYPE_INVENTORY, dst)
 
 
 func _on_friend_list_received(friends: Array) -> void:

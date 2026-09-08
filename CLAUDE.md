@@ -141,6 +141,21 @@ already fallen behind the mob schema once. `quests.yaml`, `skills.yaml` and
 `dungeons.yaml` are not covered by any of them yet — read
 `gamedata.Set.validate()` first.
 
+## The inventory grid has two halves
+
+`schema/packets.yaml` carries `width` beside `height` on `InvSlot` and
+`ItemAdd`, and both sides compute the rectangle an item occupies: the server in
+`world.Entity.MarkGrid` / `CanFitItem`, the client in `ItemGrid.covered_cells`
+(`client/scripts/ui/ItemGrid.gd`, shared by the bag and the safebox). A Go test
+proves only the server's half. `smoke_test._check_item_grid` asserts the
+client's against the same literals, because a disagreement draws a free cell the
+server refuses and nothing anywhere reports it.
+
+Three `InvSlot` senders exist — the login `Inventory`, `resendInventory`, and
+the per-item `ItemAdd` sites. Two of them shipped without setting `Width`. When
+adding a field to `InvSlot`, grep for **every** `protocol.InvSlot{` literal; the
+compiler will not tell you, because a missing field is the zero value.
+
 ## Scope
 
 Skills, quests, guilds, trade, party, chat, NPC shops, an equip UI, Lua

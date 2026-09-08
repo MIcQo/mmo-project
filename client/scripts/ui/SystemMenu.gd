@@ -1,11 +1,11 @@
 # ESC / system menu: return to game, settings, log out.
-extends Control
+extends GameWindow
 
 signal resume_requested()
 signal logout_requested()
 
 
-func _ready() -> void:
+func _window_ready() -> void:
 	for btn in [$Body/Box/Resume, $Body/Box/Settings, $Body/Box/Logout]:
 		btn.focus_mode = Control.FOCUS_NONE
 	$Body/Box/Resume.pressed.connect(func():
