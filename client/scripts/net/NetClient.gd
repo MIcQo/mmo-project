@@ -74,6 +74,8 @@ signal quest_list_received(quests: Array)
 signal quest_updated(quest_id: int, state: int, progress: int, target_count: int)
 signal quest_dialog_received(pkt)
 signal mount_updated(entity_id: int, mounted: bool, horse_level: int)
+signal friend_list_received(friends: Array)
+signal block_list_received(blocks: Array)
 
 
 # Emitted once the whole collision grid has arrived and inflated. Nothing has
@@ -411,6 +413,16 @@ func _dispatch(op: int, payload: PackedByteArray) -> void:
 			quest_dialog_received.emit(pkt)
 		Packets.OP_MOUNT_UPDATE:
 			mount_updated.emit(pkt.entity_id, pkt.mounted, pkt.horse_level)
+		Packets.OP_FRIEND_LIST:
+			var names: Array = []
+			for entry in pkt.friends:
+				names.append(entry.name)
+			friend_list_received.emit(names)
+		Packets.OP_BLOCK_LIST:
+			var names: Array = []
+			for entry in pkt.blocks:
+				names.append(entry.name)
+			block_list_received.emit(names)
 		Packets.OP_PONG:
 			rtt_ms = Time.get_ticks_msec() - pkt.client_time
 			latency_updated.emit(rtt_ms)
@@ -731,3 +743,32 @@ func send_quest_action(quest_id: int, action: int) -> void:
 func send_mount_toggle() -> void:
 	send(Packets.MountToggle.new())
 
+
+# ---------------------------------------------------------------- Phase 18: community
+
+func send_friend_add(target_name: String) -> void:
+	var pkt := Packets.FriendAdd.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_friend_remove(target_name: String) -> void:
+	var pkt := Packets.FriendRemove.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_block_add(target_name: String) -> void:
+	var pkt := Packets.BlockAdd.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_block_remove(target_name: String) -> void:
+	var pkt := Packets.BlockRemove.new()
+	pkt.target_name = target_name
+	send(pkt)
+
+
+func send_guild_request_info() -> void:
+	send(Packets.GuildRequestInfo.new())

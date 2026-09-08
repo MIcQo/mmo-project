@@ -532,6 +532,25 @@ func _check_layout_spec(hud) -> Array[String]:
 			continue
 		found.append_array(_check_counts(name, node, spec))
 
+	# Reverse check: every GameWindow child of _windows must be in the spec.
+	var spec_windows := {}
+	for _n in LayoutSpec.ELEMENTS:
+		if LayoutSpec.ELEMENTS[_n].get("window", false):
+			spec_windows[_n] = true
+	var windows_node := hud.get_node_or_null("Root/Windows")
+	if windows_node != null:
+		for child in windows_node.get_children():
+			if child is GameWindow:
+				var wname := child.window_title
+				# Match by title since GameWindow children don't store their spec key.
+				var matched := false
+				for _sn in spec_windows:
+					if LayoutSpec.ELEMENTS[_sn].title == wname:
+						matched = true
+						break
+				if not matched:
+					found.append("spec: GameWindow titled '%s' exists in _windows but has no spec entry" % wname)
+
 	return found
 
 

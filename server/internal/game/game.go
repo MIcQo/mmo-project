@@ -316,6 +316,18 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 	case *protocol.ClosePrivateShop:
 		s.forward(c, sess, world.CmdClosePrivateShop{ConnID: c.ID})
 
+	// Phase 18: Community & Guild Request
+	case *protocol.FriendAdd:
+		s.social.HandleFriendAdd(c, sess, pkt)
+	case *protocol.FriendRemove:
+		s.social.HandleFriendRemove(c, sess, pkt)
+	case *protocol.BlockAdd:
+		s.social.HandleBlockAdd(c, sess, pkt)
+	case *protocol.BlockRemove:
+		s.social.HandleBlockRemove(c, sess, pkt)
+	case *protocol.GuildRequestInfo:
+		s.social.HandleGuildRequestInfo(c, sess)
+
 	// Phase 8: PvP & Empires
 	case *protocol.SetPKMode:
 		s.forward(c, sess, world.CmdSetPKMode{
@@ -668,6 +680,18 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		return
 	}
 
+	friends, err := db.GetFriends(s.ctx, s.pool, ch.ID)
+	if err != nil {
+		slog.Error("load friends", "char", ch.ID, "err", err)
+		friends = nil
+	}
+
+	blocks, err := db.GetBlocks(s.ctx, s.pool, ch.ID)
+	if err != nil {
+		slog.Error("load blocks", "char", ch.ID, "err", err)
+		blocks = nil
+	}
+
 	sess.phase = phaseInWorld
 	sess.charID = ch.ID
 	sess.mapID.Store(int64(z.MapID))
@@ -675,7 +699,7 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 	sess.channel.Store(int64(z.ChannelID))
 	_ = s.cache.MarkOnline(s.ctx, ch.ID)
 
-	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills, Quests: quests}) {
+	if !z.Submit(world.CmdEnter{Conn: c, Char: ch, Inv: inv, Skills: skills, Quests: quests, Friends: friends, Blocks: blocks}) {
 		sess.phase = phaseAuthenticated
 		c.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})
 	} else if s.social != nil {

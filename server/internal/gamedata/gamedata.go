@@ -74,7 +74,9 @@ type Item struct {
 	Heal          int         `yaml:"heal"`
 	WeaponType    string      `yaml:"weapon_type"`
 	EquipSlot     string      `yaml:"equip_slot"`
+	Width         int         `yaml:"width"`
 	Height        int         `yaml:"height"`
+	MinLevel      int         `yaml:"min_level"`
 	BuyPrice      int         `yaml:"buy_price"`
 	SellPrice     int         `yaml:"sell_price"`
 	RefineVnum    int         `yaml:"refine_vnum"`
@@ -540,6 +542,12 @@ func Load(dir string) (*Set, error) {
 		set.NPCs[npcs[i].Vnum] = &npcs[i]
 	}
 	for i := range items {
+		if items[i].Width <= 0 {
+			items[i].Width = 1
+		}
+		if items[i].Height <= 0 {
+			items[i].Height = 1
+		}
 		if _, dup := set.Items[items[i].Vnum]; dup {
 			return nil, fmt.Errorf("items.yaml: duplicate vnum %d", items[i].Vnum)
 		}

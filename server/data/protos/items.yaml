@@ -69,6 +69,7 @@
   weapon_type: staff
   equip_slot: weapon
   height: 2
+  min_level: 15
   stackable: false
   attack_min: 4
   attack_max: 12
@@ -422,5 +423,17 @@
   stackable: true
   height: 1
   sell_price: 1000
+
+- vnum: 1201
+  name: Tower Shield
+  type: armor
+  equip_slot: shield
+  width: 2
+  height: 3
+  min_level: 40
+  stackable: false
+  defense: 45
+  buy_price: 50000
+  sell_price: 10000
 
 

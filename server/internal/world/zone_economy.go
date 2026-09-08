@@ -99,15 +99,23 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 			z.refuse(player, 37, "item cannot be equipped in that slot")
 			return
 		}
+		if srcProto.MinLevel > 0 && player.level < srcProto.MinLevel {
+			z.refuse(player, 42, fmt.Sprintf("requires level %d", srcProto.MinLevel))
+			return
+		}
 		// If destination already has an item, check if it can fit into srcSlot
 		if player.equipment[c.DstSlot] != nil && c.SrcWindow == db.WindowInventory {
 			dstEq := player.equipment[c.DstSlot]
 			dstProto := set.Items[dstEq.Vnum]
+			dstWidth := 1
+			if dstProto != nil && dstProto.Width > 0 {
+				dstWidth = dstProto.Width
+			}
 			dstHeight := 1
 			if dstProto != nil && dstProto.Height > 0 {
 				dstHeight = dstProto.Height
 			}
-			if !player.CanFitItem(c.SrcSlot, dstHeight, srcItem.InstanceID) {
+			if !player.CanFitItem(c.SrcSlot, dstWidth, dstHeight, srcItem.InstanceID) {
 				z.refuse(player, 39, "swapped item does not fit in inventory")
 				return
 			}
@@ -143,7 +151,7 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 		if c.SrcWindow == db.WindowInventory {
 			ignoredID = srcItem.InstanceID
 		}
-		if !player.CanFitItem(c.DstSlot, srcItem.Height, ignoredID) {
+		if !player.CanFitItem(c.DstSlot, srcItem.Width, srcItem.Height, ignoredID) {
 			z.refuse(player, 40, "item does not fit in that slot")
 			return
 		}
@@ -161,7 +169,7 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 				}
 			}
 			if dstStorageItem != nil {
-				if !player.CanFitItem(c.SrcSlot, dstStorageItem.Height, srcItem.InstanceID) {
+				if !player.CanFitItem(c.SrcSlot, dstStorageItem.Width, dstStorageItem.Height, srcItem.InstanceID) {
 					z.refuse(player, 40, "swapped storage item does not fit in inventory")
 					return
 				}
@@ -245,10 +253,10 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 
 	// Clear old grid cells
 	if r.SrcWindow == db.WindowInventory {
-		player.ClearGrid(r.SrcSlot, srcItem.Height)
+		player.ClearGrid(r.SrcSlot, srcItem.Width, srcItem.Height)
 	}
 	if r.DstWindow == db.WindowInventory && dstItem != nil {
-		player.ClearGrid(r.DstSlot, dstItem.Height)
+		player.ClearGrid(r.DstSlot, dstItem.Width, dstItem.Height)
 	}
 
 	// Apply swap / move
@@ -258,7 +266,7 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 		entryCopy.Window = db.WindowInventory
 		entryCopy.Slot = r.DstSlot
 		player.inventory = append(player.inventory, entryCopy)
-		player.MarkGrid(r.DstSlot, entryCopy.Height, entryCopy.InstanceID)
+		player.MarkGrid(r.DstSlot, entryCopy.Width, entryCopy.Height, entryCopy.InstanceID)
 	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowEquipment {
 		entryCopy := *srcItem
 		if srcIdx >= 0 {
@@ -271,15 +279,15 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 			dstCopy.Window = db.WindowInventory
 			dstCopy.Slot = r.SrcSlot
 			player.inventory = append(player.inventory, dstCopy)
-			player.MarkGrid(r.SrcSlot, dstCopy.Height, dstCopy.InstanceID)
+			player.MarkGrid(r.SrcSlot, dstCopy.Width, dstCopy.Height, dstCopy.InstanceID)
 		}
 		player.equipment[r.DstSlot] = &entryCopy
 	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowInventory {
 		srcItem.Slot = r.DstSlot
-		player.MarkGrid(r.DstSlot, srcItem.Height, srcItem.InstanceID)
+		player.MarkGrid(r.DstSlot, srcItem.Width, srcItem.Height, srcItem.InstanceID)
 		if dstItem != nil {
 			dstItem.Slot = r.SrcSlot
-			player.MarkGrid(r.SrcSlot, dstItem.Height, dstItem.InstanceID)
+			player.MarkGrid(r.SrcSlot, dstItem.Width, dstItem.Height, dstItem.InstanceID)
 		}
 	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowStorage {
 		entryCopy := *srcItem
@@ -296,7 +304,7 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 				player.storage = append(player.storage[:dstIdx], player.storage[dstIdx+1:]...)
 			}
 			player.inventory = append(player.inventory, dstCopy)
-			player.MarkGrid(r.SrcSlot, dstCopy.Height, dstCopy.InstanceID)
+			player.MarkGrid(r.SrcSlot, dstCopy.Width, dstCopy.Height, dstCopy.InstanceID)
 		}
 		player.storage = append(player.storage, entryCopy)
 	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowInventory {
@@ -316,7 +324,7 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 			player.storage = append(player.storage, dstCopy)
 		}
 		player.inventory = append(player.inventory, entryCopy)
-		player.MarkGrid(r.DstSlot, entryCopy.Height, entryCopy.InstanceID)
+		player.MarkGrid(r.DstSlot, entryCopy.Width, entryCopy.Height, entryCopy.InstanceID)
 	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowStorage {
 		srcItem.Slot = r.DstSlot
 		if dstItem != nil {
@@ -350,6 +358,7 @@ func (z *Zone) resendInventory(player *Entity) {
 			Count:       uint32(it.Count),
 			Name:        itemName(set, it.Vnum),
 			RefineLevel: uint8(it.RefineLevel),
+			Width:       uint8(it.Width),
 			Height:      uint8(it.Height),
 			Socket0:     uint32(it.Sockets[0]),
 			Socket1:     uint32(it.Sockets[1]),
@@ -378,6 +387,7 @@ func (z *Zone) resendInventory(player *Entity) {
 			Count:       uint32(eq.Count),
 			Name:        itemName(set, eq.Vnum),
 			RefineLevel: uint8(eq.RefineLevel),
+			Width:       uint8(eq.Width),
 			Height:      uint8(eq.Height),
 			Socket0:     uint32(eq.Sockets[0]),
 			Socket1:     uint32(eq.Sockets[1]),
@@ -554,11 +564,12 @@ func (z *Zone) onUseItem(c CmdUseItem) {
 				Vnum:       uint32(it.Vnum),
 				Count:      uint32(it.Count),
 				Name:       proto.Name,
+				Width:      uint8(it.Width),
 				Height:     uint8(it.Height),
 			})
 		}
 	} else {
-		player.ClearGrid(c.Slot, it.Height)
+		player.ClearGrid(c.Slot, it.Width, it.Height)
 		if itIdx >= 0 {
 			player.inventory = append(player.inventory[:itIdx], player.inventory[itIdx+1:]...)
 		}
@@ -709,12 +720,16 @@ func (z *Zone) onShopBuy(c CmdShopBuy) {
 		return
 	}
 
+	width := 1
+	if proto.Width > 0 {
+		width = proto.Width
+	}
 	height := 1
 	if proto.Height > 0 {
 		height = proto.Height
 	}
 
-	targetSlot, fit := player.FindFreeSlot(height)
+	targetSlot, fit := player.FindFreeSlot(width, height)
 	if !fit {
 		z.refuse(player, 64, "inventory is full")
 		return
@@ -742,6 +757,10 @@ func (z *Zone) onShopBuyCommitted(r persist.ShopBuyResult) {
 	player.gold = r.RemainGold
 	set := z.data.Current()
 	proto := set.Items[r.Item.Vnum]
+	width := 1
+	if proto != nil && proto.Width > 0 {
+		width = proto.Width
+	}
 	height := 1
 	if proto != nil && proto.Height > 0 {
 		height = proto.Height
@@ -754,10 +773,11 @@ func (z *Zone) onShopBuyCommitted(r persist.ShopBuyResult) {
 		Window:      r.Item.Window,
 		Slot:        r.Item.Slot,
 		RefineLevel: r.Item.RefineLevel,
+		Width:       width,
 		Height:      height,
 	}
 	player.inventory = append(player.inventory, entry)
-	player.MarkGrid(r.Item.Slot, height, r.Item.InstanceID)
+	player.MarkGrid(r.Item.Slot, width, height, r.Item.InstanceID)
 
 	if player.conn != nil {
 		player.conn.Send(&protocol.GoldUpdate{Gold: uint64(player.gold)})
@@ -769,6 +789,7 @@ func (z *Zone) onShopBuyCommitted(r persist.ShopBuyResult) {
 			Count:       uint32(r.Item.Count),
 			Name:        itemName(set, r.Item.Vnum),
 			RefineLevel: uint8(r.Item.RefineLevel),
+			Width:       uint8(width),
 			Height:      uint8(height),
 		})
 	}
@@ -846,7 +867,7 @@ func (z *Zone) onShopSellCommitted(r persist.ShopSellResult) {
 			if player.inventory[i].Count > r.Count {
 				player.inventory[i].Count -= r.Count
 			} else {
-				player.ClearGrid(r.Slot, player.inventory[i].Height)
+				player.ClearGrid(r.Slot, player.inventory[i].Width, player.inventory[i].Height)
 				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
 			}
 			break
@@ -1057,7 +1078,7 @@ func (z *Zone) onRefineCommitted(r persist.RefineResult) {
 		// Remove from inventory mirror
 		for i := range player.inventory {
 			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.Slot {
-				player.ClearGrid(r.Slot, player.inventory[i].Height)
+				player.ClearGrid(r.Slot, player.inventory[i].Width, player.inventory[i].Height)
 				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
 				break
 			}
@@ -1086,6 +1107,7 @@ func (z *Zone) onRefineCommitted(r persist.RefineResult) {
 						Count:       uint32(player.inventory[i].Count),
 						Name:        itemName(set, player.inventory[i].Vnum),
 						RefineLevel: uint8(r.Outcome.NewLevel),
+						Width:       uint8(player.inventory[i].Width),
 						Height:      uint8(player.inventory[i].Height),
 					})
 					player.conn.Send(&protocol.RefineResult{
@@ -1194,7 +1216,7 @@ func (z *Zone) onSocketCommitted(r persist.SocketResult) {
 	for i := range player.inventory {
 		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.StoneSlot {
 			if player.inventory[i].Count <= 1 {
-				player.ClearGrid(r.StoneSlot, player.inventory[i].Height)
+				player.ClearGrid(r.StoneSlot, player.inventory[i].Width, player.inventory[i].Height)
 				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
 			} else {
 				player.inventory[i].Count--

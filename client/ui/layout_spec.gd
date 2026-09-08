@@ -111,6 +111,18 @@ static var ELEMENTS := {
 		"window": true, "title": "World Map", "wiki": "7",
 		"size": Vector2(380, 420), "at": Vector2(440, 130),
 	},
+	"respawn": {"path": "Root/RespawnDialog", "size": Vector2(320, 160)},
+	"shop": {"window": true, "title": "Shop", "size": Vector2(200, 260), "at": Vector2(400, 200)},
+	"refine": {"window": true, "title": "Blacksmith Refinement", "size": Vector2(220, 180), "at": Vector2(400, 200)},
+	"teleport": {"window": true, "title": "Teleporter", "size": Vector2(220, 260), "at": Vector2(400, 200)},
+	"trade": {"window": true, "title": "Trade", "wiki": "3", "size": Vector2(360, 260), "at": Vector2(400, 200)},
+	"party_frame": {"path": "Root/PartyFrame", "wiki": "2", "size": Vector2(160, 200)},
+	"quest_dialog": {"window": true, "title": "Quest", "size": Vector2(320, 240), "at": Vector2(400, 200)},
+	"quest": {"window": true, "title": "Quest Log", "wiki": "22", "size": Vector2(280, 320), "at": Vector2(400, 200)},
+	"safebox": {"window": true, "title": "Safebox", "wiki": "32", "size": Vector2(176, 350), "at": Vector2(400, 200)},
+	"guild": {"window": true, "title": "Guild", "wiki": "5", "size": Vector2(240, 280), "at": Vector2(400, 200)},
+	"community": {"window": true, "title": "Community", "wiki": "37", "size": Vector2(200, 260), "at": Vector2(400, 200)},
+	"system_menu": {"window": true, "title": "System", "size": Vector2(140, 180), "at": Vector2(570, 270)},
 }
 
 

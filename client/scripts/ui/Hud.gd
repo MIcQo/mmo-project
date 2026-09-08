@@ -35,6 +35,10 @@ const TradeDialogScene := preload("res://scenes/ui/TradeDialog.tscn")
 const PartyFrameScene := preload("res://scenes/ui/PartyFrame.tscn")
 const QuestDialogScene := preload("res://scenes/ui/QuestDialog.tscn")
 const QuestWindowScene := preload("res://scenes/ui/QuestWindow.tscn")
+const StorageDialogScene := preload("res://scenes/ui/StorageDialog.tscn")
+const GuildWindowScene := preload("res://scenes/ui/GuildWindow.tscn")
+const CommunityDialogScene := preload("res://scenes/ui/CommunityDialog.tscn")
+const SystemMenuScene := preload("res://scenes/ui/SystemMenu.tscn")
 
 signal stat_allocated(stat: int)
 signal respawn_requested(type: int)
@@ -83,6 +87,10 @@ var _party_frame: Control = null
 var _big_map: GameWindow = null
 var _chat: GameWindow = null
 var _respawn_dialog: Control = null
+var _storage_dialog: GameWindow = null
+var _guild_window: GameWindow = null
+var _community_dialog: GameWindow = null
+var _system_menu: GameWindow = null
 
 var _bars := {}
 var _quickslot_buttons: Array = []
@@ -165,6 +173,13 @@ func _ready() -> void:
 	_respawn_dialog = RespawnDialogScene.instantiate()
 	_root.add_child(_respawn_dialog)
 	_respawn_dialog.respawn_requested.connect(func(type: int): respawn_requested.emit(type))
+
+	_storage_dialog = _add_window(StorageDialogScene)
+	_guild_window = _add_window(GuildWindowScene)
+	_guild_window.guild_leave_requested.connect(func(): pass)  # wired in World.gd
+	_guild_window.guild_info_requested.connect(func(): pass)   # wired in World.gd
+	_community_dialog = _add_window(CommunityDialogScene)
+	_system_menu = _add_window(SystemMenuScene)
 
 	# 16, 29, 38 of the reference's bottom-right cluster. The other two it shows
 	# there -- currency and community -- have no system behind them.
@@ -632,6 +647,13 @@ func window(name: String) -> GameWindow:
 		"trade": return _trade_dialog
 		"quest": return _quest_window
 		"quest_dialog": return _quest_dialog
+		"shop": return _shop_dialog
+		"refine": return _refine_dialog
+		"teleport": return _teleport_dialog
+		"safebox": return _storage_dialog
+		"guild": return _guild_window
+		"community": return _community_dialog
+		"system_menu": return _system_menu
 	return null
 
 
@@ -651,3 +673,36 @@ func set_server(text: String) -> void:
 
 func damage_numbers() -> Control:
 	return _damage_numbers
+
+
+func open_storage() -> void:
+	if _storage_dialog != null:
+		_storage_dialog.open_at(LayoutSpec.ELEMENTS["safebox"].at)
+
+
+func open_guild() -> void:
+	if _guild_window != null:
+		_guild_window.open_at(LayoutSpec.ELEMENTS["guild"].at)
+
+
+func open_community() -> void:
+	if _community_dialog != null:
+		_community_dialog.open_at(LayoutSpec.ELEMENTS["community"].at)
+
+
+func toggle_system_menu() -> void:
+	if _system_menu != null:
+		if _system_menu.visible:
+			_system_menu.close()
+		else:
+			_system_menu.open_at(LayoutSpec.ELEMENTS["system_menu"].at)
+
+
+func set_friend_list(names: Array) -> void:
+	if _community_dialog != null:
+		_community_dialog.set_friends(names)
+
+
+func set_block_list(names: Array) -> void:
+	if _community_dialog != null:
+		_community_dialog.set_blocks(names)

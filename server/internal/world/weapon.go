@@ -104,5 +104,6 @@ type InventoryEntry struct {
 	RefineLevel int
 	Sockets     [3]int
 	Attrs       [5]db.ItemAttr
+	Width       int
 	Height      int
 }

@@ -100,7 +100,10 @@ func (s *Server) performWarp(req world.WarpRequest) {
 	sess.zoneID.Store(int64(target.ID))
 	sess.channel.Store(int64(target.ChannelID))
 
-	if !target.Submit(world.CmdEnter{Conn: req.Conn, Char: req.Char, Inv: inv, Skills: skills}) {
+	friends, _ := db.GetFriends(s.ctx, s.pool, req.Char.ID)
+	blocks, _ := db.GetBlocks(s.ctx, s.pool, req.Char.ID)
+
+	if !target.Submit(world.CmdEnter{Conn: req.Conn, Char: req.Char, Inv: inv, Skills: skills, Friends: friends, Blocks: blocks}) {
 		slog.Error("warp: destination mailbox full", "warp", req.WarpID,
 			"map", req.TargetMap, "char", req.Char.Name)
 		req.Conn.Send(&protocol.ServerError{Code: 16, Message: "server is busy"})

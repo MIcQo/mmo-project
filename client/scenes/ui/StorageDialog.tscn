@@ -1,0 +1,29 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/StorageDialog.gd" id="1_storage"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="StorageDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(176, 350)
+offset_right = 176.0
+offset_bottom = 350.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_storage")
+window_title = "Safebox"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Safebox"
+horizontal_alignment = 1
+
+[node name="Slots" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "(slots go here)"

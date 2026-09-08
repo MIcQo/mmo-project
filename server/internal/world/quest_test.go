@@ -187,9 +187,10 @@ func TestQuestCompleteCommitted(t *testing.T) {
 		Count:      3,
 		Window:     db.WindowInventory,
 		Slot:       0,
+		Width:      1,
 		Height:     1,
 	})
-	p.MarkGrid(0, 1, 999)
+	p.MarkGrid(0, 1, 1, 999)
 
 	// Simulate committed completion of Quest 3 (Biologist Chaegirab's Study)
 	// Consumed 3x bone fragments, awarded 3000 gold, 1500 exp, blessing scroll 70001

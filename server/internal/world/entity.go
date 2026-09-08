@@ -193,6 +193,10 @@ type Entity struct {
 	stamina    int
 	maxStamina int
 
+	// --- community (Phase 18) ---
+	friends map[string]bool
+	blocks  map[string]bool
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32
@@ -538,62 +542,86 @@ func PageRowColToSlot(page, row, col int) int {
 	return page*db.SlotsPerPage + row*db.InventoryCols + col
 }
 
-// CanFitItem returns true if an item of the given height can be placed starting at slot.
-func (e *Entity) CanFitItem(slot int, height int, ignoreInstID int64) bool {
+// CanFitItem returns true if an item of the given width and height can be placed starting at slot.
+func (e *Entity) CanFitItem(slot int, width int, height int, ignoreInstID int64) bool {
 	if slot < 0 || slot >= db.TotalInventorySlots {
 		return false
+	}
+	if width <= 0 {
+		width = 1
 	}
 	if height <= 0 {
 		height = 1
 	}
 	page, row, col := SlotToPageRowCol(slot)
+	if col+width > db.InventoryCols {
+		return false // Hangs off the right edge of the page
+	}
 	if row+height > db.InventoryRows {
 		return false // Hangs off the bottom of the page
 	}
 	for r := row; r < row+height; r++ {
-		occ := e.gridOcc[page][r][col]
-		if occ != 0 && occ != ignoreInstID {
-			return false
+		for c := col; c < col+width; c++ {
+			occ := e.gridOcc[page][r][c]
+			if occ != 0 && occ != ignoreInstID {
+				return false
+			}
 		}
 	}
 	return true
 }
 
-// FindFreeSlot finds the first linear slot index that can fit an item of given height.
-func (e *Entity) FindFreeSlot(height int) (int, bool) {
+// FindFreeSlot finds the first linear slot index that can fit an item of given width and height.
+func (e *Entity) FindFreeSlot(width int, height int) (int, bool) {
+	if width <= 0 {
+		width = 1
+	}
+	if height <= 0 {
+		height = 1
+	}
 	for slot := 0; slot < db.TotalInventorySlots; slot++ {
-		if e.CanFitItem(slot, height, 0) {
+		if e.CanFitItem(slot, width, height, 0) {
 			return slot, true
 		}
 	}
 	return -1, false
 }
 
-// MarkGrid fills gridOcc for an item with the given instance ID.
-func (e *Entity) MarkGrid(slot int, height int, instID int64) {
+// MarkGrid fills gridOcc for an item with the given instance ID across its 2D bounding box.
+func (e *Entity) MarkGrid(slot int, width int, height int, instID int64) {
 	if slot < 0 || slot >= db.TotalInventorySlots {
 		return
+	}
+	if width <= 0 {
+		width = 1
 	}
 	if height <= 0 {
 		height = 1
 	}
 	page, row, col := SlotToPageRowCol(slot)
 	for r := row; r < row+height && r < db.InventoryRows; r++ {
-		e.gridOcc[page][r][col] = instID
+		for c := col; c < col+width && c < db.InventoryCols; c++ {
+			e.gridOcc[page][r][c] = instID
+		}
 	}
 }
 
-// ClearGrid frees the grid cells occupied by an item starting at slot.
-func (e *Entity) ClearGrid(slot int, height int) {
+// ClearGrid frees the 2D grid cells occupied by an item starting at slot.
+func (e *Entity) ClearGrid(slot int, width int, height int) {
 	if slot < 0 || slot >= db.TotalInventorySlots {
 		return
+	}
+	if width <= 0 {
+		width = 1
 	}
 	if height <= 0 {
 		height = 1
 	}
 	page, row, col := SlotToPageRowCol(slot)
 	for r := row; r < row+height && r < db.InventoryRows; r++ {
-		e.gridOcc[page][r][col] = 0
+		for c := col; c < col+width && c < db.InventoryCols; c++ {
+			e.gridOcc[page][r][c] = 0
+		}
 	}
 }
 

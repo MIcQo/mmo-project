@@ -153,6 +153,7 @@ structs:
     - {name: count, type: u32}
     - {name: name, type: string}
     - {name: refine_level, type: u8}
+    - {name: width, type: u8}
     - {name: height, type: u8}
     - {name: socket0, type: u32}
     - {name: socket1, type: u32}
@@ -224,7 +225,13 @@ structs:
     - {name: progress, type: u32}
     - {name: target_count, type: u32}
 
+  # Phase 18: Community structs
+  FriendEntry:
+    - {name: name, type: string}
+    - {name: online, type: bool}
 
+  BlockEntry:
+    - {name: name, type: string}
 
 packets:
   # ---------------- client -> server ----------------
@@ -419,6 +426,21 @@ packets:
       {name: command, type: string},
       {name: args, type: string}]}
 
+  # Phase 18: Community & Guild
+  - {name: FriendAdd, opcode: 0x0133, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: FriendRemove, opcode: 0x0134, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: BlockAdd, opcode: 0x0135, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: BlockRemove, opcode: 0x0136, dir: c2s, fields: [
+      {name: target_name, type: string}]}
+
+  - {name: GuildRequestInfo, opcode: 0x0137, dir: c2s, fields: []}
+
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -539,6 +561,7 @@ packets:
       {name: count, type: u32},
       {name: name, type: string},
       {name: refine_level, type: u8},
+      {name: width, type: u8},
       {name: height, type: u8},
       {name: socket0, type: u32},
       {name: socket1, type: u32},
@@ -816,4 +839,11 @@ packets:
   - {name: GMCommandResult, opcode: 0x023A, dir: s2c, fields: [
       {name: ok, type: bool},
       {name: message, type: string}]}
+
+  # Phase 18: Community
+  - {name: FriendList, opcode: 0x023B, dir: s2c, fields: [
+      {name: friends, array: FriendEntry}]}
+
+  - {name: BlockList, opcode: 0x023C, dir: s2c, fields: [
+      {name: blocks, array: BlockEntry}]}
 

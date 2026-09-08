@@ -208,6 +208,8 @@ func _ready() -> void:
 	Net.quest_updated.connect(_on_quest_updated)
 	Net.quest_dialog_received.connect(_on_quest_dialog_received)
 	Net.mount_updated.connect(_on_mount_updated)
+	Net.friend_list_received.connect(_on_friend_list_received)
+	Net.block_list_received.connect(_on_block_list_received)
 
 
 # ---------------------------------------------------------------- scene setup
@@ -951,6 +953,21 @@ func _unhandled_input(event: InputEvent) -> void:
 			Net.send_mount_toggle()
 			get_viewport().set_input_as_handled()
 			return
+		if ek.keycode == KEY_ESCAPE:
+			if _hud != null:
+				_hud.toggle_system_menu()
+			get_viewport().set_input_as_handled()
+			return
+		if ek.keycode == KEY_G and ek.alt_pressed:
+			if _hud != null:
+				_hud.open_guild()
+			get_viewport().set_input_as_handled()
+			return
+		if ek.keycode == KEY_M and ek.alt_pressed:
+			if _hud != null:
+				_hud.open_community()
+			get_viewport().set_input_as_handled()
+			return
 	if not (event is InputEventMouseButton):
 		return
 	var mb := event as InputEventMouseButton
@@ -1250,6 +1267,8 @@ func _on_npc_dialog(pkt) -> void:
 		_hud.open_refine()
 	elif pkt.dialog_type == Packets.NPC_TYPE_TELEPORTER:
 		_hud.open_teleport(pkt.npc_id, pkt.name, pkt.teleport_destinations)
+	elif pkt.dialog_type == Packets.NPC_TYPE_STORAGE:
+		_hud.open_storage()
 
 
 func _on_refine_result(pkt) -> void:
@@ -1796,3 +1815,12 @@ func _on_mount_updated(entity_id: int, mounted: bool, horse_level: int) -> void:
 	if view != null and view.has_method("set_mounted"):
 		view.set_mounted(mounted, horse_level)
 
+
+func _on_friend_list_received(friends: Array) -> void:
+	if _hud != null:
+		_hud.set_friend_list(friends)
+
+
+func _on_block_list_received(blocks: Array) -> void:
+	if _hud != null:
+		_hud.set_block_list(blocks)

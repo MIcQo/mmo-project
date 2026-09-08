@@ -103,11 +103,17 @@ func (z *Zone) onQuestAction(c CmdQuestAction) {
 		// If quest awards an item, verify inventory space
 		targetSlot := 0
 		if quest.RewardItemVnum > 0 && quest.RewardItemCount > 0 {
+			width := 1
 			height := 1
-			if p := set.Items[quest.RewardItemVnum]; p != nil && p.Height > 0 {
-				height = p.Height
+			if p := set.Items[quest.RewardItemVnum]; p != nil {
+				if p.Width > 0 {
+					width = p.Width
+				}
+				if p.Height > 0 {
+					height = p.Height
+				}
 			}
-			slot, canFit := player.FindFreeSlot(height)
+			slot, canFit := player.FindFreeSlot(width, height)
 			if !canFit {
 				z.refuse(player, 76, "inventory is full")
 				return
@@ -180,7 +186,7 @@ func (z *Zone) onCompleteQuestCommitted(r persist.CompleteQuestResult) {
 			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Vnum == r.ConsumVnum {
 				if player.inventory[i].Count <= remaining {
 					remaining -= player.inventory[i].Count
-					player.ClearGrid(player.inventory[i].Slot, player.inventory[i].Height)
+					player.ClearGrid(player.inventory[i].Slot, player.inventory[i].Width, player.inventory[i].Height)
 					player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
 					continue
 				} else {
@@ -214,11 +220,17 @@ func (z *Zone) onCompleteQuestCommitted(r persist.CompleteQuestResult) {
 		}, 0)
 	}
 
-	// Add reward item to inventory mirror
+	// Add reward item to memory mirror and mark grid
 	if r.RewardItem != nil {
+		width := 1
 		height := 1
-		if p := set.Items[r.RewardItem.Vnum]; p != nil && p.Height > 0 {
-			height = p.Height
+		if p := set.Items[r.RewardItem.Vnum]; p != nil {
+			if p.Width > 0 {
+				width = p.Width
+			}
+			if p.Height > 0 {
+				height = p.Height
+			}
 		}
 		player.inventory = append(player.inventory, InventoryEntry{
 			InstanceID:  r.RewardItem.InstanceID,
@@ -229,9 +241,10 @@ func (z *Zone) onCompleteQuestCommitted(r persist.CompleteQuestResult) {
 			RefineLevel: r.RewardItem.RefineLevel,
 			Sockets:     r.RewardItem.Sockets,
 			Attrs:       r.RewardItem.Attrs,
+			Width:       width,
 			Height:      height,
 		})
-		player.MarkGrid(r.RewardItem.Slot, height, r.RewardItem.InstanceID)
+		player.MarkGrid(r.RewardItem.Slot, width, height, r.RewardItem.InstanceID)
 	}
 
 	// Resend inventory and quest update

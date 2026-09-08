@@ -53,6 +53,11 @@ const OP_QUEST_ACTION := 0x012F
 const OP_MOUNT_TOGGLE := 0x0130
 const OP_TOKEN_LOGIN := 0x0131
 const OP_G_M_COMMAND := 0x0132
+const OP_FRIEND_ADD := 0x0133
+const OP_FRIEND_REMOVE := 0x0134
+const OP_BLOCK_ADD := 0x0135
+const OP_BLOCK_REMOVE := 0x0136
+const OP_GUILD_REQUEST_INFO := 0x0137
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -111,6 +116,8 @@ const OP_QUEST_UPDATE := 0x0237
 const OP_QUEST_DIALOG := 0x0238
 const OP_MOUNT_UPDATE := 0x0239
 const OP_G_M_COMMAND_RESULT := 0x023A
+const OP_FRIEND_LIST := 0x023B
+const OP_BLOCK_LIST := 0x023C
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -163,6 +170,11 @@ const OPCODE_NAME := {
 	0x0130: "MountToggle",
 	0x0131: "TokenLogin",
 	0x0132: "GMCommand",
+	0x0133: "FriendAdd",
+	0x0134: "FriendRemove",
+	0x0135: "BlockAdd",
+	0x0136: "BlockRemove",
+	0x0137: "GuildRequestInfo",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -221,6 +233,8 @@ const OPCODE_NAME := {
 	0x0238: "QuestDialog",
 	0x0239: "MountUpdate",
 	0x023A: "GMCommandResult",
+	0x023B: "FriendList",
+	0x023C: "BlockList",
 }
 
 # RespawnType
@@ -643,6 +657,15 @@ static func _get_bytes(r: StreamPeerBuffer) -> PackedByteArray:
 		return PackedByteArray()
 	return res[1] as PackedByteArray
 
+class BlockEntry extends RefCounted:
+	var name: String = ""
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		name = Packets._get_string(r)
+
 class CharSummary extends RefCounted:
 	var id: int = 0
 	var name: String = ""
@@ -679,6 +702,18 @@ class CharSummary extends RefCounted:
 		empire = r.get_u8()
 		alignment = r.get_32()
 
+class FriendEntry extends RefCounted:
+	var name: String = ""
+	var online: bool = false
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, name)
+		w.put_u8(1 if online else 0)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		name = Packets._get_string(r)
+		online = r.get_u8() != 0
+
 class GuildMemberInfo extends RefCounted:
 	var char_id: int = 0
 	var name: String = ""
@@ -708,6 +743,7 @@ class InvSlot extends RefCounted:
 	var count: int = 0
 	var name: String = ""
 	var refine_level: int = 0
+	var width: int = 0
 	var height: int = 0
 	var socket0: int = 0
 	var socket1: int = 0
@@ -731,6 +767,7 @@ class InvSlot extends RefCounted:
 		w.put_u32(count)
 		Packets._put_string(w, name)
 		w.put_u8(refine_level)
+		w.put_u8(width)
 		w.put_u8(height)
 		w.put_u32(socket0)
 		w.put_u32(socket1)
@@ -754,6 +791,7 @@ class InvSlot extends RefCounted:
 		count = r.get_u32()
 		name = Packets._get_string(r)
 		refine_level = r.get_u8()
+		width = r.get_u8()
 		height = r.get_u8()
 		socket0 = r.get_u32()
 		socket1 = r.get_u32()
@@ -1672,6 +1710,71 @@ class GMCommand extends RefCounted:
 		command = Packets._get_string(r)
 		args = Packets._get_string(r)
 
+class FriendAdd extends RefCounted:
+	const OPCODE := 0x0133
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class FriendRemove extends RefCounted:
+	const OPCODE := 0x0134
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class BlockAdd extends RefCounted:
+	const OPCODE := 0x0135
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class BlockRemove extends RefCounted:
+	const OPCODE := 0x0136
+	var target_name: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, target_name)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		target_name = Packets._get_string(r)
+
+class GuildRequestInfo extends RefCounted:
+	const OPCODE := 0x0137
+	var _empty := true
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		pass
+
+	func decode(r: StreamPeerBuffer) -> void:
+		pass
+
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
 	var ok: bool = false
@@ -2036,6 +2139,7 @@ class ItemAdd extends RefCounted:
 	var count: int = 0
 	var name: String = ""
 	var refine_level: int = 0
+	var width: int = 0
 	var height: int = 0
 	var socket0: int = 0
 	var socket1: int = 0
@@ -2062,6 +2166,7 @@ class ItemAdd extends RefCounted:
 		w.put_u32(count)
 		Packets._put_string(w, name)
 		w.put_u8(refine_level)
+		w.put_u8(width)
 		w.put_u8(height)
 		w.put_u32(socket0)
 		w.put_u32(socket1)
@@ -2085,6 +2190,7 @@ class ItemAdd extends RefCounted:
 		count = r.get_u32()
 		name = Packets._get_string(r)
 		refine_level = r.get_u8()
+		width = r.get_u8()
 		height = r.get_u8()
 		socket0 = r.get_u32()
 		socket1 = r.get_u32()
@@ -3000,6 +3106,46 @@ class GMCommandResult extends RefCounted:
 		ok = r.get_u8() != 0
 		message = Packets._get_string(r)
 
+class FriendList extends RefCounted:
+	const OPCODE := 0x023B
+	var friends: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(friends.size())
+		for item in friends:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		var n_friends := r.get_u16()
+		friends = []
+		for _i in range(n_friends):
+			var item := Packets.FriendEntry.new()
+			item.decode(r)
+			friends.append(item)
+
+class BlockList extends RefCounted:
+	const OPCODE := 0x023C
+	var blocks: Array = []
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u16(blocks.size())
+		for item in blocks:
+			item.encode(w)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		var n_blocks := r.get_u16()
+		blocks = []
+		for _i in range(n_blocks):
+			var item := Packets.BlockEntry.new()
+			item.decode(r)
+			blocks.append(item)
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -3101,6 +3247,16 @@ static func new_by_opcode(op: int):
 		return Packets.TokenLogin.new()
 	elif op == 0x0132:
 		return Packets.GMCommand.new()
+	elif op == 0x0133:
+		return Packets.FriendAdd.new()
+	elif op == 0x0134:
+		return Packets.FriendRemove.new()
+	elif op == 0x0135:
+		return Packets.BlockAdd.new()
+	elif op == 0x0136:
+		return Packets.BlockRemove.new()
+	elif op == 0x0137:
+		return Packets.GuildRequestInfo.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -3217,4 +3373,8 @@ static func new_by_opcode(op: int):
 		return Packets.MountUpdate.new()
 	elif op == 0x023A:
 		return Packets.GMCommandResult.new()
+	elif op == 0x023B:
+		return Packets.FriendList.new()
+	elif op == 0x023C:
+		return Packets.BlockList.new()
 	return null

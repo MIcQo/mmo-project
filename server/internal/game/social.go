@@ -22,6 +22,8 @@ type OnlinePlayer struct {
 	Empire   int
 	Level    int
 	IsGM     bool
+	Friends  map[string]bool
+	Blocks   map[string]bool
 }
 
 type Party struct {
@@ -100,6 +102,19 @@ func (sc *SocialCoordinator) OnPlayerEnter(ch db.Character, c *inet.Conn, sess *
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
 
+	friendsList, _ := db.GetFriends(sc.server.ctx, sc.server.pool, ch.ID)
+	blocksList, _ := db.GetBlocks(sc.server.ctx, sc.server.pool, ch.ID)
+	friendsMap := make(map[string]bool, len(friendsList))
+	for _, f := range friendsList {
+		friendsMap[f] = true
+		friendsMap[strings.ToLower(f)] = true
+	}
+	blocksMap := make(map[string]bool, len(blocksList))
+	for _, b := range blocksList {
+		blocksMap[b] = true
+		blocksMap[strings.ToLower(b)] = true
+	}
+
 	p := &OnlinePlayer{
 		CharID:   ch.ID,
 		CharName: ch.Name,
@@ -108,9 +123,18 @@ func (sc *SocialCoordinator) OnPlayerEnter(ch db.Character, c *inet.Conn, sess *
 		Empire:   ch.Empire,
 		Level:    ch.Level,
 		IsGM:     sess.isGM || ch.IsGM,
+		Friends:  friendsMap,
+		Blocks:   blocksMap,
 	}
 	sc.playersByCharID[ch.ID] = p
 	sc.playersByName[strings.ToLower(ch.Name)] = p
+
+	if len(friendsList) > 0 {
+		sc.sendFriendListLocked(p)
+	}
+	if len(blocksList) > 0 {
+		sc.sendBlockListLocked(p)
+	}
 
 	// Check if already in party
 	if partyID, ok := sc.playerParty[ch.ID]; ok {
@@ -268,6 +292,9 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 		sc.mu.RLock()
 		for _, other := range sc.playersByCharID {
 			if other.Session != nil && other.Session.channel.Load() == channel && other.Conn != nil {
+				if other.Blocks != nil && (other.Blocks[charName] || other.Blocks[strings.ToLower(charName)]) {
+					continue
+				}
 				outMsg := msg
 				if other.CharID != p.CharID && world.ShouldScramble(p.Empire, other.Empire, p.IsGM, other.IsGM) {
 					outMsg = world.ScrambleMessage(msg, p.Empire)
@@ -297,6 +324,16 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 				SenderID:   0,
 				SenderName: "System",
 				Message:    fmt.Sprintf("Player '%s' is not online.", targetName),
+			})
+			return
+		}
+
+		if target.Blocks != nil && (target.Blocks[charName] || target.Blocks[strings.ToLower(charName)]) {
+			c.Send(&protocol.ChatBroadcast{
+				Type:       protocol.ChatTypeNotice,
+				SenderID:   0,
+				SenderName: "System",
+				Message:    fmt.Sprintf("Player '%s' is blocking messages from you.", target.CharName),
 			})
 			return
 		}
@@ -341,6 +378,9 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 		sc.mu.RLock()
 		for _, other := range sc.playersByCharID {
 			if other.Session != nil && other.Session.channel.Load() == channel && other.Conn != nil {
+				if other.Blocks != nil && (other.Blocks[charName] || other.Blocks[strings.ToLower(charName)]) {
+					continue
+				}
 				if other.Empire == p.Empire || other.IsGM {
 					other.Conn.Send(empirePkt)
 				}
@@ -356,6 +396,9 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 		if inParty && party != nil {
 			for _, mID := range party.Members {
 				if m, ok := sc.playersByCharID[mID]; ok && m.Conn != nil {
+					if m.Blocks != nil && (m.Blocks[charName] || m.Blocks[strings.ToLower(charName)]) {
+						continue
+					}
 					targets = append(targets, m.Conn)
 				}
 			}
@@ -385,6 +428,9 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 			var targets []*inet.Conn
 			for _, m := range g.Members {
 				if onlineM, ok := sc.playersByCharID[m.CharID]; ok && onlineM.Conn != nil {
+					if onlineM.Blocks != nil && (onlineM.Blocks[charName] || onlineM.Blocks[strings.ToLower(charName)]) {
+						continue
+					}
 					targets = append(targets, onlineM.Conn)
 				}
 			}
@@ -1401,4 +1447,189 @@ func (sc *SocialCoordinator) UpdatePlayerLevel(charID int64, level int) {
 	if p, ok := sc.playersByCharID[charID]; ok {
 		p.Level = level
 	}
+}
+
+// ---------------------------------------------------------------- Community & Guild Request
+
+func (sc *SocialCoordinator) sendFriendListLocked(p *OnlinePlayer) {
+	if p == nil || p.Conn == nil {
+		return
+	}
+	friends, _ := db.GetFriends(sc.server.ctx, sc.server.pool, p.CharID)
+	entries := make([]protocol.FriendEntry, 0, len(friends))
+	for _, name := range friends {
+		_, online := sc.playersByName[strings.ToLower(name)]
+		entries = append(entries, protocol.FriendEntry{
+			Name:   name,
+			Online: online,
+		})
+	}
+	p.Conn.Send(&protocol.FriendList{Friends: entries})
+}
+
+func (sc *SocialCoordinator) sendBlockListLocked(p *OnlinePlayer) {
+	if p == nil || p.Conn == nil {
+		return
+	}
+	blocks, _ := db.GetBlocks(sc.server.ctx, sc.server.pool, p.CharID)
+	entries := make([]protocol.BlockEntry, 0, len(blocks))
+	for _, name := range blocks {
+		entries = append(entries, protocol.BlockEntry{
+			Name: name,
+		})
+	}
+	p.Conn.Send(&protocol.BlockList{Blocks: entries})
+}
+
+func (sc *SocialCoordinator) HandleFriendAdd(c *inet.Conn, sess *session, pkt *protocol.FriendAdd) {
+	targetName := strings.TrimSpace(pkt.TargetName)
+	if targetName == "" {
+		return
+	}
+	sc.mu.Lock()
+	p := sc.playersByCharID[sess.charID]
+	if p == nil {
+		sc.mu.Unlock()
+		return
+	}
+	if strings.EqualFold(targetName, p.CharName) {
+		sc.mu.Unlock()
+		return
+	}
+	sc.mu.Unlock()
+
+	if err := db.AddFriend(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
+		slog.Warn("failed to add friend", "char", sess.charID, "friend", targetName, "err", err)
+		return
+	}
+
+	sc.mu.Lock()
+	if p := sc.playersByCharID[sess.charID]; p != nil {
+		if p.Friends == nil {
+			p.Friends = make(map[string]bool)
+		}
+		p.Friends[targetName] = true
+		p.Friends[strings.ToLower(targetName)] = true
+		sc.sendFriendListLocked(p)
+	}
+	sc.mu.Unlock()
+}
+
+func (sc *SocialCoordinator) HandleFriendRemove(c *inet.Conn, sess *session, pkt *protocol.FriendRemove) {
+	targetName := strings.TrimSpace(pkt.TargetName)
+	if targetName == "" {
+		return
+	}
+	if err := db.RemoveFriend(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
+		slog.Warn("failed to remove friend", "char", sess.charID, "friend", targetName, "err", err)
+		return
+	}
+
+	sc.mu.Lock()
+	if p := sc.playersByCharID[sess.charID]; p != nil {
+		if p.Friends != nil {
+			delete(p.Friends, targetName)
+			delete(p.Friends, strings.ToLower(targetName))
+		}
+		sc.sendFriendListLocked(p)
+	}
+	sc.mu.Unlock()
+}
+
+func (sc *SocialCoordinator) HandleBlockAdd(c *inet.Conn, sess *session, pkt *protocol.BlockAdd) {
+	targetName := strings.TrimSpace(pkt.TargetName)
+	if targetName == "" {
+		return
+	}
+	sc.mu.Lock()
+	p := sc.playersByCharID[sess.charID]
+	if p == nil {
+		sc.mu.Unlock()
+		return
+	}
+	if strings.EqualFold(targetName, p.CharName) {
+		sc.mu.Unlock()
+		return
+	}
+	sc.mu.Unlock()
+
+	if err := db.AddBlock(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
+		slog.Warn("failed to add block", "char", sess.charID, "blocked", targetName, "err", err)
+		return
+	}
+
+	sc.mu.Lock()
+	if p := sc.playersByCharID[sess.charID]; p != nil {
+		if p.Blocks == nil {
+			p.Blocks = make(map[string]bool)
+		}
+		p.Blocks[targetName] = true
+		p.Blocks[strings.ToLower(targetName)] = true
+		sc.sendBlockListLocked(p)
+	}
+	sc.mu.Unlock()
+
+	sc.server.forward(c, sess, world.CmdBlockSync{
+		ConnID:      c.ID,
+		BlockedName: targetName,
+		Add:         true,
+	})
+}
+
+func (sc *SocialCoordinator) HandleBlockRemove(c *inet.Conn, sess *session, pkt *protocol.BlockRemove) {
+	targetName := strings.TrimSpace(pkt.TargetName)
+	if targetName == "" {
+		return
+	}
+	if err := db.RemoveBlock(sc.server.ctx, sc.server.pool, sess.charID, targetName); err != nil {
+		slog.Warn("failed to remove block", "char", sess.charID, "blocked", targetName, "err", err)
+		return
+	}
+
+	sc.mu.Lock()
+	if p := sc.playersByCharID[sess.charID]; p != nil {
+		if p.Blocks != nil {
+			delete(p.Blocks, targetName)
+			delete(p.Blocks, strings.ToLower(targetName))
+		}
+		sc.sendBlockListLocked(p)
+	}
+	sc.mu.Unlock()
+
+	sc.server.forward(c, sess, world.CmdBlockSync{
+		ConnID:      c.ID,
+		BlockedName: targetName,
+		Add:         false,
+	})
+}
+
+func (sc *SocialCoordinator) HandleGuildRequestInfo(c *inet.Conn, sess *session) {
+	g, err := db.LoadCharacterGuild(sc.server.ctx, sc.server.pool, sess.charID)
+	if err != nil || g == nil {
+		c.Send(&protocol.GuildInfo{
+			GuildID: 0,
+			Members: nil,
+		})
+		return
+	}
+	var members []protocol.GuildMemberInfo
+	sc.mu.RLock()
+	for _, m := range g.Members {
+		_, isOnline := sc.playersByCharID[m.CharID]
+		members = append(members, protocol.GuildMemberInfo{
+			CharID:   uint64(m.CharID),
+			Name:     m.Name,
+			Level:    m.Level,
+			IsOnline: isOnline,
+			Rank:     m.Rank,
+		})
+	}
+	sc.mu.RUnlock()
+	c.Send(&protocol.GuildInfo{
+		GuildID:  uint64(g.ID),
+		Name:     g.Name,
+		Level:    g.Level,
+		MasterID: uint64(g.MasterID),
+		Members:  members,
+	})
 }

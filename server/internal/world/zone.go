@@ -70,12 +70,22 @@ const (
 type Cmd interface{ isCmd() }
 
 type CmdEnter struct {
-	Conn   *inet.Conn
-	Char   db.Character
-	Inv    []db.InventoryItem
-	Skills []db.CharacterSkill
-	Quests []db.CharacterQuest
+	Conn    *inet.Conn
+	Char    db.Character
+	Inv     []db.InventoryItem
+	Skills  []db.CharacterSkill
+	Quests  []db.CharacterQuest
+	Friends []string
+	Blocks  []string
 }
+
+type CmdBlockSync struct {
+	ConnID      uint64
+	BlockedName string
+	Add         bool
+}
+
+func (CmdBlockSync) isCmd() {}
 
 type CmdLeave struct{ ConnID uint64 }
 
@@ -703,6 +713,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onPartySync(c)
 	case CmdGuildSync:
 		z.onGuildSync(c)
+	case CmdBlockSync:
+		z.onBlockSync(c)
 	case CmdOpenPrivateShop:
 		z.onOpenPrivateShop(c)
 	case CmdClosePrivateShop:
@@ -849,9 +861,23 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.alignment = c.Char.Alignment
 	e.lastAlignmentTick = time.Now()
 	e.pkMode = c.Char.PKMode
+	e.friends = make(map[string]bool, len(c.Friends))
+	for _, f := range c.Friends {
+		e.friends[f] = true
+		e.friends[strings.ToLower(f)] = true
+	}
+	e.blocks = make(map[string]bool, len(c.Blocks))
+	for _, b := range c.Blocks {
+		e.blocks[b] = true
+		e.blocks[strings.ToLower(b)] = true
+	}
 	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
 	for _, it := range c.Inv {
 		proto := set.Items[it.Vnum]
+		width := 1
+		if proto != nil && proto.Width > 0 {
+			width = proto.Width
+		}
 		height := 1
 		if proto != nil && proto.Height > 0 {
 			height = proto.Height
@@ -865,6 +891,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 			RefineLevel: it.RefineLevel,
 			Sockets:     it.Sockets,
 			Attrs:       it.Attrs,
+			Width:       width,
 			Height:      height,
 		}
 		if it.Window == db.WindowEquipment {
@@ -873,7 +900,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 			}
 		} else if it.Window == db.WindowInventory {
 			e.inventory = append(e.inventory, entry)
-			e.MarkGrid(it.Slot, height, it.InstanceID)
+			e.MarkGrid(it.Slot, width, height, it.InstanceID)
 		} else if it.Window == db.WindowStorage {
 			e.storage = append(e.storage, entry)
 		}
@@ -1850,6 +1877,11 @@ func (z *Zone) broadcastChatRadial(sender *Entity, msg string, radius float32) {
 				if dist2D(sender.X, sender.Y, other.X, other.Y) > radius {
 					continue
 				}
+				if other.ID != sender.ID && other.blocks != nil {
+					if other.blocks[sender.Name] || other.blocks[strings.ToLower(sender.Name)] {
+						continue
+					}
+				}
 				outMsg := msg
 				if other.ID != sender.ID && ShouldScramble(sender.empire, other.empire, sender.isGM, other.isGM) {
 					outMsg = scrambled
@@ -1862,6 +1894,23 @@ func (z *Zone) broadcastChatRadial(sender *Entity, msg string, radius float32) {
 				})
 			}
 		}
+	}
+}
+
+func (z *Zone) onBlockSync(c CmdBlockSync) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil {
+		return
+	}
+	if p.blocks == nil {
+		p.blocks = make(map[string]bool)
+	}
+	if c.Add {
+		p.blocks[c.BlockedName] = true
+		p.blocks[strings.ToLower(c.BlockedName)] = true
+	} else {
+		delete(p.blocks, c.BlockedName)
+		delete(p.blocks, strings.ToLower(c.BlockedName))
 	}
 }
 
@@ -1981,6 +2030,10 @@ func (z *Zone) onTradeApply(c CmdTradeApply) {
 			continue
 		}
 		proto := set.Items[it.Vnum]
+		width := 1
+		if proto != nil && proto.Width > 0 {
+			width = proto.Width
+		}
 		height := 1
 		if proto != nil && proto.Height > 0 {
 			height = proto.Height
@@ -1994,10 +2047,11 @@ func (z *Zone) onTradeApply(c CmdTradeApply) {
 			RefineLevel: it.RefineLevel,
 			Sockets:     it.Sockets,
 			Attrs:       it.Attrs,
+			Width:       width,
 			Height:      height,
 		}
 		p.inventory = append(p.inventory, entry)
-		p.MarkGrid(it.Slot, height, it.InstanceID)
+		p.MarkGrid(it.Slot, width, height, it.InstanceID)
 	}
 	if p.conn != nil {
 		p.conn.Send(&protocol.GoldUpdate{Gold: uint64(p.gold)})
@@ -2020,6 +2074,7 @@ func (z *Zone) sendInventory(p *Entity) {
 			Count:       uint32(it.Count),
 			Name:        itemName(set, it.Vnum),
 			RefineLevel: uint8(it.RefineLevel),
+			Width:       uint8(it.Width),
 			Height:      uint8(it.Height),
 			Socket0:     uint32(it.Sockets[0]),
 			Socket1:     uint32(it.Sockets[1]),

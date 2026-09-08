@@ -54,6 +54,11 @@ const (
 	OpMountToggle           uint16 = 0x0130
 	OpTokenLogin            uint16 = 0x0131
 	OpGMCommand             uint16 = 0x0132
+	OpFriendAdd             uint16 = 0x0133
+	OpFriendRemove          uint16 = 0x0134
+	OpBlockAdd              uint16 = 0x0135
+	OpBlockRemove           uint16 = 0x0136
+	OpGuildRequestInfo      uint16 = 0x0137
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -112,6 +117,8 @@ const (
 	OpQuestDialog           uint16 = 0x0238
 	OpMountUpdate           uint16 = 0x0239
 	OpGMCommandResult       uint16 = 0x023A
+	OpFriendList            uint16 = 0x023B
+	OpBlockList             uint16 = 0x023C
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -169,6 +176,11 @@ var clientOpcodes = map[uint16]bool{
 	OpMountToggle:         true,
 	OpTokenLogin:          true,
 	OpGMCommand:           true,
+	OpFriendAdd:           true,
+	OpFriendRemove:        true,
+	OpBlockAdd:            true,
+	OpBlockRemove:         true,
+	OpGuildRequestInfo:    true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -225,6 +237,11 @@ var OpcodeName = map[uint16]string{
 	OpMountToggle:           "MountToggle",
 	OpTokenLogin:            "TokenLogin",
 	OpGMCommand:             "GMCommand",
+	OpFriendAdd:             "FriendAdd",
+	OpFriendRemove:          "FriendRemove",
+	OpBlockAdd:              "BlockAdd",
+	OpBlockRemove:           "BlockRemove",
+	OpGuildRequestInfo:      "GuildRequestInfo",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -283,6 +300,8 @@ var OpcodeName = map[uint16]string{
 	OpQuestDialog:           "QuestDialog",
 	OpMountUpdate:           "MountUpdate",
 	OpGMCommandResult:       "GMCommandResult",
+	OpFriendList:            "FriendList",
+	OpBlockList:             "BlockList",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -650,6 +669,18 @@ var DamageFlagName = map[uint8]string{
 	DamageFlagDodge:    "dodge",
 }
 
+type BlockEntry struct {
+	Name string
+}
+
+func (v *BlockEntry) encode(w *Writer) {
+	w.String(v.Name)
+}
+
+func (v *BlockEntry) decode(r *Reader) {
+	v.Name = r.String()
+}
+
 type CharSummary struct {
 	ID        uint64
 	Name      string
@@ -689,6 +720,21 @@ func (v *CharSummary) decode(r *Reader) {
 	v.Alignment = r.I32()
 }
 
+type FriendEntry struct {
+	Name   string
+	Online bool
+}
+
+func (v *FriendEntry) encode(w *Writer) {
+	w.String(v.Name)
+	w.Bool(v.Online)
+}
+
+func (v *FriendEntry) decode(r *Reader) {
+	v.Name = r.String()
+	v.Online = r.Bool()
+}
+
 type GuildMemberInfo struct {
 	CharID   uint64
 	Name     string
@@ -721,6 +767,7 @@ type InvSlot struct {
 	Count       uint32
 	Name        string
 	RefineLevel uint8
+	Width       uint8
 	Height      uint8
 	Socket0     uint32
 	Socket1     uint32
@@ -745,6 +792,7 @@ func (v *InvSlot) encode(w *Writer) {
 	w.U32(v.Count)
 	w.String(v.Name)
 	w.U8(v.RefineLevel)
+	w.U8(v.Width)
 	w.U8(v.Height)
 	w.U32(v.Socket0)
 	w.U32(v.Socket1)
@@ -769,6 +817,7 @@ func (v *InvSlot) decode(r *Reader) {
 	v.Count = r.U32()
 	v.Name = r.String()
 	v.RefineLevel = r.U8()
+	v.Width = r.U8()
 	v.Height = r.U8()
 	v.Socket0 = r.U32()
 	v.Socket1 = r.U32()
@@ -1836,6 +1885,83 @@ func (p *GMCommand) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// FriendAdd is sent client to server.
+type FriendAdd struct {
+	TargetName string
+}
+
+func (p *FriendAdd) Op() uint16 { return OpFriendAdd }
+
+func (p *FriendAdd) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *FriendAdd) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// FriendRemove is sent client to server.
+type FriendRemove struct {
+	TargetName string
+}
+
+func (p *FriendRemove) Op() uint16 { return OpFriendRemove }
+
+func (p *FriendRemove) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *FriendRemove) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// BlockAdd is sent client to server.
+type BlockAdd struct {
+	TargetName string
+}
+
+func (p *BlockAdd) Op() uint16 { return OpBlockAdd }
+
+func (p *BlockAdd) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *BlockAdd) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// BlockRemove is sent client to server.
+type BlockRemove struct {
+	TargetName string
+}
+
+func (p *BlockRemove) Op() uint16 { return OpBlockRemove }
+
+func (p *BlockRemove) Encode(w *Writer) {
+	w.String(p.TargetName)
+}
+
+func (p *BlockRemove) Decode(r *Reader) error {
+	p.TargetName = r.String()
+	return r.Err()
+}
+
+// GuildRequestInfo is sent client to server.
+type GuildRequestInfo struct {
+}
+
+func (p *GuildRequestInfo) Op() uint16 { return OpGuildRequestInfo }
+
+func (p *GuildRequestInfo) Encode(w *Writer) {
+}
+
+func (p *GuildRequestInfo) Decode(r *Reader) error {
+	return r.Err()
+}
+
 // CreateAccountResult is sent server to client.
 type CreateAccountResult struct {
 	OK     bool
@@ -2244,6 +2370,7 @@ type ItemAdd struct {
 	Count       uint32
 	Name        string
 	RefineLevel uint8
+	Width       uint8
 	Height      uint8
 	Socket0     uint32
 	Socket1     uint32
@@ -2270,6 +2397,7 @@ func (p *ItemAdd) Encode(w *Writer) {
 	w.U32(p.Count)
 	w.String(p.Name)
 	w.U8(p.RefineLevel)
+	w.U8(p.Width)
 	w.U8(p.Height)
 	w.U32(p.Socket0)
 	w.U32(p.Socket1)
@@ -2294,6 +2422,7 @@ func (p *ItemAdd) Decode(r *Reader) error {
 	p.Count = r.U32()
 	p.Name = r.String()
 	p.RefineLevel = r.U8()
+	p.Width = r.U8()
 	p.Height = r.U8()
 	p.Socket0 = r.U32()
 	p.Socket1 = r.U32()
@@ -3348,6 +3477,54 @@ func (p *GMCommandResult) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// FriendList is sent server to client.
+type FriendList struct {
+	Friends []FriendEntry
+}
+
+func (p *FriendList) Op() uint16 { return OpFriendList }
+
+func (p *FriendList) Encode(w *Writer) {
+	w.U16(uint16(len(p.Friends)))
+	for i := range p.Friends {
+		p.Friends[i].encode(w)
+	}
+}
+
+func (p *FriendList) Decode(r *Reader) error {
+	if n := r.Count(); n > 0 {
+		p.Friends = make([]FriendEntry, n)
+		for i := 0; i < n; i++ {
+			p.Friends[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
+// BlockList is sent server to client.
+type BlockList struct {
+	Blocks []BlockEntry
+}
+
+func (p *BlockList) Op() uint16 { return OpBlockList }
+
+func (p *BlockList) Encode(w *Writer) {
+	w.U16(uint16(len(p.Blocks)))
+	for i := range p.Blocks {
+		p.Blocks[i].encode(w)
+	}
+}
+
+func (p *BlockList) Decode(r *Reader) error {
+	if n := r.Count(); n > 0 {
+		p.Blocks = make([]BlockEntry, n)
+		for i := 0; i < n; i++ {
+			p.Blocks[i].decode(r)
+		}
+	}
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -3451,6 +3628,16 @@ func NewByOpcode(op uint16) Packet {
 		return &TokenLogin{}
 	case OpGMCommand:
 		return &GMCommand{}
+	case OpFriendAdd:
+		return &FriendAdd{}
+	case OpFriendRemove:
+		return &FriendRemove{}
+	case OpBlockAdd:
+		return &BlockAdd{}
+	case OpBlockRemove:
+		return &BlockRemove{}
+	case OpGuildRequestInfo:
+		return &GuildRequestInfo{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -3567,6 +3754,10 @@ func NewByOpcode(op uint16) Packet {
 		return &MountUpdate{}
 	case OpGMCommandResult:
 		return &GMCommandResult{}
+	case OpFriendList:
+		return &FriendList{}
+	case OpBlockList:
+		return &BlockList{}
 	}
 	return nil
 }

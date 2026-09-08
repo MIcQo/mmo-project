@@ -1,0 +1,38 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/CommunityDialog.gd" id="1_community"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="CommunityDialog" type="Control"]
+visible = false
+custom_minimum_size = Vector2(200, 260)
+offset_right = 200.0
+offset_bottom = 260.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_community")
+window_title = "Community"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="FriendsHeader" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Friends"
+horizontal_alignment = 1
+
+[node name="FriendList" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "(none)"
+
+[node name="BlockedHeader" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Blocked"
+horizontal_alignment = 1
+
+[node name="BlockList" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "(none)"

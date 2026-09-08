@@ -1,0 +1,37 @@
+[gd_scene load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://scripts/ui/GuildWindow.gd" id="1_guild"]
+[ext_resource type="Theme" path="res://ui/theme.tres" id="2_theme"]
+
+[node name="GuildWindow" type="Control"]
+visible = false
+custom_minimum_size = Vector2(240, 280)
+offset_right = 240.0
+offset_bottom = 280.0
+theme = ExtResource("2_theme")
+script = ExtResource("1_guild")
+window_title = "Guild"
+
+[node name="Body" type="PanelContainer" parent="."]
+layout_mode = 0
+
+[node name="Box" type="VBoxContainer" parent="Body"]
+layout_mode = 2
+theme_override_constants/separation = 4
+
+[node name="Title" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "Guild"
+horizontal_alignment = 1
+
+[node name="Info" type="Label" parent="Body/Box"]
+layout_mode = 2
+text = "(guild info)"
+
+[node name="Leave" type="Button" parent="Body/Box"]
+layout_mode = 2
+text = "Leave Guild"
+
+[node name="Request" type="Button" parent="Body/Box"]
+layout_mode = 2
+text = "Request Info"

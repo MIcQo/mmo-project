@@ -151,7 +151,7 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 			z.replyGM(c, player, false, fmt.Sprintf("unknown item vnum %d", vnum))
 			return
 		}
-		slot, ok := player.FindFreeSlot(proto.Height)
+		slot, ok := player.FindFreeSlot(proto.Width, proto.Height)
 		if !ok {
 			z.replyGM(c, player, false, "inventory is full")
 			return

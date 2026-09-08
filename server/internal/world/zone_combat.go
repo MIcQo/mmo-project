@@ -1541,9 +1541,13 @@ func (z *Zone) onPickup(c CmdPickup) {
 
 	set := z.data.Current()
 	proto := set.Items[drop.Vnum]
+	width := 1
 	height := 1
 	stackable := false
 	if proto != nil {
+		if proto.Width > 0 {
+			width = proto.Width
+		}
 		if proto.Height > 0 {
 			height = proto.Height
 		}
@@ -1563,7 +1567,7 @@ func (z *Zone) onPickup(c CmdPickup) {
 		}
 		if !alreadyHolding {
 			var fit bool
-			targetSlot, fit = player.FindFreeSlot(height)
+			targetSlot, fit = player.FindFreeSlot(width, height)
 			if !fit {
 				player.conn.Send(&protocol.ServerError{Code: 4, Message: "inventory is full"})
 				return
@@ -1680,6 +1684,10 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 
 	set := z.data.Current()
 	proto := set.Items[r.Item.Vnum]
+	width := 1
+	if proto != nil && proto.Width > 0 {
+		width = proto.Width
+	}
 	height := 1
 	if proto != nil && proto.Height > 0 {
 		height = proto.Height
@@ -1707,10 +1715,11 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 			RefineLevel: r.Item.RefineLevel,
 			Sockets:     r.Item.Sockets,
 			Attrs:       r.Item.Attrs,
+			Width:       width,
 			Height:      height,
 		}
 		player.inventory = append(player.inventory, entry)
-		player.MarkGrid(r.Item.Slot, height, r.Item.InstanceID)
+		player.MarkGrid(r.Item.Slot, width, height, r.Item.InstanceID)
 	}
 	if player.conn != nil {
 		player.conn.Send(&protocol.ItemAdd{
@@ -1721,6 +1730,7 @@ func (z *Zone) onPickupCommitted(r persist.PickupResult) {
 			Count:       uint32(r.Item.Count),
 			Name:        r.Name,
 			RefineLevel: uint8(r.Item.RefineLevel),
+			Width:       uint8(width),
 			Height:      uint8(height),
 			Socket0:     uint32(r.Item.Sockets[0]),
 			Socket1:     uint32(r.Item.Sockets[1]),
