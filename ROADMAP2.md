@@ -505,22 +505,22 @@ the threshold table; the value survives `kill -9`. (All passing in `phase13_test
 
 ---
 
-### Phase 14 — Chat, reconciled
+### Phase 14 — Chat, reconciled (COMPLETED)
 
 Three sources disagree. Pick one and make the other two follow.
 
 | Item | Work | Gap |
 |---|---|---|
-| Channel set | Reconcile the 6 wire types, the 7 client tabs and the wiki's names | **N2** |
-| Prefixes | `!` Call, `#` Group, `%` Guild | N2 |
-| Empire channel | Empires exist and have no channel | N2 |
-| Language barrier | Cross-empire text is unreadable without linguistics | N10 |
-| Range | Normal and shout are **radii** — `ROADMAP.md` §5 invariant 3 applies, and unlike skills there is no validator to land it in | N1 |
+| Channel set | Reconcile the 6 wire types, the 7 client tabs and the wiki's names | **N2** ✓ |
+| Prefixes | `!` Call, `#` Group, `%` Guild | N2 ✓ |
+| Empire channel | Empires exist and have no channel | N2 ✓ |
+| Language barrier | Cross-empire text is unreadable without linguistics | N10 ✓ |
+| Range | Normal and shout are **radii** — `ROADMAP.md` §5 invariant 3 applies, and unlike skills there is no validator to land it in | N1 ✓ |
 
 **Acceptance:** a normal message reaches a player one cell away and not one
 across the map, asserted from a position where a naive 3×3 scan would miss; a
 cross-empire message arrives scrambled; the client tab list and the wire enum
-are generated from one source.
+are generated from one source. (All passing in `phase14_test.go`)
 
 ---
 

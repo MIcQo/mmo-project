@@ -67,14 +67,15 @@ enums:
       {name: water, value: 2},
       {name: safezone, value: 4}]}
 
-  # ChatType: normal (0), shout (1), whisper (2), party (3), guild (4), notice (5)
+  # ChatType: normal (0), call (1), group (2), guild (3), empire (4), whisper (5), notice (6)
   - {name: ChatType, values: [
       {name: normal, value: 0},
-      {name: shout, value: 1},
-      {name: whisper, value: 2},
-      {name: party, value: 3},
-      {name: guild, value: 4},
-      {name: notice, value: 5}]}
+      {name: call, value: 1},
+      {name: group, value: 2},
+      {name: guild, value: 3},
+      {name: empire, value: 4},
+      {name: whisper, value: 5},
+      {name: notice, value: 6}]}
 
   # TradeResultCode: success (0), cancelled (1), inventory_full (2), insufficient_gold (3), distance_too_far (4), trade_error (5)
   - {name: TradeResultCode, values: [

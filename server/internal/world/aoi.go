@@ -16,6 +16,12 @@ const CellTiles = 8
 // cell each of them stands.
 const GuaranteedVisionRadius = CellTiles
 
+// ChatNormalRadius is the distance in tiles within which a player can hear
+// local (normal) chat. Per Invariant 3, queries for this radius widen past the
+// naive 3x3 neighbourhood so observers near cell boundaries receive messages
+// reliably.
+const ChatNormalRadius float32 = 16.0
+
 // Grid buckets entities into uniform cells for area-of-interest queries.
 type Grid struct {
 	cols, rows int

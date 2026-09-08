@@ -1,32 +1,31 @@
 # The chat log: element 4 on the official reference, opened with L.
 #
-# The reference's window is a title bar, a row of channel filter tabs -- Normal,
-# Group, Guild, Call, Info, Server, Throw -- a colour-coded message area and an
-# input line. All seven tabs are here because the tab row is what the window
-# looks like, and because they are exactly where Phase 7's chat lands.
+# Channels reconciled with schema/packets.yaml and the wiki:
+# Normal, Call, Group, Guild, Empire, Whisper, Notice.
 #
 # Chat prefixes for sending:
-#   (none) -> normal chat (AoI broadcast)
-#   !      -> shout (channel-wide)
+#   (none) -> normal chat (radial broadcast)
+#   !      -> call (channel-wide, level 15+)
 #   /w Name msg -> whisper to Name
-#   #      -> party chat
+#   #      -> group / party chat
 #   %      -> guild chat
+#   @ / /e -> empire chat
 #   /pkmode <peace|guild|free|revenge> -> PK mode
 #   /duel <name|accept|decline> -> duel request / response
 extends GameWindow
 
 signal command_entered(command: String, args: String)
 
-# Wiki colours: white normal, blue group, yellow guild and server, green call,
-# red info.
+# Wiki colours: white normal, green call, blue group, yellow guild,
+# purple empire, pink whisper, orange notice.
 const CHANNEL_COLOURS := {
 	"Normal": Color(0.92, 0.92, 0.90),
+	"Call": Color(0.45, 0.85, 0.50),
 	"Group": Color(0.45, 0.65, 0.95),
 	"Guild": Color(0.95, 0.88, 0.45),
-	"Call": Color(0.45, 0.85, 0.50),
-	"Info": Color(1.00, 0.95, 0.78),
-	"Server": Color(0.95, 0.80, 0.35),
-	"Throw": Color(0.80, 0.80, 0.85),
+	"Empire": Color(0.85, 0.55, 0.95),
+	"Whisper": Color(0.95, 0.65, 0.80),
+	"Notice": Color(0.95, 0.80, 0.35),
 }
 
 const MAX_LINES := 120
@@ -117,7 +116,7 @@ func _on_input_submitted(text: String) -> void:
 	if text.begins_with("!"):
 		var msg := text.substr(1).strip_edges()
 		if not msg.is_empty():
-			Net.send_chat_message(Packets.CHAT_TYPE_SHOUT, "", msg)
+			Net.send_chat_message(Packets.CHAT_TYPE_CALL, "", msg)
 	elif text.begins_with("/w ") or text.begins_with("/W "):
 		var rest := text.substr(3).strip_edges()
 		var space := rest.find(" ")
@@ -127,15 +126,23 @@ func _on_input_submitted(text: String) -> void:
 			if not msg.is_empty():
 				Net.send_chat_message(Packets.CHAT_TYPE_WHISPER, target, msg)
 		else:
-			log_line("Usage: /w <name> <message>", "Server")
+			log_line("Usage: /w <name> <message>", "Notice")
 	elif text.begins_with("#"):
 		var msg := text.substr(1).strip_edges()
 		if not msg.is_empty():
-			Net.send_chat_message(Packets.CHAT_TYPE_PARTY, "", msg)
+			Net.send_chat_message(Packets.CHAT_TYPE_GROUP, "", msg)
 	elif text.begins_with("%"):
 		var msg := text.substr(1).strip_edges()
 		if not msg.is_empty():
 			Net.send_chat_message(Packets.CHAT_TYPE_GUILD, "", msg)
+	elif text.begins_with("@"):
+		var msg := text.substr(1).strip_edges()
+		if not msg.is_empty():
+			Net.send_chat_message(Packets.CHAT_TYPE_EMPIRE, "", msg)
+	elif text.begins_with("/e ") or text.begins_with("/E "):
+		var msg := text.substr(3).strip_edges()
+		if not msg.is_empty():
+			Net.send_chat_message(Packets.CHAT_TYPE_EMPIRE, "", msg)
 	elif text.begins_with("/pkmode ") or text == "/pkmode":
 		var mode_str := text.substr(7).strip_edges().to_lower()
 		var mode := -1
@@ -145,7 +152,7 @@ func _on_input_submitted(text: String) -> void:
 			"free": mode = 2
 			"revenge": mode = 3
 			_:
-				log_line("Usage: /pkmode <peace|guild|free|revenge>", "Server")
+				log_line("Usage: /pkmode <peace|guild|free|revenge>", "Notice")
 		if mode >= 0:
 			Net.send_set_pk_mode(mode)
 	elif text.begins_with("/duel ") or text == "/duel":
@@ -164,20 +171,26 @@ func on_chat_received(type: int, sender_id: int, sender_name: String, message: S
 		Packets.CHAT_TYPE_NORMAL:
 			channel = "Normal"
 			formatted = "%s: %s" % [sender_name, message]
-		Packets.CHAT_TYPE_SHOUT:
-			channel = "Throw"
-			formatted = "[Shout] %s: %s" % [sender_name, message]
-		Packets.CHAT_TYPE_WHISPER:
+		Packets.CHAT_TYPE_CALL:
 			channel = "Call"
-			formatted = "[From %s]: %s" % [sender_name, message]
-		Packets.CHAT_TYPE_PARTY:
+			formatted = "[Call] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_GROUP:
 			channel = "Group"
-			formatted = "[Party] %s: %s" % [sender_name, message]
+			formatted = "[Group] %s: %s" % [sender_name, message]
 		Packets.CHAT_TYPE_GUILD:
 			channel = "Guild"
 			formatted = "[Guild] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_EMPIRE:
+			channel = "Empire"
+			formatted = "[Empire] %s: %s" % [sender_name, message]
+		Packets.CHAT_TYPE_WHISPER:
+			channel = "Whisper"
+			if sender_name.begins_with("-> "):
+				formatted = "[To %s]: %s" % [sender_name.substr(3), message]
+			else:
+				formatted = "[From %s]: %s" % [sender_name, message]
 		Packets.CHAT_TYPE_NOTICE:
-			channel = "Server"
+			channel = "Notice"
 			formatted = "[Notice] %s" % message
 		_:
 			formatted = "%s: %s" % [sender_name, message]

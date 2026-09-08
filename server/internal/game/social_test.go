@@ -79,13 +79,13 @@ func TestSocialChatAndRateLimit(t *testing.T) {
 	sess1 := &session{charID: 101, phase: phaseInWorld}
 	sess1.channel.Store(1)
 	c1.Session = sess1
-	sc.OnPlayerEnter(db.Character{ID: 101, Name: "Alice"}, c1, sess1)
+	sc.OnPlayerEnter(db.Character{ID: 101, Name: "Alice", Level: 15, Empire: 1}, c1, sess1)
 
 	c2, sock2 := newTestClient(t)
 	sess2 := &session{charID: 102, phase: phaseInWorld}
 	sess2.channel.Store(1)
 	c2.Session = sess2
-	sc.OnPlayerEnter(db.Character{ID: 102, Name: "Bob"}, c2, sess2)
+	sc.OnPlayerEnter(db.Character{ID: 102, Name: "Bob", Level: 15, Empire: 1}, c2, sess2)
 
 	// Test Shout
 	sc.HandleChatMessage(c1, sess1, &protocol.ChatMessage{
@@ -148,6 +148,74 @@ func TestSocialChatAndRateLimit(t *testing.T) {
 	wEcho, ok := pktEcho.(*protocol.ChatBroadcast)
 	if !ok || wEcho.Type != protocol.ChatTypeWhisper || wEcho.SenderName != "-> Bob" || wEcho.Message != "Secret message" {
 		t.Fatalf("expected whisper echo to Alice, got %+v", pktEcho)
+	}
+
+	// --- 3. Low-level Call chat refusal (level < 15) ---
+	cLow, sockLow := newTestClient(t)
+	sessLow := &session{charID: 103, phase: phaseInWorld}
+	sessLow.channel.Store(1)
+	cLow.Session = sessLow
+	sc.OnPlayerEnter(db.Character{ID: 103, Name: "LowLvl", Level: 10, Empire: 1}, cLow, sessLow)
+
+	sc.HandleChatMessage(cLow, sessLow, &protocol.ChatMessage{
+		Type:    protocol.ChatTypeCall,
+		Message: "I want to call!",
+	})
+	pktLowNotice, err := readPacket(sockLow)
+	if err != nil {
+		t.Fatalf("read notice on low level: %v", err)
+	}
+	lowNotice, ok := pktLowNotice.(*protocol.ChatBroadcast)
+	if !ok || lowNotice.Type != protocol.ChatTypeNotice || lowNotice.Message != "You must be level 15 to use Call chat." {
+		t.Fatalf("expected level 15 notice, got %+v", pktLowNotice)
+	}
+
+	// --- 4. Empire Chat Channel Isolation ---
+	c3, sock3 := newTestClient(t)
+	sess3 := &session{charID: 104, phase: phaseInWorld}
+	sess3.channel.Store(1)
+	c3.Session = sess3
+	sc.OnPlayerEnter(db.Character{ID: 104, Name: "Charlie", Level: 20, Empire: 2}, c3, sess3) // Chunjo (Empire 2)
+
+	sc.HandleChatMessage(c1, sess1, &protocol.ChatMessage{
+		Type:    protocol.ChatTypeEmpire,
+		Message: "Hail Shinsoo!",
+	})
+	// Bob (Empire 1) receives Empire chat
+	pktEmpireBob, err := readPacket(sock2)
+	if err != nil {
+		t.Fatalf("read empire chat on Bob: %v", err)
+	}
+	empBob, ok := pktEmpireBob.(*protocol.ChatBroadcast)
+	if !ok || empBob.Type != protocol.ChatTypeEmpire || empBob.Message != "Hail Shinsoo!" {
+		t.Fatalf("expected empire message on Bob, got %+v", pktEmpireBob)
+	}
+
+	// Drain Alice's copy if sent
+	_, _ = readPacket(sock1)
+
+	// Charlie (Empire 2) must NOT receive Shinsoo empire chat
+	// Verify socket 3 has no pending empire chat by doing a short whisper
+	// Wait for whisper cooldown
+	time.Sleep(250 * time.Millisecond)
+
+	// Whisper from Alice (Empire 1) to Charlie (Empire 2) should arrive SCRAMBLED
+	sc.HandleChatMessage(c1, sess1, &protocol.ChatMessage{
+		Type:       protocol.ChatTypeWhisper,
+		TargetName: "Charlie",
+		Message:    "Foreign secrets",
+	})
+	pktWCharlie, err := readPacket(sock3)
+	if err != nil {
+		t.Fatalf("read whisper on Charlie: %v", err)
+	}
+	wCharlie, ok := pktWCharlie.(*protocol.ChatBroadcast)
+	if !ok || wCharlie.Type != protocol.ChatTypeWhisper {
+		t.Fatalf("expected whisper on Charlie, got %+v", pktWCharlie)
+	}
+	expectedScrambled := world.ScrambleMessage("Foreign secrets", 1)
+	if wCharlie.Message != expectedScrambled {
+		t.Fatalf("cross-empire whisper expected %q, got %q", expectedScrambled, wCharlie.Message)
 	}
 }
 

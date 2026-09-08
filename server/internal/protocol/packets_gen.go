@@ -291,6 +291,12 @@ const (
 	RespawnTypeTown uint8 = 1
 )
 
+// RespawnTypeChannels lists the display channel names in schema order.
+var RespawnTypeChannels = []string{
+	"Here",
+	"Town",
+}
+
 // RespawnTypeName maps a RespawnType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var RespawnTypeName = map[uint8]string{
@@ -305,6 +311,14 @@ const (
 	StatTypeDX uint8 = 2
 	StatTypeIQ uint8 = 3
 )
+
+// StatTypeChannels lists the display channel names in schema order.
+var StatTypeChannels = []string{
+	"ST",
+	"HT",
+	"DX",
+	"IQ",
+}
 
 // StatTypeName maps a StatType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
@@ -324,6 +338,15 @@ const (
 	EntityKindNpc    uint8 = 5
 )
 
+// EntityKindChannels lists the display channel names in schema order.
+var EntityKindChannels = []string{
+	"Player",
+	"Mob",
+	"Ground",
+	"Metin",
+	"Npc",
+}
+
 // EntityKindName maps a EntityKind value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var EntityKindName = map[uint8]string{
@@ -341,6 +364,13 @@ const (
 	WindowTypeStorage   uint8 = 2
 )
 
+// WindowTypeChannels lists the display channel names in schema order.
+var WindowTypeChannels = []string{
+	"Inventory",
+	"Equipment",
+	"Storage",
+}
+
 // WindowTypeName maps a WindowType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var WindowTypeName = map[uint8]string{
@@ -356,6 +386,14 @@ const (
 	NpcTypeStorage    uint8 = 2
 	NpcTypeTeleporter uint8 = 3
 )
+
+// NpcTypeChannels lists the display channel names in schema order.
+var NpcTypeChannels = []string{
+	"Shop",
+	"Blacksmith",
+	"Storage",
+	"Teleporter",
+}
 
 // NpcTypeName maps a NpcType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
@@ -373,6 +411,13 @@ const (
 	TileAttrSafezone uint8 = 4
 )
 
+// TileAttrChannels lists the display channel names in schema order.
+var TileAttrChannels = []string{
+	"Blocked",
+	"Water",
+	"Safezone",
+}
+
 // TileAttrName maps a TileAttr value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var TileAttrName = map[uint8]string{
@@ -384,21 +429,40 @@ var TileAttrName = map[uint8]string{
 // ChatType values. Used by: ChatMessage.type, ChatBroadcast.type.
 const (
 	ChatTypeNormal  uint8 = 0
-	ChatTypeShout   uint8 = 1
-	ChatTypeWhisper uint8 = 2
-	ChatTypeParty   uint8 = 3
-	ChatTypeGuild   uint8 = 4
-	ChatTypeNotice  uint8 = 5
+	ChatTypeCall    uint8 = 1
+	ChatTypeGroup   uint8 = 2
+	ChatTypeGuild   uint8 = 3
+	ChatTypeEmpire  uint8 = 4
+	ChatTypeWhisper uint8 = 5
+	ChatTypeNotice  uint8 = 6
 )
+
+// Backwards-compatibility aliases for reconciled chat types.
+const (
+	ChatTypeShout = ChatTypeCall
+	ChatTypeParty = ChatTypeGroup
+)
+
+// ChatTypeChannels lists the display channel names in schema order.
+var ChatTypeChannels = []string{
+	"Normal",
+	"Call",
+	"Group",
+	"Guild",
+	"Empire",
+	"Whisper",
+	"Notice",
+}
 
 // ChatTypeName maps a ChatType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var ChatTypeName = map[uint8]string{
 	ChatTypeNormal:  "normal",
-	ChatTypeShout:   "shout",
-	ChatTypeWhisper: "whisper",
-	ChatTypeParty:   "party",
+	ChatTypeCall:    "call",
+	ChatTypeGroup:   "group",
 	ChatTypeGuild:   "guild",
+	ChatTypeEmpire:  "empire",
+	ChatTypeWhisper: "whisper",
 	ChatTypeNotice:  "notice",
 }
 
@@ -411,6 +475,16 @@ const (
 	TradeResultCodeDistanceTooFar   uint8 = 4
 	TradeResultCodeTradeError       uint8 = 5
 )
+
+// TradeResultCodeChannels lists the display channel names in schema order.
+var TradeResultCodeChannels = []string{
+	"Success",
+	"Cancelled",
+	"InventoryFull",
+	"InsufficientGold",
+	"DistanceTooFar",
+	"TradeError",
+}
 
 // TradeResultCodeName maps a TradeResultCode value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
@@ -431,6 +505,14 @@ const (
 	EmpireTypeJinno   uint8 = 3
 )
 
+// EmpireTypeChannels lists the display channel names in schema order.
+var EmpireTypeChannels = []string{
+	"None",
+	"Shinsoo",
+	"Chunjo",
+	"Jinno",
+}
+
 // EmpireTypeName maps a EmpireType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var EmpireTypeName = map[uint8]string{
@@ -447,6 +529,14 @@ const (
 	PKModeFree    uint8 = 2
 	PKModeRevenge uint8 = 3
 )
+
+// PKModeChannels lists the display channel names in schema order.
+var PKModeChannels = []string{
+	"Peace",
+	"Guild",
+	"Free",
+	"Revenge",
+}
 
 // PKModeName maps a PKMode value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
@@ -467,6 +557,16 @@ const (
 	DuelResultCodeTimeout   uint8 = 5
 )
 
+// DuelResultCodeChannels lists the display channel names in schema order.
+var DuelResultCodeChannels = []string{
+	"Accepted",
+	"Rejected",
+	"Cancelled",
+	"Won",
+	"Lost",
+	"Timeout",
+}
+
 // DuelResultCodeName maps a DuelResultCode value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var DuelResultCodeName = map[uint8]string{
@@ -485,6 +585,13 @@ const (
 	QuestStateCompleted uint8 = 2
 )
 
+// QuestStateChannels lists the display channel names in schema order.
+var QuestStateChannels = []string{
+	"None",
+	"Active",
+	"Completed",
+}
+
 // QuestStateName maps a QuestState value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.
 var QuestStateName = map[uint8]string{
@@ -499,6 +606,13 @@ const (
 	QuestActionTypeComplete uint8 = 2
 	QuestActionTypeAbandon  uint8 = 3
 )
+
+// QuestActionTypeChannels lists the display channel names in schema order.
+var QuestActionTypeChannels = []string{
+	"Accept",
+	"Complete",
+	"Abandon",
+}
 
 // QuestActionTypeName maps a QuestActionType value to its schema name. Membership is the validity
 // check for a value that arrived off the wire.

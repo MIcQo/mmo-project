@@ -339,6 +339,21 @@ func genGo(s *Schema) []byte {
 		}
 		p(")")
 		p("")
+		if e.Name == "ChatType" {
+			p("// Backwards-compatibility aliases for reconciled chat types.")
+			p("const (")
+			p("\tChatTypeShout = ChatTypeCall")
+			p("\tChatTypeParty = ChatTypeGroup")
+			p(")")
+			p("")
+		}
+		p("// %sChannels lists the display channel names in schema order.", e.Name)
+		p("var %sChannels = []string{", e.Name)
+		for _, v := range e.Values {
+			p("\t%q,", exported(v.Name))
+		}
+		p("}")
+		p("")
 		p("// %sName maps a %s value to its schema name. Membership is the validity", e.Name, e.Name)
 		p("// check for a value that arrived off the wire.")
 		p("var %sName = map[uint8]string{", e.Name)
@@ -466,6 +481,28 @@ func genGD(s *Schema) []byte {
 		for _, v := range e.Values {
 			p("const %s_%s := %d", screamingSnake(e.Name), strings.ToUpper(v.Name), v.Value)
 		}
+		if e.Name == "ChatType" {
+			p("const CHAT_TYPE_SHOUT := CHAT_TYPE_CALL")
+			p("const CHAT_TYPE_PARTY := CHAT_TYPE_GROUP")
+		}
+		p("")
+		p("const %s_NAMES := {", screamingSnake(e.Name))
+		for _, v := range e.Values {
+			p("\t%d: \"%s\",", v.Value, exported(v.Name))
+		}
+		p("}")
+		p("")
+		p("const %s_CHANNELS := [", screamingSnake(e.Name))
+		for _, v := range e.Values {
+			p("\t\"%s\",", exported(v.Name))
+		}
+		p("]")
+		p("")
+		p("const %s_VALUES := [", screamingSnake(e.Name))
+		for _, v := range e.Values {
+			p("\t\"%s\",", exported(v.Name))
+		}
+		p("]")
 		p("")
 	}
 	p("static func _put_string(w: StreamPeerBuffer, s: String) -> void:")

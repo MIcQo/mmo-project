@@ -1674,13 +1674,67 @@ func (z *Zone) onChat(c CmdChat) {
 	if msg == "" || len(msg) > 128 {
 		return
 	}
-	pkt := &protocol.ChatBroadcast{
-		Type:       protocol.ChatTypeNormal,
-		SenderID:   uint32(p.ID),
-		SenderName: p.Name,
-		Message:    msg,
+	z.broadcastChatRadial(p, msg, ChatNormalRadius)
+}
+
+// broadcastChatRadial sends normal chat to all players within radius of sender,
+// checking all grid cells in the bounding box [X-radius, X+radius] x [Y-radius, Y+radius]
+// so observers crossing cell boundaries beyond 3x3 receive the broadcast reliably
+// per Invariant 3. Cross-empire recipients receive text scrambled by the language
+// barrier.
+func (z *Zone) broadcastChatRadial(sender *Entity, msg string, radius float32) {
+	cellSize := z.grid.cellSize
+	if cellSize <= 0 {
+		return
 	}
-	z.broadcastAround(p, pkt, 0)
+
+	minCol := int((sender.X - radius) / cellSize)
+	maxCol := int((sender.X + radius) / cellSize)
+	minRow := int((sender.Y - radius) / cellSize)
+	maxRow := int((sender.Y + radius) / cellSize)
+
+	if minCol < 0 {
+		minCol = 0
+	}
+	if minRow < 0 {
+		minRow = 0
+	}
+	if maxCol >= z.grid.cols {
+		maxCol = z.grid.cols - 1
+	}
+	if maxRow >= z.grid.rows {
+		maxRow = z.grid.rows - 1
+	}
+
+	scrambled := ScrambleMessage(msg, sender.empire)
+
+	for cy := minRow; cy <= maxRow; cy++ {
+		for cx := minCol; cx <= maxCol; cx++ {
+			cell := cy*z.grid.cols + cx
+			if cell < 0 || cell >= len(z.grid.cells) {
+				continue
+			}
+			for _, id := range z.grid.cells[cell] {
+				other := z.slab.Get(id)
+				if other == nil || other.Kind != KindPlayer || other.conn == nil {
+					continue
+				}
+				if dist2D(sender.X, sender.Y, other.X, other.Y) > radius {
+					continue
+				}
+				outMsg := msg
+				if other.ID != sender.ID && ShouldScramble(sender.empire, other.empire, sender.isGM, other.isGM) {
+					outMsg = scrambled
+				}
+				other.conn.Send(&protocol.ChatBroadcast{
+					Type:       protocol.ChatTypeNormal,
+					SenderID:   uint32(sender.ID),
+					SenderName: sender.Name,
+					Message:    outMsg,
+				})
+			}
+		}
+	}
 }
 
 func (z *Zone) onPartySync(c CmdPartySync) {

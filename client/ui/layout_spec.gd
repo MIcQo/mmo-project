@@ -29,10 +29,8 @@ const INVENTORY_PAGES := 4
 const QUICKSLOTS := 8
 const EXP_PEARLS := 4
 
-# Chat channels, in the reference's order. Only Info and Server carry traffic in
-# this game; the rest are declared because the tab row is what the window looks
-# like, and because they are where Phase 7's chat lands.
-const CHAT_CHANNELS := ["Normal", "Group", "Guild", "Call", "Info", "Server", "Throw"]
+# Chat channels, generated from schema/packets.yaml via Packets.gd.
+const CHAT_CHANNELS := Packets.CHAT_TYPE_CHANNELS
 
 const INVENTORY_TABS := ["I", "II", "III", "IV"]
 const EQUIPMENT_TABS := ["I", "II"]
@@ -106,7 +104,7 @@ static var ELEMENTS := {
 	"chat": {
 		"window": true, "title": "Chat-log", "wiki": "4",
 		"size": Vector2(430, 180), "at": Vector2(14, 470),
-		"tabs": ["Normal", "Group", "Guild", "Call", "Info", "Server", "Throw"],
+		"tabs": Packets.CHAT_TYPE_CHANNELS,
 		"tabs_node": "Body/Box/Channels",
 	},
 	"big_map": {

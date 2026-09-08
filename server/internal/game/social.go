@@ -19,6 +19,9 @@ type OnlinePlayer struct {
 	CharName string
 	Conn     *inet.Conn
 	Session  *session
+	Empire   int
+	Level    int
+	IsGM     bool
 }
 
 type Party struct {
@@ -102,6 +105,9 @@ func (sc *SocialCoordinator) OnPlayerEnter(ch db.Character, c *inet.Conn, sess *
 		CharName: ch.Name,
 		Conn:     c,
 		Session:  sess,
+		Empire:   ch.Empire,
+		Level:    ch.Level,
+		IsGM:     sess.isGM || ch.IsGM,
 	}
 	sc.playersByCharID[ch.ID] = p
 	sc.playersByName[strings.ToLower(ch.Name)] = p
@@ -218,9 +224,9 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 
 	var cooldown time.Duration
 	switch pkt.Type {
-	case protocol.ChatTypeShout:
+	case protocol.ChatTypeCall:
 		cooldown = 5 * time.Second
-	case protocol.ChatTypeNormal, protocol.ChatTypeWhisper:
+	case protocol.ChatTypeNormal, protocol.ChatTypeWhisper, protocol.ChatTypeGroup, protocol.ChatTypeGuild, protocol.ChatTypeEmpire:
 		cooldown = 200 * time.Millisecond
 	default:
 		cooldown = 200 * time.Millisecond
@@ -241,25 +247,37 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 
 	switch pkt.Type {
 	case protocol.ChatTypeNormal:
-		// Forward to sender's zone actor for 3x3 AoI broadcast & 3D speech bubble
+		// Forward to sender's zone actor for radial broadcast & 3D speech bubble
 		sc.server.forward(c, sess, world.CmdChat{
 			ConnID:  c.ID,
 			Message: msg,
 		})
 
-	case protocol.ChatTypeShout:
-		// Broadcast to all players on the same channel (or whole server)
-		channel := sess.channel.Load()
-		broadcastPkt := &protocol.ChatBroadcast{
-			Type:       protocol.ChatTypeShout,
-			SenderID:   0,
-			SenderName: charName,
-			Message:    msg,
+	case protocol.ChatTypeCall:
+		if p.Level < 15 && !p.IsGM {
+			c.Send(&protocol.ChatBroadcast{
+				Type:       protocol.ChatTypeNotice,
+				SenderID:   0,
+				SenderName: "System",
+				Message:    "You must be level 15 to use Call chat.",
+			})
+			return
 		}
+
+		channel := sess.channel.Load()
 		sc.mu.RLock()
 		for _, other := range sc.playersByCharID {
 			if other.Session != nil && other.Session.channel.Load() == channel && other.Conn != nil {
-				other.Conn.Send(broadcastPkt)
+				outMsg := msg
+				if other.CharID != p.CharID && world.ShouldScramble(p.Empire, other.Empire, p.IsGM, other.IsGM) {
+					outMsg = world.ScrambleMessage(msg, p.Empire)
+				}
+				other.Conn.Send(&protocol.ChatBroadcast{
+					Type:       protocol.ChatTypeCall,
+					SenderID:   0,
+					SenderName: charName,
+					Message:    outMsg,
+				})
 			}
 		}
 		sc.mu.RUnlock()
@@ -283,12 +301,16 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 			return
 		}
 
-		// Send to recipient
+		// Send to recipient (scrambled if cross-empire)
+		outMsg := msg
+		if world.ShouldScramble(p.Empire, target.Empire, p.IsGM, target.IsGM) {
+			outMsg = world.ScrambleMessage(msg, p.Empire)
+		}
 		target.Conn.Send(&protocol.ChatBroadcast{
 			Type:       protocol.ChatTypeWhisper,
 			SenderID:   0,
 			SenderName: charName,
-			Message:    msg,
+			Message:    outMsg,
 		})
 		// Echo to sender with arrow prefix
 		c.Send(&protocol.ChatBroadcast{
@@ -298,7 +320,35 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 			Message:    msg,
 		})
 
-	case protocol.ChatTypeParty:
+	case protocol.ChatTypeEmpire:
+		if p.Empire <= 0 {
+			c.Send(&protocol.ChatBroadcast{
+				Type:       protocol.ChatTypeNotice,
+				SenderID:   0,
+				SenderName: "System",
+				Message:    "You do not belong to an empire.",
+			})
+			return
+		}
+
+		channel := sess.channel.Load()
+		empirePkt := &protocol.ChatBroadcast{
+			Type:       protocol.ChatTypeEmpire,
+			SenderID:   0,
+			SenderName: charName,
+			Message:    msg,
+		}
+		sc.mu.RLock()
+		for _, other := range sc.playersByCharID {
+			if other.Session != nil && other.Session.channel.Load() == channel && other.Conn != nil {
+				if other.Empire == p.Empire || other.IsGM {
+					other.Conn.Send(empirePkt)
+				}
+			}
+		}
+		sc.mu.RUnlock()
+
+	case protocol.ChatTypeGroup:
 		sc.mu.RLock()
 		partyID, inParty := sc.playerParty[charID]
 		party := sc.parties[partyID]
@@ -316,7 +366,7 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 			return
 		}
 		partyPkt := &protocol.ChatBroadcast{
-			Type:       protocol.ChatTypeParty,
+			Type:       protocol.ChatTypeGroup,
 			SenderID:   0,
 			SenderName: charName,
 			Message:    msg,

@@ -227,11 +227,47 @@ const OPCODE_NAME := {
 const RESPAWN_TYPE_HERE := 0
 const RESPAWN_TYPE_TOWN := 1
 
+const RESPAWN_TYPE_NAMES := {
+	0: "Here",
+	1: "Town",
+}
+
+const RESPAWN_TYPE_CHANNELS := [
+	"Here",
+	"Town",
+]
+
+const RESPAWN_TYPE_VALUES := [
+	"Here",
+	"Town",
+]
+
 # StatType
 const STAT_TYPE_ST := 0
 const STAT_TYPE_HT := 1
 const STAT_TYPE_DX := 2
 const STAT_TYPE_IQ := 3
+
+const STAT_TYPE_NAMES := {
+	0: "ST",
+	1: "HT",
+	2: "DX",
+	3: "IQ",
+}
+
+const STAT_TYPE_CHANNELS := [
+	"ST",
+	"HT",
+	"DX",
+	"IQ",
+]
+
+const STAT_TYPE_VALUES := [
+	"ST",
+	"HT",
+	"DX",
+	"IQ",
+]
 
 # EntityKind
 const ENTITY_KIND_PLAYER := 1
@@ -240,10 +276,52 @@ const ENTITY_KIND_GROUND := 3
 const ENTITY_KIND_METIN := 4
 const ENTITY_KIND_NPC := 5
 
+const ENTITY_KIND_NAMES := {
+	1: "Player",
+	2: "Mob",
+	3: "Ground",
+	4: "Metin",
+	5: "Npc",
+}
+
+const ENTITY_KIND_CHANNELS := [
+	"Player",
+	"Mob",
+	"Ground",
+	"Metin",
+	"Npc",
+]
+
+const ENTITY_KIND_VALUES := [
+	"Player",
+	"Mob",
+	"Ground",
+	"Metin",
+	"Npc",
+]
+
 # WindowType
 const WINDOW_TYPE_INVENTORY := 0
 const WINDOW_TYPE_EQUIPMENT := 1
 const WINDOW_TYPE_STORAGE := 2
+
+const WINDOW_TYPE_NAMES := {
+	0: "Inventory",
+	1: "Equipment",
+	2: "Storage",
+}
+
+const WINDOW_TYPE_CHANNELS := [
+	"Inventory",
+	"Equipment",
+	"Storage",
+]
+
+const WINDOW_TYPE_VALUES := [
+	"Inventory",
+	"Equipment",
+	"Storage",
+]
 
 # NpcType
 const NPC_TYPE_SHOP := 0
@@ -251,18 +329,90 @@ const NPC_TYPE_BLACKSMITH := 1
 const NPC_TYPE_STORAGE := 2
 const NPC_TYPE_TELEPORTER := 3
 
+const NPC_TYPE_NAMES := {
+	0: "Shop",
+	1: "Blacksmith",
+	2: "Storage",
+	3: "Teleporter",
+}
+
+const NPC_TYPE_CHANNELS := [
+	"Shop",
+	"Blacksmith",
+	"Storage",
+	"Teleporter",
+]
+
+const NPC_TYPE_VALUES := [
+	"Shop",
+	"Blacksmith",
+	"Storage",
+	"Teleporter",
+]
+
 # TileAttr
 const TILE_ATTR_BLOCKED := 1
 const TILE_ATTR_WATER := 2
 const TILE_ATTR_SAFEZONE := 4
 
+const TILE_ATTR_NAMES := {
+	1: "Blocked",
+	2: "Water",
+	4: "Safezone",
+}
+
+const TILE_ATTR_CHANNELS := [
+	"Blocked",
+	"Water",
+	"Safezone",
+]
+
+const TILE_ATTR_VALUES := [
+	"Blocked",
+	"Water",
+	"Safezone",
+]
+
 # ChatType
 const CHAT_TYPE_NORMAL := 0
-const CHAT_TYPE_SHOUT := 1
-const CHAT_TYPE_WHISPER := 2
-const CHAT_TYPE_PARTY := 3
-const CHAT_TYPE_GUILD := 4
-const CHAT_TYPE_NOTICE := 5
+const CHAT_TYPE_CALL := 1
+const CHAT_TYPE_GROUP := 2
+const CHAT_TYPE_GUILD := 3
+const CHAT_TYPE_EMPIRE := 4
+const CHAT_TYPE_WHISPER := 5
+const CHAT_TYPE_NOTICE := 6
+const CHAT_TYPE_SHOUT := CHAT_TYPE_CALL
+const CHAT_TYPE_PARTY := CHAT_TYPE_GROUP
+
+const CHAT_TYPE_NAMES := {
+	0: "Normal",
+	1: "Call",
+	2: "Group",
+	3: "Guild",
+	4: "Empire",
+	5: "Whisper",
+	6: "Notice",
+}
+
+const CHAT_TYPE_CHANNELS := [
+	"Normal",
+	"Call",
+	"Group",
+	"Guild",
+	"Empire",
+	"Whisper",
+	"Notice",
+]
+
+const CHAT_TYPE_VALUES := [
+	"Normal",
+	"Call",
+	"Group",
+	"Guild",
+	"Empire",
+	"Whisper",
+	"Notice",
+]
 
 # TradeResultCode
 const TRADE_RESULT_CODE_SUCCESS := 0
@@ -272,17 +422,86 @@ const TRADE_RESULT_CODE_INSUFFICIENT_GOLD := 3
 const TRADE_RESULT_CODE_DISTANCE_TOO_FAR := 4
 const TRADE_RESULT_CODE_TRADE_ERROR := 5
 
+const TRADE_RESULT_CODE_NAMES := {
+	0: "Success",
+	1: "Cancelled",
+	2: "InventoryFull",
+	3: "InsufficientGold",
+	4: "DistanceTooFar",
+	5: "TradeError",
+}
+
+const TRADE_RESULT_CODE_CHANNELS := [
+	"Success",
+	"Cancelled",
+	"InventoryFull",
+	"InsufficientGold",
+	"DistanceTooFar",
+	"TradeError",
+]
+
+const TRADE_RESULT_CODE_VALUES := [
+	"Success",
+	"Cancelled",
+	"InventoryFull",
+	"InsufficientGold",
+	"DistanceTooFar",
+	"TradeError",
+]
+
 # EmpireType
 const EMPIRE_TYPE_NONE := 0
 const EMPIRE_TYPE_SHINSOO := 1
 const EMPIRE_TYPE_CHUNJO := 2
 const EMPIRE_TYPE_JINNO := 3
 
+const EMPIRE_TYPE_NAMES := {
+	0: "None",
+	1: "Shinsoo",
+	2: "Chunjo",
+	3: "Jinno",
+}
+
+const EMPIRE_TYPE_CHANNELS := [
+	"None",
+	"Shinsoo",
+	"Chunjo",
+	"Jinno",
+]
+
+const EMPIRE_TYPE_VALUES := [
+	"None",
+	"Shinsoo",
+	"Chunjo",
+	"Jinno",
+]
+
 # PKMode
 const P_K_MODE_PEACE := 0
 const P_K_MODE_GUILD := 1
 const P_K_MODE_FREE := 2
 const P_K_MODE_REVENGE := 3
+
+const P_K_MODE_NAMES := {
+	0: "Peace",
+	1: "Guild",
+	2: "Free",
+	3: "Revenge",
+}
+
+const P_K_MODE_CHANNELS := [
+	"Peace",
+	"Guild",
+	"Free",
+	"Revenge",
+]
+
+const P_K_MODE_VALUES := [
+	"Peace",
+	"Guild",
+	"Free",
+	"Revenge",
+]
 
 # DuelResultCode
 const DUEL_RESULT_CODE_ACCEPTED := 0
@@ -292,15 +511,78 @@ const DUEL_RESULT_CODE_WON := 3
 const DUEL_RESULT_CODE_LOST := 4
 const DUEL_RESULT_CODE_TIMEOUT := 5
 
+const DUEL_RESULT_CODE_NAMES := {
+	0: "Accepted",
+	1: "Rejected",
+	2: "Cancelled",
+	3: "Won",
+	4: "Lost",
+	5: "Timeout",
+}
+
+const DUEL_RESULT_CODE_CHANNELS := [
+	"Accepted",
+	"Rejected",
+	"Cancelled",
+	"Won",
+	"Lost",
+	"Timeout",
+]
+
+const DUEL_RESULT_CODE_VALUES := [
+	"Accepted",
+	"Rejected",
+	"Cancelled",
+	"Won",
+	"Lost",
+	"Timeout",
+]
+
 # QuestState
 const QUEST_STATE_NONE := 0
 const QUEST_STATE_ACTIVE := 1
 const QUEST_STATE_COMPLETED := 2
 
+const QUEST_STATE_NAMES := {
+	0: "None",
+	1: "Active",
+	2: "Completed",
+}
+
+const QUEST_STATE_CHANNELS := [
+	"None",
+	"Active",
+	"Completed",
+]
+
+const QUEST_STATE_VALUES := [
+	"None",
+	"Active",
+	"Completed",
+]
+
 # QuestActionType
 const QUEST_ACTION_TYPE_ACCEPT := 1
 const QUEST_ACTION_TYPE_COMPLETE := 2
 const QUEST_ACTION_TYPE_ABANDON := 3
+
+const QUEST_ACTION_TYPE_NAMES := {
+	1: "Accept",
+	2: "Complete",
+	3: "Abandon",
+}
+
+const QUEST_ACTION_TYPE_CHANNELS := [
+	"Accept",
+	"Complete",
+	"Abandon",
+]
+
+const QUEST_ACTION_TYPE_VALUES := [
+	"Accept",
+	"Complete",
+	"Abandon",
+]
 
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
