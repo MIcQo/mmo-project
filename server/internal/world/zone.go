@@ -862,6 +862,8 @@ func (z *Zone) onEnter(c CmdEnter) {
 		} else if it.Window == db.WindowInventory {
 			e.inventory = append(e.inventory, entry)
 			e.MarkGrid(it.Slot, height, it.InstanceID)
+		} else if it.Window == db.WindowStorage {
+			e.storage = append(e.storage, entry)
 		}
 	}
 	if e.equipment[EquipSlotWeapon] != nil {

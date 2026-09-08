@@ -23,9 +23,9 @@
   start_npc: 9006
   end_npc: 9006
   type: "kill"
-  target_vnum: 1004
+  target_vnum: 101
   target_count: 5
-  reward_exp: 500
+  reward_exp: 800
   reward_gold: 1200
   reward_item_vnum: 102
   reward_item_count: 1
@@ -34,20 +34,20 @@
   dialog_end: "The village perimeter is secured! You have proven your valor."
 
 - id: 3
-  name: "Biologist Chaegirab's Study"
-  min_level: 2
+  name: "Peach Blossom Research"
+  min_level: 4
   start_npc: 9007
   end_npc: 9007
   type: "collect"
-  target_vnum: 101
-  target_count: 3
-  reward_exp: 1500
+  target_vnum: 50060
+  target_count: 5
+  reward_exp: 3000
   reward_gold: 3000
   reward_item_vnum: 70001
   reward_item_count: 1
-  dialog_start: "I am conducting crucial research on Metin corruption. Bring me 3 Bone Fragments."
-  dialog_progress: "I still await the 3 Bone Fragments for my experiments."
-  dialog_end: "Fascinating specimens! These will advance our knowledge against the darkness."
+  dialog_start: "I am conducting crucial research on herbal remedies against Metin corruption. Bring me 5 Peach Blossoms."
+  dialog_progress: "I still await the 5 Peach Blossoms for my experiments."
+  dialog_end: "Fascinating flora! These will advance our knowledge against the darkness."
 
 - id: 4
   name: "The Steed Trial"
@@ -65,3 +65,163 @@
   dialog_start: "To earn your first horse, you must acquire a Horse Medal from ancient beasts."
   dialog_progress: "Return when you possess a Horse Medal to prove your worth as a rider."
   dialog_end: "A magnificent Horse Medal! You are now master of a beginner steed. Use /mount to ride."
+
+- id: 5
+  name: "Stray Menace"
+  min_level: 2
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 171
+  target_count: 5
+  reward_exp: 2500
+  reward_gold: 1800
+  reward_item_vnum: 103
+  reward_item_count: 5
+  dialog_start: "Hungry stray dogs are scavenging near the village. Eliminate 5 of them."
+  dialog_progress: "The stray dogs are still roaming. Finish the task!"
+  dialog_end: "Good work. The streets are safer now."
+
+- id: 6
+  name: "Wolf Pack Menace"
+  min_level: 4
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 173
+  target_count: 6
+  reward_exp: 5000
+  reward_gold: 2500
+  reward_item_vnum: 301
+  reward_item_count: 1
+  dialog_start: "Hungry wolves have been spotted near the forest line. Defeat 6 Hungry Wolves."
+  dialog_progress: "Be cautious! Wolves hunt in packs. Keep hunting."
+  dialog_end: "You stood your ground against the pack! Take this armor."
+
+- id: 7
+  name: "Wolf Fur Analysis"
+  min_level: 7
+  start_npc: 9007
+  end_npc: 9007
+  type: "collect"
+  target_vnum: 50061
+  target_count: 5
+  reward_exp: 15000
+  reward_gold: 5000
+  reward_item_vnum: 70001
+  reward_item_count: 1
+  dialog_start: "The pelts of wolves mutated by the stones exhibit strange properties. Collect 5 Wolf Furs for me."
+  dialog_progress: "I need 5 intact Wolf Furs for dissection."
+  dialog_end: "Remarkable density and corruption resistance. Excellent contribution!"
+
+- id: 8
+  name: "Alpha Predator"
+  min_level: 8
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 104
+  target_count: 5
+  reward_exp: 20000
+  reward_gold: 4000
+  reward_item_vnum: 302
+  reward_item_count: 1
+  dialog_start: "The alpha wolves are directing pack attacks. Slay 5 Alpha Wolves to scatter them."
+  dialog_progress: "Strike down the Alpha Wolves before they coordinate further strikes."
+  dialog_end: "The packs are broken and scattered. Outstanding courage!"
+
+- id: 9
+  name: "Bear Gall Examination"
+  min_level: 12
+  start_npc: 9007
+  end_npc: 9007
+  type: "collect"
+  target_vnum: 50062
+  target_count: 5
+  reward_exp: 80000
+  reward_gold: 8000
+  reward_item_vnum: 70001
+  reward_item_count: 1
+  dialog_start: "Bear gall possesses potent alchemical qualities. Bring me 5 Bear Galls."
+  dialog_progress: "Do you have the 5 Bear Galls yet?"
+  dialog_end: "The vitality contained within these organs is astounding. Take this reward."
+
+- id: 10
+  name: "The Grey Threat"
+  min_level: 10
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 106
+  target_count: 6
+  reward_exp: 50000
+  reward_gold: 6000
+  reward_item_vnum: 303
+  reward_item_count: 1
+  dialog_start: "Grey Wolves roam the deeper wilds. Cull 6 Grey Wolves."
+  dialog_progress: "The deeper woods remain hostile. Continue the hunt."
+  dialog_end: "Well fought! These woods are calmer thanks to you."
+
+- id: 11
+  name: "White Oath Hairpin Study"
+  min_level: 18
+  start_npc: 9007
+  end_npc: 9007
+  type: "collect"
+  target_vnum: 50064
+  target_count: 5
+  reward_exp: 350000
+  reward_gold: 15000
+  reward_item_vnum: 70001
+  reward_item_count: 2
+  dialog_start: "The White Oath clan infuses their hairpins with dark enchantments. Retrieve 5 White Oath Pins."
+  dialog_progress: "I require 5 White Oath Pins to decode their enchantment."
+  dialog_end: "Astounding workmanship... and dark magic. Thank you, adventurer."
+
+- id: 12
+  name: "Bear Strength"
+  min_level: 13
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 110
+  target_count: 6
+  reward_exp: 100000
+  reward_gold: 10000
+  reward_item_vnum: 304
+  reward_item_count: 1
+  dialog_start: "Raging bears are threatening merchant routes. Slay 6 Bears."
+  dialog_progress: "Merchant routes are still perilous. Slay the bears."
+  dialog_end: "The supply lines are secure once more! Wear these swift boots."
+
+- id: 18
+  name: "Tiger Stalker"
+  min_level: 17
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 111
+  target_count: 5
+  reward_exp: 300000
+  reward_gold: 15000
+  reward_item_vnum: 104
+  reward_item_count: 1
+  dialog_start: "Fierce Tigers prey upon travellers in the foothills. Slay 5 Tigers."
+  dialog_progress: "Track down and dispatch the tigers."
+  dialog_end: "Formidable prey felled by a true champion!"
+
+- id: 20
+  name: "White Oath Infiltration"
+  min_level: 19
+  start_npc: 9006
+  end_npc: 9006
+  type: "kill"
+  target_vnum: 301
+  target_count: 6
+  reward_exp: 700000
+  reward_gold: 25000
+  reward_item_vnum: 105
+  reward_item_count: 1
+  dialog_start: "The White Oath rebel army is amassing at the border! Defeat 6 White Oath Soldiers."
+  dialog_progress: "Push back the White Oath vanguard!"
+  dialog_end: "The realm owes you a debt of gratitude! You have attained martial maturity."

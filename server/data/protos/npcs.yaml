@@ -54,3 +54,51 @@
   name: Stable Boy
   type: stable_boy
 
+- vnum: 9013
+  name: Body Force Teacher
+  type: skill_teacher
+  teaching_class: 1
+  teaching_sub_job: 1
+
+- vnum: 9014
+  name: Mental Force Teacher
+  type: skill_teacher
+  teaching_class: 1
+  teaching_sub_job: 2
+
+- vnum: 9015
+  name: Blade Fight Teacher
+  type: skill_teacher
+  teaching_class: 2
+  teaching_sub_job: 1
+
+- vnum: 9016
+  name: Archery Teacher
+  type: skill_teacher
+  teaching_class: 2
+  teaching_sub_job: 2
+
+- vnum: 9017
+  name: Weaponary Teacher
+  type: skill_teacher
+  teaching_class: 3
+  teaching_sub_job: 1
+
+- vnum: 9018
+  name: Black Magic Teacher
+  type: skill_teacher
+  teaching_class: 3
+  teaching_sub_job: 2
+
+- vnum: 9019
+  name: Dragon Force Teacher
+  type: skill_teacher
+  teaching_class: 4
+  teaching_sub_job: 1
+
+- vnum: 9020
+  name: Lightning Force Teacher
+  type: skill_teacher
+  teaching_class: 4
+  teaching_sub_job: 2
+

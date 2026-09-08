@@ -1,0 +1,17 @@
+# Map definitions: empire ownership, display names, and level gates.
+# Shinsoo Empire = 1, Chunjo = 2, Jinno = 3, Neutral = 0.
+
+- id: 1
+  name: "Joan"
+  empire: 1 # Shinsoo Map 1
+  min_level: 1
+
+- id: 2
+  name: "Bokjung"
+  empire: 1 # Shinsoo Map 2
+  min_level: 3
+
+- id: 3
+  name: "Demon Outpost"
+  empire: 0 # Neutral Dungeon Map
+  min_level: 1

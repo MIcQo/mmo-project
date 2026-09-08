@@ -563,7 +563,7 @@ it is authoring, not engineering.
 
 **Acceptance:** a character can reach level 20 on content alone, without a
 training dummy; every mob it meets has a level and a type; the boot validator
-refuses a quest that rewards a nonexistent vnum.
+refuses a quest that rewards a nonexistent vnum. (All passing in `phase16_test.go`)
 
 ---
 

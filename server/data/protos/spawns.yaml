@@ -104,9 +104,15 @@
 # All of them avoid the massif at (256, 240) r=46 and the lake band at y 380-404.
 - map_id: 2
   mob_vnum: 1101
-  count: 9
+  count: 5
   respawn_sec: 25
-  region: {min_x: 110, min_y: 90, max_x: 175, max_y: 150}
+  region: {min_x: 115, min_y: 95, max_x: 130, max_y: 120}
+
+- map_id: 2
+  mob_vnum: 1101
+  count: 5
+  respawn_sec: 25
+  region: {min_x: 135, min_y: 90, max_x: 175, max_y: 150}
 
 - map_id: 2
   mob_vnum: 1101
@@ -189,3 +195,205 @@
   region: {min_x: 128, min_y: 134, max_x: 128, max_y: 134}
 
 
+
+# Skill teachers in Joan safezone
+- map_id: 1
+  mob_vnum: 9013
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 126, min_y: 129, max_x: 126, max_y: 129}
+
+- map_id: 1
+  mob_vnum: 9014
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 126, min_y: 130, max_x: 126, max_y: 130}
+
+- map_id: 1
+  mob_vnum: 9015
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 127, min_y: 126, max_x: 127, max_y: 126}
+
+- map_id: 1
+  mob_vnum: 9016
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 127, min_y: 130, max_x: 127, max_y: 130}
+
+- map_id: 1
+  mob_vnum: 9017
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 129, min_y: 126, max_x: 129, max_y: 126}
+
+- map_id: 1
+  mob_vnum: 9018
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 129, min_y: 130, max_x: 129, max_y: 130}
+
+- map_id: 1
+  mob_vnum: 9019
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 130, min_y: 126, max_x: 130, max_y: 126}
+
+- map_id: 1
+  mob_vnum: 9020
+  count: 1
+  respawn_sec: 1
+  region: {min_x: 130, min_y: 130, max_x: 130, max_y: 130}
+
+# Early map 1 wildlife & humanoids
+- map_id: 1
+  mob_vnum: 101
+  count: 12
+  respawn_sec: 15
+  region: {min_x: 140, min_y: 110, max_x: 160, max_y: 120}
+
+- map_id: 1
+  mob_vnum: 171
+  count: 10
+  respawn_sec: 15
+  region: {min_x: 140, min_y: 138, max_x: 160, max_y: 155}
+
+- map_id: 1
+  mob_vnum: 173
+  count: 10
+  respawn_sec: 20
+  region: {min_x: 95, min_y: 105, max_x: 115, max_y: 125}
+
+- map_id: 1
+  mob_vnum: 104
+  count: 8
+  respawn_sec: 25
+  region: {min_x: 90, min_y: 130, max_x: 110, max_y: 150}
+
+- map_id: 1
+  mob_vnum: 106
+  count: 8
+  respawn_sec: 25
+  region: {min_x: 160, min_y: 90, max_x: 185, max_y: 115}
+
+- map_id: 1
+  mob_vnum: 110
+  count: 6
+  respawn_sec: 30
+  region: {min_x: 170, min_y: 130, max_x: 195, max_y: 160}
+
+- map_id: 1
+  mob_vnum: 111
+  count: 6
+  respawn_sec: 35
+  region: {min_x: 170, min_y: 160, max_x: 195, max_y: 195}
+
+- map_id: 1
+  mob_vnum: 301
+  count: 8
+  respawn_sec: 30
+  region: {min_x: 215, min_y: 120, max_x: 245, max_y: 160}
+
+- map_id: 1
+  mob_vnum: 302
+  count: 6
+  respawn_sec: 30
+  region: {min_x: 220, min_y: 165, max_x: 250, max_y: 200}
+
+- map_id: 1
+  mob_vnum: 303
+  count: 4
+  respawn_sec: 40
+  region: {min_x: 225, min_y: 205, max_x: 255, max_y: 240}
+
+# Metin stones ladder on Map 1
+- map_id: 1
+  mob_vnum: 2003
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 145, min_y: 115, max_x: 145, max_y: 115}
+
+- map_id: 1
+  mob_vnum: 2004
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 175, min_y: 140, max_x: 175, max_y: 140}
+
+- map_id: 1
+  mob_vnum: 2005
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 215, min_y: 180, max_x: 215, max_y: 180}
+
+- map_id: 1
+  mob_vnum: 2006
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 230, min_y: 210, max_x: 230, max_y: 210}
+
+# Map 2 (Bokjung) mobs & metins
+- map_id: 2
+  mob_vnum: 401
+  count: 8
+  respawn_sec: 35
+  region: {min_x: 140, min_y: 90, max_x: 180, max_y: 130}
+
+- map_id: 2
+  mob_vnum: 402
+  count: 6
+  respawn_sec: 40
+  region: {min_x: 190, min_y: 90, max_x: 230, max_y: 130}
+
+- map_id: 2
+  mob_vnum: 2007
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 190, min_y: 140, max_x: 190, max_y: 140}
+
+- map_id: 2
+  mob_vnum: 2008
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 230, min_y: 150, max_x: 230, max_y: 150}
+
+- map_id: 2
+  mob_vnum: 2009
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 270, min_y: 180, max_x: 270, max_y: 180}
+
+- map_id: 2
+  mob_vnum: 2010
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 310, min_y: 200, max_x: 310, max_y: 200}
+
+- map_id: 2
+  mob_vnum: 2011
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 330, min_y: 220, max_x: 330, max_y: 220}
+
+- map_id: 2
+  mob_vnum: 2012
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 350, min_y: 240, max_x: 350, max_y: 240}
+
+- map_id: 2
+  mob_vnum: 2013
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 370, min_y: 260, max_x: 370, max_y: 260}
+
+- map_id: 2
+  mob_vnum: 2014
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 390, min_y: 280, max_x: 390, max_y: 280}
+
+- map_id: 2
+  mob_vnum: 2015
+  count: 1
+  respawn_sec: 300
+  region: {min_x: 410, min_y: 300, max_x: 410, max_y: 300}

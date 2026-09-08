@@ -87,7 +87,20 @@ var map02 = mapDef{
 	BorderThickness: 2,
 }
 
-var allMaps = []mapDef{map01, map02}
+// map03: Demon Outpost. Instanced dungeon map.
+var map03 = mapDef{
+	ID: 3, Name: "map03", Width: 256, Height: 256, Tile: 1.0,
+	SpawnX: 128, SpawnY: 128, SafezoneRadius: 6,
+	Rocks: []circle{
+		{X: 96, Y: 96, R: 12, Rise: 10},
+		{X: 160, Y: 96, R: 12, Rise: 10},
+		{X: 96, Y: 160, R: 12, Rise: 10},
+		{X: 160, Y: 160, R: 12, Rise: 10},
+	},
+	BorderThickness: 4,
+}
+
+var allMaps = []mapDef{map01, map02, map03}
 
 func mapByID(id int) *mapDef {
 	for i := range allMaps {

@@ -777,8 +777,9 @@ func TestDropsExpireAndTheRowGoesWithThem(t *testing.T) {
 //
 // The Training Dummy drops two guaranteed stacks, so one kill is enough.
 func TestMultipleDropsFromOneKillAreSeparateAndLootable(t *testing.T) {
-	srv := StartServer(t)
 	pool := TestPool(t)
+	_, _ = pool.Exec(context.Background(), `DELETE FROM ground_items WHERE map_id = 1`)
+	srv := StartServer(t)
 
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano()%1_000_000_000)
 	user := "pile" + suffix

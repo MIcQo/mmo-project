@@ -46,6 +46,19 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 		z.refuse(player, 34, "invalid inventory slot")
 		return
 	}
+	if c.SrcWindow == db.WindowStorage && (c.SrcSlot < 0 || c.SrcSlot >= StorageSlots) {
+		z.refuse(player, 33, "invalid storage slot")
+		return
+	}
+	if c.DstWindow == db.WindowStorage && (c.DstSlot < 0 || c.DstSlot >= StorageSlots) {
+		z.refuse(player, 34, "invalid storage slot")
+		return
+	}
+	if (c.SrcWindow == db.WindowStorage && c.DstWindow == db.WindowEquipment) ||
+		(c.SrcWindow == db.WindowEquipment && c.DstWindow == db.WindowStorage) {
+		z.refuse(player, 35, "cannot move directly between storage and equipment")
+		return
+	}
 
 	set := z.data.Current()
 
@@ -57,6 +70,13 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 		for i := range player.inventory {
 			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.SrcSlot {
 				srcItem = &player.inventory[i]
+				break
+			}
+		}
+	} else if c.SrcWindow == db.WindowStorage {
+		for i := range player.storage {
+			if player.storage[i].Window == db.WindowStorage && player.storage[i].Slot == c.SrcSlot {
+				srcItem = &player.storage[i]
 				break
 			}
 		}
@@ -98,9 +118,33 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 			return // no-op
 		}
 		// Check fit
-		if !player.CanFitItem(c.DstSlot, srcItem.Height, srcItem.InstanceID) {
+		ignoredID := int64(0)
+		if c.SrcWindow == db.WindowInventory {
+			ignoredID = srcItem.InstanceID
+		}
+		if !player.CanFitItem(c.DstSlot, srcItem.Height, ignoredID) {
 			z.refuse(player, 40, "item does not fit in that slot")
 			return
+		}
+	} else if c.DstWindow == db.WindowStorage {
+		if c.SrcWindow == db.WindowStorage && c.SrcSlot == c.DstSlot {
+			return // no-op
+		}
+		// If swapping with an existing item in storage back into inventory:
+		if c.SrcWindow == db.WindowInventory {
+			var dstStorageItem *InventoryEntry
+			for i := range player.storage {
+				if player.storage[i].Window == db.WindowStorage && player.storage[i].Slot == c.DstSlot {
+					dstStorageItem = &player.storage[i]
+					break
+				}
+			}
+			if dstStorageItem != nil {
+				if !player.CanFitItem(c.SrcSlot, dstStorageItem.Height, srcItem.InstanceID) {
+					z.refuse(player, 40, "swapped storage item does not fit in inventory")
+					return
+				}
+			}
 		}
 	}
 
@@ -140,16 +184,34 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 				break
 			}
 		}
+	} else if r.SrcWindow == db.WindowStorage {
+		for i := range player.storage {
+			if player.storage[i].Window == db.WindowStorage && player.storage[i].Slot == r.SrcSlot {
+				srcItem = &player.storage[i]
+				srcIdx = i
+				break
+			}
+		}
 	}
 
 	// Locate dest item (if swap)
 	var dstItem *InventoryEntry
+	dstIdx := -1
 	if r.DstWindow == db.WindowEquipment {
 		dstItem = player.equipment[r.DstSlot]
 	} else if r.DstWindow == db.WindowInventory {
 		for i := range player.inventory {
 			if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.DstSlot {
 				dstItem = &player.inventory[i]
+				dstIdx = i
+				break
+			}
+		}
+	} else if r.DstWindow == db.WindowStorage {
+		for i := range player.storage {
+			if player.storage[i].Window == db.WindowStorage && player.storage[i].Slot == r.DstSlot {
+				dstItem = &player.storage[i]
+				dstIdx = i
 				break
 			}
 		}
@@ -197,6 +259,47 @@ func (z *Zone) onMoveCommitted(r persist.MoveResult) {
 		if dstItem != nil {
 			dstItem.Slot = r.SrcSlot
 			player.MarkGrid(r.SrcSlot, dstItem.Height, dstItem.InstanceID)
+		}
+	} else if r.SrcWindow == db.WindowInventory && r.DstWindow == db.WindowStorage {
+		entryCopy := *srcItem
+		if srcIdx >= 0 {
+			player.inventory = append(player.inventory[:srcIdx], player.inventory[srcIdx+1:]...)
+		}
+		entryCopy.Window = db.WindowStorage
+		entryCopy.Slot = r.DstSlot
+		if dstItem != nil {
+			dstCopy := *dstItem
+			dstCopy.Window = db.WindowInventory
+			dstCopy.Slot = r.SrcSlot
+			if dstIdx >= 0 {
+				player.storage = append(player.storage[:dstIdx], player.storage[dstIdx+1:]...)
+			}
+			player.inventory = append(player.inventory, dstCopy)
+			player.MarkGrid(r.SrcSlot, dstCopy.Height, dstCopy.InstanceID)
+		}
+		player.storage = append(player.storage, entryCopy)
+	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowInventory {
+		entryCopy := *srcItem
+		if srcIdx >= 0 {
+			player.storage = append(player.storage[:srcIdx], player.storage[srcIdx+1:]...)
+		}
+		entryCopy.Window = db.WindowInventory
+		entryCopy.Slot = r.DstSlot
+		if dstItem != nil {
+			dstCopy := *dstItem
+			dstCopy.Window = db.WindowStorage
+			dstCopy.Slot = r.SrcSlot
+			if dstIdx >= 0 {
+				player.inventory = append(player.inventory[:dstIdx], player.inventory[dstIdx+1:]...)
+			}
+			player.storage = append(player.storage, dstCopy)
+		}
+		player.inventory = append(player.inventory, entryCopy)
+		player.MarkGrid(r.DstSlot, entryCopy.Height, entryCopy.InstanceID)
+	} else if r.SrcWindow == db.WindowStorage && r.DstWindow == db.WindowStorage {
+		srcItem.Slot = r.DstSlot
+		if dstItem != nil {
+			dstItem.Slot = r.SrcSlot
 		}
 	}
 
@@ -268,6 +371,31 @@ func (z *Zone) resendInventory(player *Entity) {
 			AttrVal3:    eq.Attrs[3].Value,
 			AttrType4:   eq.Attrs[4].Type,
 			AttrVal4:    eq.Attrs[4].Value,
+		})
+	}
+	for _, st := range player.storage {
+		slots = append(slots, protocol.InvSlot{
+			Window:      uint8(st.Window),
+			Slot:        uint16(st.Slot),
+			InstanceID:  uint64(st.InstanceID),
+			Vnum:        uint32(st.Vnum),
+			Count:       uint32(st.Count),
+			Name:        itemName(set, st.Vnum),
+			RefineLevel: uint8(st.RefineLevel),
+			Height:      uint8(st.Height),
+			Socket0:     uint32(st.Sockets[0]),
+			Socket1:     uint32(st.Sockets[1]),
+			Socket2:     uint32(st.Sockets[2]),
+			AttrType0:   st.Attrs[0].Type,
+			AttrVal0:    st.Attrs[0].Value,
+			AttrType1:   st.Attrs[1].Type,
+			AttrVal1:    st.Attrs[1].Value,
+			AttrType2:   st.Attrs[2].Type,
+			AttrVal2:    st.Attrs[2].Value,
+			AttrType3:   st.Attrs[3].Type,
+			AttrVal3:    st.Attrs[3].Value,
+			AttrType4:   st.Attrs[4].Type,
+			AttrVal4:    st.Attrs[4].Value,
 		})
 	}
 	player.conn.Send(&protocol.Inventory{Slots: slots})
@@ -516,6 +644,9 @@ func (z *Zone) onNpcInteract(c CmdNpcInteract) {
 			ShopItems:            shopItems,
 			TeleportDestinations: teleportDests,
 		})
+		if dialogType == protocol.NpcTypeStorage {
+			z.resendInventory(player)
+		}
 	}
 }
 

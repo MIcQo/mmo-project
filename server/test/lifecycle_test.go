@@ -270,7 +270,7 @@ func TestDynamicDungeonAndKill9Recovery(t *testing.T) {
 		t.Fatalf("initial map = %d, want 1", enter.MapID)
 	}
 
-	// Request dungeon entrance for dungeon 10001 (Demon Outpost, template map 2, min level 1)
+	// Request dungeon entrance for dungeon 10001 (Demon Outpost, template map 3, min level 1)
 	c.Send(&protocol.DungeonEnter{DungeonVnum: 10001})
 
 	dngRes := c.AwaitOp(protocol.OpDungeonEnterResult).(*protocol.DungeonEnterResult)
@@ -281,10 +281,10 @@ func TestDynamicDungeonAndKill9Recovery(t *testing.T) {
 		t.Fatalf("instance id = %d, want >= 10001", dngRes.InstanceID)
 	}
 
-	// Await arrival inside instance (template map 2)
+	// Await arrival inside instance (template map 3)
 	arrival := c.Await("EnterWorld for dungeon instance", func(pk protocol.Packet) bool {
 		e, ok := pk.(*protocol.EnterWorld)
-		return ok && e.MapID == 2
+		return ok && e.MapID == 3
 	}).(*protocol.EnterWorld)
 
 	if arrival.Channel != 1 {

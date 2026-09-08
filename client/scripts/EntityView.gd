@@ -66,6 +66,18 @@ const PLAYER_MODELS := [
 
 # Mob proto vnum -> model. Unlisted vnums fall back to the minion.
 const MOB_MODELS := {
+	101: "res://assets/models/mobs/Skeleton_Minion.glb",
+	171: "res://assets/models/mobs/Skeleton_Minion.glb",
+	173: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	104: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	106: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	110: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	111: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	301: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	302: "res://assets/models/mobs/Skeleton_Mage.glb",
+	303: "res://assets/models/mobs/Skeleton_Warrior.glb",
+	401: "res://assets/models/mobs/Skeleton_Rogue.glb",
+	402: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1001: "res://assets/models/mobs/Skeleton_Minion.glb",
 	1002: "res://assets/models/mobs/Skeleton_Warrior.glb",
 	1003: "res://assets/models/mobs/Skeleton_Rogue.glb",
@@ -85,6 +97,18 @@ const NPC_MODELS := {
 	9003: "res://assets/models/characters/Mage.glb",
 	9004: "res://assets/models/characters/Barbarian.glb",
 	9005: "res://assets/models/characters/Warrior_M.glb",
+	9006: "res://assets/models/characters/Knight.glb",
+	9007: "res://assets/models/characters/Mage.glb",
+	9008: "res://assets/models/characters/Rogue.glb",
+	9012: "res://assets/models/characters/Mage.glb",
+	9013: "res://assets/models/characters/Warrior_M.glb",
+	9014: "res://assets/models/characters/Warrior_F.glb",
+	9015: "res://assets/models/characters/Ninja_M.glb",
+	9016: "res://assets/models/characters/Ninja_F.glb",
+	9017: "res://assets/models/characters/Sura_M.glb",
+	9018: "res://assets/models/characters/Sura_F.glb",
+	9019: "res://assets/models/characters/Shaman_M.glb",
+	9020: "res://assets/models/characters/Shaman_F.glb",
 }
 const NPC_FALLBACK_MODEL := "res://assets/models/characters/Barbarian.glb"
 const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
@@ -93,6 +117,18 @@ const MOB_FALLBACK_MODEL := "res://assets/models/mobs/Skeleton_Minion.glb"
 # to be able to tell one apart before walking into its aggro range. The boss
 # shares the warrior model with the cursed skeletons and is told apart by size.
 const MOB_SCALES := {
+	101: 0.8,
+	171: 0.75,
+	173: 0.85,
+	104: 1.0,
+	106: 1.1,
+	110: 1.3,
+	111: 1.35,
+	301: 1.0,
+	302: 1.0,
+	303: 1.25,
+	401: 1.15,
+	402: 1.25,
 	1101: 1.25,
 	1102: 1.5,
 	1006: 1.6,

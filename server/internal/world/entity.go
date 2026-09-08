@@ -56,6 +56,9 @@ const (
 
 	// MaxEntities is the largest slab capacity the ID layout can address.
 	MaxEntities = entityIndexMask
+
+	// StorageSlots is the 45-slot capacity of the account safebox.
+	StorageSlots = 45
 )
 
 // makeEntityID masks both halves. Without the generation mask, a slot recycled
@@ -146,6 +149,7 @@ type Entity struct {
 	gold           int64
 	equipment      [10]*InventoryEntry
 	inventory      []InventoryEntry
+	storage        []InventoryEntry
 	gridOcc        [4][9][5]int64
 	lastSaveAt     time.Time
 	invisibleUntil time.Time
@@ -189,6 +193,7 @@ type Entity struct {
 	homeX, homeY float32
 	target       EntityID
 	state        MobState
+	mobType      string
 	// moving mirrors the Moving flag last broadcast for this mob, so the tick
 	// can send exactly one stop packet when it comes to rest rather than one
 	// every tick it stands still.
@@ -544,4 +549,18 @@ func (e *Entity) SetGM(isGM bool) {
 	if e != nil {
 		e.isGM = isGM
 	}
+}
+
+func (e *Entity) MobType() string {
+	if e == nil {
+		return ""
+	}
+	return e.mobType
+}
+
+func (e *Entity) Storage() []InventoryEntry {
+	if e == nil {
+		return nil
+	}
+	return e.storage
 }

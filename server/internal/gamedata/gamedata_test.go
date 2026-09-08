@@ -10,7 +10,7 @@ import (
 // isolates the one field it is about.
 func baseMob() Mob {
 	return Mob{
-		Vnum: 9001, Name: "Test Mob", Level: 1, Rank: RankNormal, MaxHP: 10,
+		Vnum: 9001, Name: "Test Mob", Level: 1, Type: "Animal", Rank: RankNormal, MaxHP: 10,
 		MoveSpeed: 3, AttackRange: 1.5, ChaseRange: 10,
 	}
 }
@@ -313,7 +313,7 @@ func TestShippedLevelsAndClassesLoad(t *testing.T) {
 // can actually chase. Tests mutate a copy so each case isolates one rule.
 func baseMetin() Mob {
 	return Mob{
-		Vnum: 9500, Name: "Test Metin", Level: 1, Rank: RankMetin, MaxHP: 100,
+		Vnum: 9500, Name: "Test Metin", Level: 1, Type: "Metin Stone", Rank: RankMetin, MaxHP: 100,
 		Waves: []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: 2}},
 	}
 }
@@ -536,7 +536,7 @@ func TestShippedMetinsValidate(t *testing.T) {
 // with it, because a warp to a map nothing spawns on is itself rejected.
 func validateWarp(w Warp) error {
 	s := baseSet()
-	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Level: 1, Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
+	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Level: 1, Type: "Animal", Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
 	s.Spawns = []Spawn{
 		{MapID: 1, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
 		{MapID: 2, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
@@ -725,12 +725,15 @@ func TestMobLevelsAreDeclared(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load protos: %v", err)
 	}
-	if len(set.Mobs) != 12 {
-		t.Errorf("expected 12 mobs, got %d", len(set.Mobs))
+	if len(set.Mobs) < 12 {
+		t.Errorf("expected at least 12 mobs, got %d", len(set.Mobs))
 	}
 	for _, m := range set.Mobs {
 		if m.Level <= 0 {
 			t.Errorf("mob %d (%s) has invalid level %d", m.Vnum, m.Name, m.Level)
+		}
+		if !KnownMobTypes[m.Type] {
+			t.Errorf("mob %d (%s) has invalid type %q", m.Vnum, m.Name, m.Type)
 		}
 	}
 

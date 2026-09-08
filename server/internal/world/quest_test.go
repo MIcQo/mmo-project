@@ -17,7 +17,7 @@ func TestQuestLoadAndAccept(t *testing.T) {
 	}
 
 	q2 := set.Quests[2]
-	if q2 == nil || q2.Type != "kill" || q2.TargetVnum != 1004 || q2.TargetCount != 5 {
+	if q2 == nil || q2.Type != "kill" || q2.TargetVnum != 101 || q2.TargetCount != 5 {
 		t.Fatalf("quest 2 unexpected: %+v", q2)
 	}
 
@@ -45,7 +45,7 @@ func TestQuestKillProgress(t *testing.T) {
 	p := z.addPlayer(20, 20)
 	p.level = 1
 
-	// Accept Quest 2 (kill 5 wild dogs 1004)
+	// Accept Quest 2 (kill 5 wild dogs 101)
 	z.onQuestAction(CmdQuestAction{
 		ConnID:  p.connID,
 		QuestID: 2,
@@ -53,27 +53,27 @@ func TestQuestKillProgress(t *testing.T) {
 	})
 
 	// Slay a wild dog
-	z.updateQuestKillProgress(p, 1004)
+	z.updateQuestKillProgress(p, 101)
 	if p.quests[2].Progress != 1 {
 		t.Fatalf("expected progress 1, got %d", p.quests[2].Progress)
 	}
 
 	// Slay 4 more
 	for i := 0; i < 4; i++ {
-		z.updateQuestKillProgress(p, 1004)
+		z.updateQuestKillProgress(p, 101)
 	}
 	if p.quests[2].Progress != 5 {
 		t.Fatalf("expected progress 5, got %d", p.quests[2].Progress)
 	}
 
 	// Slaying a 6th does not overflow target_count
-	z.updateQuestKillProgress(p, 1004)
+	z.updateQuestKillProgress(p, 101)
 	if p.quests[2].Progress != 5 {
 		t.Fatalf("expected progress capped at 5, got %d", p.quests[2].Progress)
 	}
 
-	// Slaying unrelated mob (e.g. 101) does not touch quest 2
-	z.updateQuestKillProgress(p, 101)
+	// Slaying unrelated mob (e.g. 1001) does not touch quest 2
+	z.updateQuestKillProgress(p, 1001)
 	if p.quests[2].Progress != 5 {
 		t.Fatalf("expected progress still 5, got %d", p.quests[2].Progress)
 	}

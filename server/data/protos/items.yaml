@@ -226,3 +226,39 @@
   buy_price: 50000
   sell_price: 10000
 
+- vnum: 50060
+  name: Peach Blossom
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 100
+
+- vnum: 50061
+  name: Wolf Fur
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 250
+
+- vnum: 50062
+  name: Bear Gall
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 500
+
+- vnum: 50063
+  name: Cursed Remains
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 750
+
+- vnum: 50064
+  name: White Oath Pin
+  type: material
+  stackable: true
+  height: 1
+  sell_price: 1000
+
+

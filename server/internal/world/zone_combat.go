@@ -775,6 +775,7 @@ func (z *Zone) spawnPendingWaves() {
 			e.Weapon = ParseWeaponType(proto.WeaponType)
 			e.HP, e.MaxHP = proto.MaxHP, proto.MaxHP
 			e.level = proto.Level
+			e.mobType = proto.Type
 			e.X, e.Y = at[i][0], at[i][1]
 			// Home is the stone, not where the summon happens to stand. That
 			// makes chase_range mean "how far from the stone this fight can be
@@ -1752,6 +1753,7 @@ func (z *Zone) spawnFromSlot(slotIdx int) {
 	e.Weapon = ParseWeaponType(proto.WeaponType)
 	e.HP, e.MaxHP = proto.MaxHP, proto.MaxHP
 	e.level = proto.Level
+	e.mobType = proto.Type
 	e.X, e.Y = x, y
 	e.homeX, e.homeY = x, y
 	e.state = MobIdle
@@ -1855,8 +1857,29 @@ func (z *Zone) onSelectJob(c CmdSelectJob) {
 		return
 	}
 
+	// Check proximity to skill teacher if any teachers exist on the zone.
+	hasTeachers := false
+	teacherInRange := false
+	set := z.data.Current()
+	z.slab.Each(func(ent *Entity) {
+		if ent.Kind == KindNPC {
+			if npcProto := set.NPCs[ent.Vnum]; npcProto != nil && npcProto.Type == "skill_teacher" {
+				hasTeachers = true
+				if npcProto.TeachingClass == playerClass+1 && npcProto.TeachingSubJob == tree {
+					if dist2D(p.X, p.Y, ent.X, ent.Y) <= 10.0 {
+						teacherInRange = true
+					}
+				}
+			}
+		}
+	})
+	if hasTeachers && !teacherInRange {
+		z.refuse(p, 48, "too far away from skill teacher")
+		return
+	}
+
 	p.job = tree
-	skills := z.data.Current().SkillsForClassTree(playerClass, tree)
+	skills := set.SkillsForClassTree(playerClass, tree)
 	var vnums []int
 	for _, sk := range skills {
 		vnums = append(vnums, sk.Vnum)

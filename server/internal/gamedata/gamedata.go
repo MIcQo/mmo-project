@@ -49,12 +49,21 @@ type TeleportDest struct {
 	Price     int     `yaml:"price"`
 }
 
+type Map struct {
+	ID       int    `yaml:"id"`
+	Name     string `yaml:"name"`
+	Empire   int    `yaml:"empire"`
+	MinLevel int    `yaml:"min_level"`
+}
+
 type NPC struct {
-	Vnum         int            `yaml:"vnum"`
-	Name         string         `yaml:"name"`
-	Type         string         `yaml:"type"` // shop, blacksmith, storage, teleporter
-	ShopItems    []ShopItem     `yaml:"shop_items"`
-	Destinations []TeleportDest `yaml:"destinations"`
+	Vnum           int            `yaml:"vnum"`
+	Name           string         `yaml:"name"`
+	Type           string         `yaml:"type"` // shop, blacksmith, storage, teleporter, quest, stable_boy, skill_teacher
+	TeachingClass  int            `yaml:"teaching_class"`
+	TeachingSubJob int            `yaml:"teaching_sub_job"`
+	ShopItems      []ShopItem     `yaml:"shop_items"`
+	Destinations   []TeleportDest `yaml:"destinations"`
 }
 
 type DropEntry struct {
@@ -101,6 +110,7 @@ type Mob struct {
 	Vnum          int     `yaml:"vnum"`
 	Name          string  `yaml:"name"`
 	Level         int     `yaml:"level"`
+	Type          string  `yaml:"type"`
 	Rank          string  `yaml:"rank"`
 	MaxHP         int     `yaml:"max_hp"`
 	AttackMin     int     `yaml:"attack_min"`
@@ -298,6 +308,7 @@ type Set struct {
 	Items      map[int]*Item
 	Mobs       map[int]*Mob
 	NPCs       map[int]*NPC
+	Maps       map[int]*Map
 	DropTables map[string]*DropTable
 	Spawns     []Spawn
 	Warps      []Warp
@@ -447,6 +458,10 @@ func Load(dir string) (*Set, error) {
 	if err := readYAML(filepath.Join(dir, "dungeons.yaml"), &dungeons); err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
+	var maps []Map
+	if err := readYAML(filepath.Join(dir, "maps.yaml"), &maps); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	var quests []Quest
 	if err := readYAML(filepath.Join(dir, "quests.yaml"), &quests); err != nil && !os.IsNotExist(err) {
 		return nil, err
@@ -456,6 +471,7 @@ func Load(dir string) (*Set, error) {
 		Items:                make(map[int]*Item, len(items)),
 		Mobs:                 make(map[int]*Mob, len(mobs)),
 		NPCs:                 make(map[int]*NPC, len(npcs)),
+		Maps:                 make(map[int]*Map, len(maps)),
 		DropTables:           make(map[string]*DropTable, len(tables)),
 		Spawns:               spawns,
 		Warps:                warps,
@@ -511,6 +527,12 @@ func Load(dir string) (*Set, error) {
 		}
 		set.Dungeons[dungeons[i].Vnum] = &dungeons[i]
 	}
+	for i := range maps {
+		if _, dup := set.Maps[maps[i].ID]; dup {
+			return nil, fmt.Errorf("maps.yaml: duplicate id %d", maps[i].ID)
+		}
+		set.Maps[maps[i].ID] = &maps[i]
+	}
 	for i := range quests {
 		if _, dup := set.Quests[quests[i].ID]; dup {
 			return nil, fmt.Errorf("quests.yaml: duplicate id %d", quests[i].ID)
@@ -545,6 +567,20 @@ var KnownSkillTypes = map[string]bool{
 	"buff":     true,
 }
 
+// KnownMobTypes defines the canonical Metin2 monster families.
+var KnownMobTypes = map[string]bool{
+	"Animal":      true,
+	"Devil":       true,
+	"Half-Human":  true,
+	"Mystic":      true,
+	"Orc":         true,
+	"Undead":      true,
+	"Desert":      true,
+	"Insect":      true,
+	"Zodiac":      true,
+	"Metin Stone": true,
+}
+
 // KnownStatScaling defines status attributes that scale skills.
 var KnownStatScaling = map[string]bool{
 	"":   true,
@@ -559,7 +595,7 @@ var KnownStatScaling = map[string]bool{
 // every attack as a punch.
 var KnownWeaponTypes = map[string]bool{
 	"": true, "unarmed": true, "sword_1h": true, "dagger": true,
-	"axe_2h": true, "staff": true, "crossbow": true,
+	"axe_2h": true, "staff": true, "crossbow": true, "bow": true,
 }
 
 var KnownEquipSlots = map[string]bool{
@@ -588,6 +624,14 @@ func (s *Set) validate() error {
 			return fmt.Errorf("item %d (%s) is a weapon but has no weapon_type", it.Vnum, it.Name)
 		}
 	}
+	for _, mp := range s.Maps {
+		if mp.ID <= 0 {
+			return fmt.Errorf("map id %d must be positive", mp.ID)
+		}
+		if mp.Name == "" {
+			return fmt.Errorf("map %d must have a name", mp.ID)
+		}
+	}
 	for _, npc := range s.NPCs {
 		if npc.Vnum <= 0 {
 			return fmt.Errorf("npc vnum %d must be positive", npc.Vnum)
@@ -604,6 +648,10 @@ func (s *Set) validate() error {
 			}
 		case "blacksmith", "storage", "quest", "stable_boy":
 			// valid
+		case "skill_teacher":
+			if npc.TeachingClass <= 0 || npc.TeachingSubJob <= 0 {
+				return fmt.Errorf("npc %d (%s) skill_teacher must specify positive teaching_class and teaching_sub_job", npc.Vnum, npc.Name)
+			}
 		case "teleporter":
 			if len(npc.Destinations) == 0 {
 				return fmt.Errorf("npc %d (%s) teleporter must have at least one destination", npc.Vnum, npc.Name)
@@ -636,6 +684,9 @@ func (s *Set) validate() error {
 	for _, m := range s.Mobs {
 		if m.Level <= 0 {
 			return fmt.Errorf("mob %d (%s): level must be positive", m.Vnum, m.Name)
+		}
+		if !KnownMobTypes[m.Type] {
+			return fmt.Errorf("mob %d (%s): unknown or missing type %q", m.Vnum, m.Name, m.Type)
 		}
 		if !KnownWeaponTypes[m.WeaponType] {
 			return fmt.Errorf("mob %d (%s): unknown weapon_type %q", m.Vnum, m.Name, m.WeaponType)

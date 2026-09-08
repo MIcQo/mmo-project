@@ -12,9 +12,254 @@
 # rather than wrong. `metin` is the odd one: a stone that never moves, never
 # hunts and never retaliates -- it answers a hit with a summoned wave instead.
 
+# ---------------------------------------------------------------- early animals & humanoids
+
+- vnum: 101
+  name: Wild Dog
+  level: 1
+  type: Animal
+  max_hp: 35
+  attack_min: 15
+  attack_max: 25
+  defense: 1
+  move_speed: 3.5
+  attack_range: 1.5
+  attack_speed_ms: 1200
+  aggro_range: 0.0
+  chase_range: 12.0
+  respawn_sec: 15
+  exp: 15
+  weapon_type: unarmed
+  drop_table: wild_dog
+  yang_min: 5
+  yang_max: 20
+
+- vnum: 171
+  name: Hungry Stray Dog
+  level: 1
+  type: Animal
+  max_hp: 30
+  attack_min: 12
+  attack_max: 20
+  defense: 1
+  move_speed: 3.5
+  attack_range: 1.5
+  attack_speed_ms: 1200
+  aggro_range: 0.0
+  chase_range: 12.0
+  respawn_sec: 15
+  exp: 12
+  weapon_type: unarmed
+  drop_table: stray_dog
+  yang_min: 5
+  yang_max: 15
+
+- vnum: 173
+  name: Hungry Wolf
+  level: 3
+  type: Animal
+  max_hp: 55
+  attack_min: 25
+  attack_max: 40
+  defense: 2
+  move_speed: 3.8
+  attack_range: 1.5
+  attack_speed_ms: 1100
+  aggro_range: 0.0
+  chase_range: 14.0
+  respawn_sec: 20
+  exp: 28
+  weapon_type: unarmed
+  drop_table: wolf
+  yang_min: 15
+  yang_max: 35
+
+- vnum: 104
+  name: Alpha Wolf
+  level: 4
+  type: Animal
+  max_hp: 75
+  attack_min: 30
+  attack_max: 50
+  defense: 3
+  move_speed: 4.0
+  attack_range: 1.5
+  attack_speed_ms: 1100
+  aggro_range: 6.0
+  chase_range: 16.0
+  respawn_sec: 25
+  exp: 42
+  weapon_type: unarmed
+  drop_table: alpha_wolf
+  yang_min: 20
+  yang_max: 50
+
+- vnum: 106
+  name: Grey Wolf
+  level: 9
+  type: Animal
+  max_hp: 110
+  attack_min: 45
+  attack_max: 68
+  defense: 4
+  move_speed: 3.8
+  attack_range: 1.5
+  attack_speed_ms: 1100
+  aggro_range: 6.0
+  chase_range: 16.0
+  respawn_sec: 25
+  exp: 75
+  weapon_type: unarmed
+  drop_table: grey_wolf
+  yang_min: 40
+  yang_max: 90
+
+- vnum: 110
+  name: Bear
+  level: 12
+  type: Animal
+  max_hp: 160
+  attack_min: 55
+  attack_max: 85
+  defense: 5
+  move_speed: 2.8
+  attack_range: 1.8
+  attack_speed_ms: 1400
+  aggro_range: 0.0
+  chase_range: 16.0
+  respawn_sec: 30
+  exp: 115
+  weapon_type: unarmed
+  drop_table: bear
+  yang_min: 60
+  yang_max: 130
+
+- vnum: 111
+  name: Tiger
+  level: 18
+  type: Animal
+  max_hp: 240
+  attack_min: 75
+  attack_max: 110
+  defense: 6
+  move_speed: 3.8
+  attack_range: 1.8
+  attack_speed_ms: 1200
+  aggro_range: 7.0
+  chase_range: 20.0
+  respawn_sec: 35
+  exp: 180
+  weapon_type: unarmed
+  drop_table: tiger
+  yang_min: 90
+  yang_max: 200
+
+- vnum: 301
+  name: White Oath Soldier
+  level: 18
+  type: Half-Human
+  max_hp: 230
+  attack_min: 70
+  attack_max: 105
+  defense: 6
+  move_speed: 3.4
+  attack_range: 1.6
+  attack_speed_ms: 1200
+  aggro_range: 6.0
+  chase_range: 18.0
+  respawn_sec: 30
+  exp: 170
+  weapon_type: sword_1h
+  drop_table: white_oath
+  yang_min: 80
+  yang_max: 180
+
+- vnum: 302
+  name: White Oath Archer
+  level: 20
+  type: Half-Human
+  max_hp: 210
+  attack_min: 75
+  attack_max: 115
+  defense: 5
+  move_speed: 3.2
+  attack_range: 2.0
+  attack_speed_ms: 1500
+  aggro_range: 7.0
+  chase_range: 20.0
+  respawn_sec: 30
+  exp: 200
+  weapon_type: bow
+  drop_table: white_oath
+  yang_min: 100
+  yang_max: 220
+
+- vnum: 303
+  name: White Oath Commander
+  level: 24
+  type: Half-Human
+  max_hp: 340
+  attack_min: 90
+  attack_max: 135
+  defense: 8
+  move_speed: 3.5
+  attack_range: 1.8
+  attack_speed_ms: 1300
+  aggro_range: 7.0
+  chase_range: 22.0
+  respawn_sec: 40
+  exp: 290
+  weapon_type: sword_1h
+  drop_table: white_oath_commander
+  yang_min: 140
+  yang_max: 300
+
+- vnum: 401
+  name: Black Wind Soldier
+  level: 25
+  type: Half-Human
+  max_hp: 360
+  attack_min: 95
+  attack_max: 140
+  defense: 8
+  move_speed: 3.5
+  attack_range: 1.6
+  attack_speed_ms: 1200
+  aggro_range: 7.0
+  chase_range: 20.0
+  respawn_sec: 35
+  exp: 310
+  weapon_type: dagger
+  drop_table: black_wind
+  yang_min: 150
+  yang_max: 320
+
+- vnum: 402
+  name: Black Wind Maniac
+  level: 27
+  type: Half-Human
+  max_hp: 420
+  attack_min: 110
+  attack_max: 160
+  defense: 9
+  move_speed: 3.6
+  attack_range: 1.8
+  attack_speed_ms: 1200
+  aggro_range: 8.0
+  chase_range: 24.0
+  respawn_sec: 40
+  exp: 370
+  weapon_type: sword_1h
+  drop_table: black_wind
+  yang_min: 180
+  yang_max: 380
+
+# ---------------------------------------------------------------- undead & skeletons
+
 - vnum: 1001
   name: Skeleton Minion
   level: 1
+  type: Undead
   max_hp: 40
   attack_min: 24
   attack_max: 48
@@ -34,6 +279,7 @@
 - vnum: 1002
   name: Skeleton Warrior
   level: 5
+  type: Undead
   max_hp: 90
   attack_min: 48
   attack_max: 88
@@ -53,6 +299,7 @@
 - vnum: 1003
   name: Skeleton Rogue
   level: 3
+  type: Undead
   max_hp: 60
   attack_min: 56
   attack_max: 96
@@ -69,12 +316,10 @@
   yang_min: 20
   yang_max: 50
 
-# The first mob a fresh character meets, and the introduction to chase-and-melee:
-# normal rank, so it ignores you until you swing at it. chase_range must stay
-# non-zero or aggroMob refuses to wake it even when hit.
 - vnum: 1004
   name: Skeleton Acolyte
   level: 1
+  type: Undead
   max_hp: 45
   attack_min: 16
   attack_max: 40
@@ -91,12 +336,10 @@
   yang_min: 5
   yang_max: 20
 
-# Aggressive rank. Hunts anything that walks into its 8-unit aggro range, which
-# is what makes the cursed field south of town a place you have to be careful
-# in rather than a field of targets.
 - vnum: 1005
   name: Cursed Skeleton
   level: 7
+  type: Undead
   rank: cursed
   max_hp: 70
   attack_min: 40
@@ -114,14 +357,10 @@
   yang_min: 30
   yang_max: 70
 
-# The one boss on map 1. Tuned so it cannot be stood in front of: it out-damages
-# the ~9 HP/s a level-1 player regenerates, and player attacks land 3 unarmed
-# (up to 18 with a Battle Axe) after its defense, so a straight trade loses. A
-# player moves at 5.0 against its 3.2, so disengaging and coming back is the
-# way through it.
 - vnum: 1006
   name: Malakar the Bonelord
   level: 15
+  type: Undead
   rank: boss
   max_hp: 260
   attack_min: 88
@@ -130,8 +369,6 @@
   move_speed: 3.2
   attack_range: 2.2
   attack_speed_ms: 1500
-  # 8.0 is the ceiling: proximity aggro can only see as far as the AoI
-  # neighbourhood guarantees, and gamedata refuses anything larger at boot.
   aggro_range: 8.0
   chase_range: 30.0
   respawn_sec: 300
@@ -141,15 +378,10 @@
   yang_min: 200
   yang_max: 500
 
-# Passive, weak, and always drops. The e2e test kills this one, and matches on
-# its name -- renaming it means updating server/test/e2e_test.go too.
-#
-# exp is tuned to the level table: levels.yaml needs 300 to leave level 1, so
-# three kills reach level 2. server/test/progression_test.go levels up on these
-# and world.TestDummyExpReachesLevelTwoInThreeKills pins the ratio.
 - vnum: 1099
   name: Training Dummy
   level: 1
+  type: Undead
   max_hp: 20
   attack_min: 0
   attack_max: 0
@@ -166,107 +398,10 @@
   yang_min: 50
   yang_max: 100
 
-# ---------------------------------------------------------------- metin stones
-
-# A metin stone. Stationary and inert: it never moves, never hunts, never
-# retaliates and -- unlike every mob -- never regenerates. Hitting it crosses
-# `waves` thresholds on the way down, and each crossing summons `count` of
-# `mob_vnum` around the stone, already chasing whoever swung. Breaking it rolls
-# drop_table and awards exp like any kill; the summons still standing vanish
-# with it.
-#
-# Wave mobs must be able to chase -- move_speed and chase_range both non-zero --
-# or tickMobBrain's passive early-out leaves them standing there. gamedata
-# refuses that at boot rather than letting it read as an AI bug.
-#
-# Metin2 10-wave schedule: 2x 1 group, 4x 2 groups, 4x 3 groups.
-- vnum: 2001
-  name: Metin of Sorrow
-  level: 5
-  rank: metin
-  max_hp: 1200
-  attack_min: 0
-  attack_max: 0
-  defense: 5
-  move_speed: 0.0
-  attack_range: 0.0
-  attack_speed_ms: 100000
-  aggro_range: 0.0
-  chase_range: 0.0
-  respawn_sec: 300
-  exp: 800
-  weapon_type: unarmed
-  drop_table: metin_sorrow
-  yang_min: 500
-  yang_max: 1200
-  # 10 spawns: 1 group x2, 2 groups x4, 3 groups x4
-  waves:
-    - {at_hp_pct: 90, mob_vnum: 1001, count: 1}
-    - {at_hp_pct: 80, mob_vnum: 1001, count: 1}
-    - {at_hp_pct: 70, mob_vnum: 1001, count: 2}
-    - {at_hp_pct: 60, mob_vnum: 1001, count: 2}
-    - {at_hp_pct: 50, mob_vnum: 1001, count: 2}
-    - {at_hp_pct: 40, mob_vnum: 1002, count: 2}
-    - {at_hp_pct: 30, mob_vnum: 1002, count: 3}
-    - {at_hp_pct: 20, mob_vnum: 1002, count: 3}
-    - {at_hp_pct: 10, mob_vnum: 1002, count: 3}
-    - {at_hp_pct: 5, mob_vnum: 1002, count: 3}
-
-# The e2e stone: one small wave, and always drops. server/test/metin_test.go
-# matches on this name -- renaming it means updating that file too.
-#
-# Tuned for determinism against a level-1 Warrior, which is what the acceptance
-# test brings: unarmed, attack_min == attack_max == 7 (classes.yaml), one swing
-# every 800 ms against defence 0. So the second swing crosses the 88% threshold
-# and the stone takes about sixteen more to break.
-#
-# Both ends of that are load-bearing. Break it in three and the wave never
-# arrives -- a summon has to spawn, walk in from the summon ring and clear a
-# 1200 ms cooldown first. Give it 250 HP and the fight runs long enough that a
-# Skeleton Minion's 20-44 a hit outpaces the ~8.7 HP/s a level-1 character
-# regenerates, and the test dies instead of finishing.
-- vnum: 2099
-  name: Cracked Metin
-  level: 1
-  rank: metin
-  max_hp: 120
-  attack_min: 0
-  attack_max: 0
-  defense: 0
-  move_speed: 0.0
-  attack_range: 0.0
-  attack_speed_ms: 100000
-  aggro_range: 0.0
-  chase_range: 0.0
-  respawn_sec: 20
-  exp: 50
-  weapon_type: unarmed
-  drop_table: always_drops
-  yang_min: 100
-  yang_max: 200
-  # Two rungs, and the second one is not decoration. A melee swing is an arc, so
-  # a player breaking the stone is also cutting down whatever is standing next to
-  # them: the first summon is dead long before the stone is. The 10% rung puts a
-  # live one on the field two swings from the end, which is what lets the
-  # acceptance test watch a summon despawn *with* the stone rather than watch it
-  # get killed first.
-  waves:
-    - {at_hp_pct: 88, mob_vnum: 1001, count: 1}
-    - {at_hp_pct: 10, mob_vnum: 1001, count: 1}
-
-# ---------------------------------------------------------------- map02, the highlands
-#
-# The reason a second map exists is that it has to feel like somewhere else, and
-# the mob table is most of that. These hit roughly twice as hard as the starter
-# field and carry more HP, which is what the warp's min_level gate is protecting
-# a new character from.
-#
-# They reuse the KayKit skeleton models by vnum (see MOB_MODELS in
-# EntityView.gd); the art direction question the roadmap parks at D1 is not
-# settled by adding content here.
 - vnum: 1101
   name: Highland Revenant
   level: 20
+  type: Undead
   max_hp: 180
   attack_min: 42
   attack_max: 70
@@ -274,8 +409,6 @@
   move_speed: 3.2
   attack_range: 1.6
   attack_speed_ms: 1300
-  # Aggressive. The highlands are not a place you wander through reading the
-  # scenery, which is the difference the player is meant to feel on arrival.
   aggro_range: 7.0
   chase_range: 16.0
   respawn_sec: 25
@@ -288,6 +421,7 @@
 - vnum: 1102
   name: Highland Marauder
   level: 25
+  type: Undead
   max_hp: 240
   attack_min: 55
   attack_max: 92
@@ -304,35 +438,443 @@
   yang_min: 100
   yang_max: 220
 
-# The highlands' own metin stone. Its waves are Revenants rather than Minions,
-# so breaking one is a real fight rather than the tutorial version.
-- vnum: 2002
-  name: Metin of Stone
-  level: 10
+# ---------------------------------------------------------------- metin stones
+
+- vnum: 2001
+  name: Metin of Sorrow
+  level: 5
+  type: Metin Stone
   rank: metin
-  max_hp: 900
+  max_hp: 1200
   attack_min: 0
   attack_max: 0
-  defense: 4
+  defense: 5
   move_speed: 0.0
   attack_range: 0.0
   attack_speed_ms: 100000
   aggro_range: 0.0
   chase_range: 0.0
-  respawn_sec: 120
-  exp: 400
+  respawn_sec: 300
+  exp: 800
+  weapon_type: unarmed
+  drop_table: metin_sorrow
+  yang_min: 500
+  yang_max: 1200
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 101, count: 1}
+    - {at_hp_pct: 80, mob_vnum: 101, count: 1}
+    - {at_hp_pct: 70, mob_vnum: 101, count: 2}
+    - {at_hp_pct: 60, mob_vnum: 173, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 173, count: 2}
+    - {at_hp_pct: 40, mob_vnum: 104, count: 2}
+    - {at_hp_pct: 30, mob_vnum: 104, count: 3}
+    - {at_hp_pct: 20, mob_vnum: 104, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 104, count: 3}
+    - {at_hp_pct: 5, mob_vnum: 104, count: 3}
+
+- vnum: 2002
+  name: Metin of Stone
+  level: 10
+  type: Metin Stone
+  rank: metin
+  max_hp: 1500
+  attack_min: 0
+  attack_max: 0
+  defense: 6
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 1000
   weapon_type: unarmed
   drop_table: metin_sorrow
   yang_min: 800
   yang_max: 1800
   waves:
-    - {at_hp_pct: 90, mob_vnum: 1101, count: 1}
-    - {at_hp_pct: 80, mob_vnum: 1101, count: 1}
-    - {at_hp_pct: 70, mob_vnum: 1101, count: 2}
-    - {at_hp_pct: 60, mob_vnum: 1101, count: 2}
-    - {at_hp_pct: 50, mob_vnum: 1101, count: 2}
-    - {at_hp_pct: 40, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 90, mob_vnum: 104, count: 1}
+    - {at_hp_pct: 80, mob_vnum: 104, count: 1}
+    - {at_hp_pct: 70, mob_vnum: 106, count: 2}
+    - {at_hp_pct: 60, mob_vnum: 106, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 106, count: 2}
+    - {at_hp_pct: 40, mob_vnum: 110, count: 2}
+    - {at_hp_pct: 30, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 20, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 5, mob_vnum: 110, count: 3}
+
+- vnum: 2003
+  name: Metin of Combat
+  level: 10
+  type: Metin Stone
+  rank: metin
+  max_hp: 1500
+  attack_min: 0
+  attack_max: 0
+  defense: 6
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 1000
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 800
+  yang_max: 1800
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 101, count: 2}
+    - {at_hp_pct: 70, mob_vnum: 173, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 104, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 104, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 106, count: 3}
+
+- vnum: 2004
+  name: Metin of Battle
+  level: 15
+  type: Metin Stone
+  rank: metin
+  max_hp: 2000
+  attack_min: 0
+  attack_max: 0
+  defense: 8
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 1400
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 1000
+  yang_max: 2200
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 104, count: 2}
+    - {at_hp_pct: 70, mob_vnum: 106, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 111, count: 2}
+
+- vnum: 2005
+  name: Metin of Greed
+  level: 20
+  type: Metin Stone
+  rank: metin
+  max_hp: 2600
+  attack_min: 0
+  attack_max: 0
+  defense: 10
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 1900
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 1200
+  yang_max: 2600
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 106, count: 2}
+    - {at_hp_pct: 70, mob_vnum: 110, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 111, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 301, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 301, count: 3}
+
+- vnum: 2006
+  name: Metin of Black
+  level: 25
+  type: Metin Stone
+  rank: metin
+  max_hp: 3300
+  attack_min: 0
+  attack_max: 0
+  defense: 12
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 2500
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 1500
+  yang_max: 3000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 111, count: 2}
+    - {at_hp_pct: 70, mob_vnum: 301, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 302, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 302, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 303, count: 2}
+
+- vnum: 2007
+  name: Metin of Darkness
+  level: 30
+  type: Metin Stone
+  rank: metin
+  max_hp: 4200
+  attack_min: 0
+  attack_max: 0
+  defense: 14
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 3200
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 1800
+  yang_max: 3500
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 301, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 302, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 303, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 401, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 401, count: 3}
+
+- vnum: 2008
+  name: Metin of Jealousy
+  level: 35
+  type: Metin Stone
+  rank: metin
+  max_hp: 5200
+  attack_min: 0
+  attack_max: 0
+  defense: 16
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 4000
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 2200
+  yang_max: 4200
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 302, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 303, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 401, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 402, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 402, count: 3}
+
+- vnum: 2009
+  name: Metin of Soul
+  level: 40
+  type: Metin Stone
+  rank: metin
+  max_hp: 6400
+  attack_min: 0
+  attack_max: 0
+  defense: 18
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 5000
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 2600
+  yang_max: 5000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 401, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 402, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 402, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 1101, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1101, count: 3}
+
+- vnum: 2010
+  name: Metin of Shadow
+  level: 45
+  type: Metin Stone
+  rank: metin
+  max_hp: 7800
+  attack_min: 0
+  attack_max: 0
+  defense: 20
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 6200
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 3000
+  yang_max: 6000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 402, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 1101, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 1101, count: 3}
     - {at_hp_pct: 30, mob_vnum: 1102, count: 3}
-    - {at_hp_pct: 20, mob_vnum: 1102, count: 3}
     - {at_hp_pct: 10, mob_vnum: 1102, count: 3}
-    - {at_hp_pct: 5, mob_vnum: 1102, count: 3}
+
+- vnum: 2011
+  name: Metin of Toughness
+  level: 50
+  type: Metin Stone
+  rank: metin
+  max_hp: 9400
+  attack_min: 0
+  attack_max: 0
+  defense: 22
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 7500
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 3500
+  yang_max: 7000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 1101, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 1101, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 3}
+
+- vnum: 2012
+  name: Metin of Devil
+  level: 55
+  type: Metin Stone
+  rank: metin
+  max_hp: 11200
+  attack_min: 0
+  attack_max: 0
+  defense: 25
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 9000
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 4000
+  yang_max: 8000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 1101, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 4}
+
+- vnum: 2013
+  name: Metin of Fall
+  level: 60
+  type: Metin Stone
+  rank: metin
+  max_hp: 13200
+  attack_min: 0
+  attack_max: 0
+  defense: 28
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 11000
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 4500
+  yang_max: 9000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 50, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 4}
+
+- vnum: 2014
+  name: Metin of Death
+  level: 65
+  type: Metin Stone
+  rank: metin
+  max_hp: 15500
+  attack_min: 0
+  attack_max: 0
+  defense: 32
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 13500
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 5000
+  yang_max: 10000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 70, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 50, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 5}
+
+- vnum: 2015
+  name: Metin of Murder
+  level: 70
+  type: Metin Stone
+  rank: metin
+  max_hp: 18000
+  attack_min: 0
+  attack_max: 0
+  defense: 35
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 300
+  exp: 16500
+  weapon_type: unarmed
+  drop_table: metin_standard
+  yang_min: 6000
+  yang_max: 12000
+  waves:
+    - {at_hp_pct: 90, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 70, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 50, mob_vnum: 1102, count: 4}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 5}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 5}
+
+- vnum: 2099
+  name: Cracked Metin
+  level: 1
+  type: Metin Stone
+  rank: metin
+  max_hp: 120
+  attack_min: 0
+  attack_max: 0
+  defense: 0
+  move_speed: 0.0
+  attack_range: 0.0
+  attack_speed_ms: 100000
+  aggro_range: 0.0
+  chase_range: 0.0
+  respawn_sec: 20
+  exp: 50
+  weapon_type: unarmed
+  drop_table: always_drops
+  yang_min: 100
+  yang_max: 200
+  waves:
+    - {at_hp_pct: 88, mob_vnum: 1001, count: 1}
+    - {at_hp_pct: 10, mob_vnum: 1001, count: 1}
