@@ -105,6 +105,15 @@ type RefineResult struct {
 	Err     error
 }
 
+type SocketResult struct {
+	ConnID     uint64
+	CharID     int64
+	StoneSlot  int
+	TargetSlot int
+	Outcome    db.SocketStoneOutcome
+	Err        error
+}
+
 type AllocSkillPointResult struct {
 	ConnID       uint64
 	CharID       int64
@@ -155,6 +164,7 @@ func (MoveResult) isResult()            {}
 func (ShopBuyResult) isResult()         {}
 func (ShopSellResult) isResult()        {}
 func (RefineResult) isResult()          {}
+func (SocketResult) isResult()          {}
 func (AllocSkillPointResult) isResult() {}
 func (SetJobResult) isResult()          {}
 func (SaveSkillResult) isResult()       {}
@@ -350,10 +360,10 @@ func (w *Writer) ShopSell(charID int64, connID uint64,
 
 // RefineItem atomically performs item upgrade, material deduction, and gold deduction.
 func (w *Writer) RefineItem(charID int64, connID uint64, slot int,
-	yangCost int, matVnums, matCounts []int, success, useScroll bool, reply chan<- Result) {
+	yangCost int, matVnums, matCounts []int, success bool, failMode int, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		outcome, err := db.RefineItem(ctx, w.pool, charID, slot, yangCost, matVnums, matCounts, success, useScroll)
+		outcome, err := db.RefineItem(ctx, w.pool, charID, slot, yangCost, matVnums, matCounts, success, failMode)
 		deliver(ctx, reply, RefineResult{
 			ConnID: connID, CharID: charID, Slot: slot, Outcome: outcome, Err: err,
 		})
@@ -365,6 +375,36 @@ func (w *Writer) RefineItem(charID int64, connID uint64, slot int,
 		slog.Error("persist: critical queue full, refine refused", "char_id", charID)
 		go deliver(context.Background(), reply, RefineResult{
 			ConnID: connID, CharID: charID, Slot: slot, Err: ErrOverloaded,
+		})
+	}
+}
+
+// SocketSpiritStone inserts a spirit stone into an equipment socket.
+func (w *Writer) SocketSpiritStone(charID int64, connID uint64,
+	stoneSlot, targetSlot int, reply chan<- Result) {
+
+	j := func(ctx context.Context) {
+		outcome, err := db.SocketSpiritStone(ctx, w.pool, charID, stoneSlot, targetSlot)
+		deliver(ctx, reply, SocketResult{
+			ConnID:     connID,
+			CharID:     charID,
+			StoneSlot:  stoneSlot,
+			TargetSlot: targetSlot,
+			Outcome:    outcome,
+			Err:        err,
+		})
+	}
+	select {
+	case w.critical <- j:
+	default:
+		w.criticalDropped.Add(1)
+		slog.Error("persist: critical queue full, socket stone refused", "char_id", charID)
+		go deliver(context.Background(), reply, SocketResult{
+			ConnID:     connID,
+			CharID:     charID,
+			StoneSlot:  stoneSlot,
+			TargetSlot: targetSlot,
+			Err:        ErrOverloaded,
 		})
 	}
 }

@@ -535,10 +535,11 @@ func send_shop_sell(npc_id: int, window: int, slot: int, count: int) -> void:
 	send(pkt)
 
 
-func send_refine_item(slot: int, use_scroll: bool) -> void:
+func send_refine_item(slot: int, use_scroll: bool, scroll_vnum: int = 0) -> void:
 	var pkt := Packets.RefineItem.new()
 	pkt.slot = slot
 	pkt.use_scroll = use_scroll
+	pkt.scroll_vnum = scroll_vnum
 	send(pkt)
 
 

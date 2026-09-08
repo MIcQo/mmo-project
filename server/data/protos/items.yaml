@@ -87,6 +87,21 @@
   buy_price: 2500
   sell_price: 500
 
+- vnum: 108
+  name: Silver Dagger
+  type: weapon
+  weapon_type: dagger
+  equip_slot: weapon
+  height: 1
+  stackable: false
+  attack_min: 12
+  attack_max: 18
+  buy_price: 4000
+  sell_price: 800
+  bonuses:
+    - type: 21
+      value: 20
+
 - vnum: 201
   name: Cracked Skull
   type: material
@@ -187,6 +202,153 @@
   height: 1
   buy_price: 5000
   sell_price: 1000
+
+- vnum: 70002
+  name: Scroll of War
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+
+- vnum: 70003
+  name: Dragon Scroll
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 15000
+  sell_price: 3000
+
+- vnum: 70004
+  name: Blacksmith Handbook
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 25000
+  sell_price: 5000
+
+- vnum: 70005
+  name: Magic Stone
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 50000
+  sell_price: 10000
+
+- vnum: 70006
+  name: Ritual Stone
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 75000
+  sell_price: 15000
+
+- vnum: 70007
+  name: Seal of the Gods
+  type: scroll
+  stackable: true
+  height: 1
+  buy_price: 100000
+  sell_price: 20000
+
+- vnum: 28001
+  name: Stone of Monster
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 43
+      value: 8
+
+- vnum: 28002
+  name: Stone of Death
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 15
+      value: 8
+
+- vnum: 28003
+  name: Stone of Penetration
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 16
+      value: 8
+
+- vnum: 28004
+  name: Stone of Cooldown
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 9
+      value: 25
+
+- vnum: 28005
+  name: Stone of Vitality
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 1
+      value: 1000
+
+- vnum: 28006
+  name: Stone of Defense
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 54
+      value: 15
+
+- vnum: 28007
+  name: Stone of Evasion
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 27
+      value: 8
+
+- vnum: 28008
+  name: Stone of Ducking
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 28
+      value: 8
+
+- vnum: 28009
+  name: Stone of Haste
+  type: spirit_stone
+  stackable: false
+  height: 1
+  buy_price: 10000
+  sell_price: 2000
+  bonuses:
+    - type: 8
+      value: 30
 
 - vnum: 50005
   name: Horse Medal

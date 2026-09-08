@@ -156,6 +156,12 @@ func (z *Zone) tickRegen(e *Entity, dt float32) {
 		} else {
 			e.spRegenAccum = 0
 		}
+		if e.stamina < e.maxStamina {
+			e.stamina += int(dt * 100)
+			if e.stamina > e.maxStamina {
+				e.stamina = e.maxStamina
+			}
+		}
 	}
 
 	if hpChanged || spChanged {
@@ -402,6 +408,81 @@ func (z *Zone) aggroMob(mob, attacker *Entity) {
 //
 // Attack.TargetID stays on the wire -- a bow needs to name its victim -- but
 // melee ignores it.
+func (z *Zone) calcCategoryAndElementalDamage(attacker, target *Entity, damage int, set *gamedata.Set) int {
+	if attacker == nil || target == nil || damage <= 0 {
+		return damage
+	}
+	attackerBonuses := attacker.gatherBonuses(set)
+	if len(attackerBonuses) == 0 {
+		return damage
+	}
+
+	var targetType string
+	if target.Kind == KindPlayer {
+		targetType = "Half-Human"
+	} else if target.Kind == KindMetin {
+		targetType = "Metin Stone"
+	} else if target.Kind == KindMob {
+		if target.mobType != "" {
+			targetType = target.mobType
+		} else if proto, ok := set.Mobs[target.Vnum]; ok {
+			targetType = proto.Type
+		}
+	}
+
+	catBonus := 0
+	switch targetType {
+	case "Animal":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstAnimals]
+	case "Undead":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstUndead]
+	case "Half-Human":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstHalfHumans]
+	case "Orc":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstOrcs]
+	case "Mystic":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstMystics]
+	case "Devil":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstDevils]
+	case "Desert":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstDesert]
+	case "Insect":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstInsects]
+	case "Zodiac":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstZodiac]
+	case "Metin Stone":
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstMetin]
+	}
+
+	if target.Kind == KindMob {
+		catBonus += attackerBonuses[gamedata.ApplyStrongAgainstMonsters]
+	}
+
+	if catBonus > 0 {
+		damage = (damage * (100 + catBonus)) / 100
+	}
+
+	// Elemental bonus & resistance
+	targetBonuses := target.gatherBonuses(set)
+	netElem := 0
+	netElem += attackerBonuses[gamedata.ApplyEnchantFire] - targetBonuses[gamedata.ApplyResistFire]
+	netElem += attackerBonuses[gamedata.ApplyEnchantIce] - targetBonuses[gamedata.ApplyResistIce]
+	netElem += attackerBonuses[gamedata.ApplyEnchantLightning] - targetBonuses[gamedata.ApplyResistLightning]
+	netElem += attackerBonuses[gamedata.ApplyEnchantWind] - targetBonuses[gamedata.ApplyResistWind]
+	netElem += attackerBonuses[gamedata.ApplyEnchantEarth] - targetBonuses[gamedata.ApplyResistEarth]
+	netElem += attackerBonuses[gamedata.ApplyEnchantDarkness] - targetBonuses[gamedata.ApplyResistDarkness]
+
+	if netElem != 0 {
+		damage = (damage * (100 + netElem)) / 100
+		if damage < 1 {
+			damage = 1
+		}
+	}
+
+	return damage
+}
+
+// onAttack swings the player's weapon at whatever is inside reach.
 func (z *Zone) onAttack(c CmdAttack) {
 	id, ok := z.byConn[c.ConnID]
 	if !ok {
@@ -420,7 +501,7 @@ func (z *Zone) onAttack(c CmdAttack) {
 	}
 
 	now := time.Now()
-	if now.Sub(attacker.lastAttackAt) < PlayerAttackCooldown {
+	if now.Sub(attacker.lastAttackAt) < attacker.effectiveAttackCooldown() {
 		return
 	}
 
@@ -450,12 +531,44 @@ func (z *Zone) onAttack(c CmdAttack) {
 		if target == nil || target.HP <= 0 {
 			continue // already killed earlier in this same swing
 		}
+
+		// Dodge check: target dodges the entire attack
+		if target.stats.DodgeChance > 0 && z.rng.IntN(100) < target.stats.DodgeChance {
+			z.broadcastAround(target, &protocol.Damage{
+				AttackerID: uint32(attacker.ID),
+				TargetID:   uint32(target.ID),
+				Damage:     0,
+				TargetHP:   int32(target.HP),
+				Flags:      uint8(protocol.DamageFlagDodge),
+			}, 0)
+			if target.Kind == KindMob {
+				z.aggroMob(target, attacker)
+			}
+			continue
+		}
+
+		// Block check: target blocks melee attack
+		if target.stats.BlockChance > 0 && z.rng.IntN(100) < target.stats.BlockChance {
+			z.broadcastAround(target, &protocol.Damage{
+				AttackerID: uint32(attacker.ID),
+				TargetID:   uint32(target.ID),
+				Damage:     0,
+				TargetHP:   int32(target.HP),
+				Flags:      uint8(protocol.DamageFlagBlock),
+			}, 0)
+			if target.Kind == KindMob {
+				z.aggroMob(target, attacker)
+			}
+			continue
+		}
+
 		def := 0
 		if proto, ok := set.Mobs[target.Vnum]; ok {
 			def = proto.Defense
 		} else if target.Kind == KindPlayer {
 			def = target.stats.Defense
 		}
+
 		// Rolled per victim. Defenses differ, and one roll shared across a pack
 		// would turn a swing into a single lucky or unlucky event.
 		spread := attacker.stats.AttackMax - attacker.stats.AttackMin
@@ -467,11 +580,28 @@ func (z *Zone) onAttack(c CmdAttack) {
 			}
 			base += (base * bonusPct) / 100
 		}
-		damage := base - def
+
+		var flags uint8
+		piercing := attacker.stats.PierceChance > 0 && z.rng.IntN(100) < attacker.stats.PierceChance
+		critical := attacker.stats.CritChance > 0 && z.rng.IntN(100) < attacker.stats.CritChance
+
+		damage := 0
+		if piercing {
+			flags |= uint8(protocol.DamageFlagPiercing)
+			damage = base
+		} else {
+			damage = base - def
+		}
 		if damage < 1 {
 			damage = 1
 		}
-		z.applyDamage(attacker, target, damage)
+		if critical {
+			flags |= uint8(protocol.DamageFlagCritical)
+			damage *= 2
+		}
+
+		damage = z.calcCategoryAndElementalDamage(attacker, target, damage, set)
+		z.applyDamage(attacker, target, damage, flags)
 	}
 }
 
@@ -556,6 +686,30 @@ func (z *Zone) mobAttack(mob, target *Entity, proto *gamedata.Mob, now time.Time
 	}
 	mob.lastAttackAt = now
 
+	// Dodge check
+	if target.stats.DodgeChance > 0 && z.rng.IntN(100) < target.stats.DodgeChance {
+		z.broadcastAround(target, &protocol.Damage{
+			AttackerID: uint32(mob.ID),
+			TargetID:   uint32(target.ID),
+			Damage:     0,
+			TargetHP:   int32(target.HP),
+			Flags:      uint8(protocol.DamageFlagDodge),
+		}, 0)
+		return
+	}
+
+	// Block check
+	if target.stats.BlockChance > 0 && z.rng.IntN(100) < target.stats.BlockChance {
+		z.broadcastAround(target, &protocol.Damage{
+			AttackerID: uint32(mob.ID),
+			TargetID:   uint32(target.ID),
+			Damage:     0,
+			TargetHP:   int32(target.HP),
+			Flags:      uint8(protocol.DamageFlagBlock),
+		}, 0)
+		return
+	}
+
 	damage := proto.AttackMin
 	if proto.AttackMax > proto.AttackMin {
 		damage += z.rng.IntN(proto.AttackMax - proto.AttackMin + 1)
@@ -567,7 +721,11 @@ func (z *Zone) mobAttack(mob, target *Entity, proto *gamedata.Mob, now time.Time
 	z.applyDamage(mob, target, damage)
 }
 
-func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
+func (z *Zone) applyDamage(attacker, target *Entity, damage int, flags ...uint8) {
+	var flag uint8
+	if len(flags) > 0 {
+		flag = flags[0]
+	}
 	target.HP -= damage
 	if target.HP < 0 {
 		target.HP = 0
@@ -577,6 +735,7 @@ func (z *Zone) applyDamage(attacker, target *Entity, damage int) {
 		TargetID:   uint32(target.ID),
 		Damage:     int32(damage),
 		TargetHP:   int32(target.HP),
+		Flags:      flag,
 	}, 0)
 
 	if target.HP > 0 {
@@ -948,17 +1107,22 @@ func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata
 	at := z.scatterDrops(e.X, e.Y, len(toDrop))
 	for i, d := range toDrop {
 		name := "Yang"
+		isEquip := false
 		if !d.isGold {
 			name = itemName(set, d.vnum)
+			if it := set.Items[d.vnum]; it != nil && it.EquipSlot != "" {
+				isEquip = true
+			}
 		}
 		z.wr.CreateDrop(db.GroundDropParams{
-			MapID:  z.MapID,
-			X:      at[i][0],
-			Y:      at[i][1],
-			Vnum:   d.vnum,
-			Count:  d.count,
-			IsGold: d.isGold,
-			TTL:    z.groundTTL,
+			MapID:       z.MapID,
+			X:           at[i][0],
+			Y:           at[i][1],
+			Vnum:        d.vnum,
+			Count:       d.count,
+			IsGold:      d.isGold,
+			TTL:         z.groundTTL,
+			RollAffixes: isEquip,
 		}, name, uint64(e.Vnum), z.replies)
 	}
 }
@@ -1435,6 +1599,8 @@ func (z *Zone) handleReply(res persist.Result) {
 		z.onShopSellCommitted(r)
 	case persist.RefineResult:
 		z.onRefineCommitted(r)
+	case persist.SocketResult:
+		z.onSocketCommitted(r)
 	case persist.AllocSkillPointResult:
 		if r.Err != nil {
 			slog.Warn("zone: alloc skill point persist failed", "char_id", r.CharID, "err", r.Err)
@@ -1826,11 +1992,29 @@ func (z *Zone) applySkillDamageToVictims(attacker *Entity, victims []EntityID, p
 		if spread > 0 {
 			bonus = z.rng.IntN(spread + 1)
 		}
-		dmg := skillBaseDmg + attacker.stats.AttackMin + bonus - def
+
+		var flags uint8
+		piercing := attacker.stats.PierceChance > 0 && z.rng.IntN(100) < attacker.stats.PierceChance
+		critical := attacker.stats.CritChance > 0 && z.rng.IntN(100) < attacker.stats.CritChance
+
+		raw := skillBaseDmg + attacker.stats.AttackMin + bonus
+		dmg := 0
+		if piercing {
+			flags |= uint8(protocol.DamageFlagPiercing)
+			dmg = raw
+		} else {
+			dmg = raw - def
+		}
 		if dmg < 1 {
 			dmg = 1
 		}
-		z.applyDamage(attacker, target, dmg)
+		if critical {
+			flags |= uint8(protocol.DamageFlagCritical)
+			dmg *= 2
+		}
+
+		dmg = z.calcCategoryAndElementalDamage(attacker, target, dmg, set)
+		z.applyDamage(attacker, target, dmg, flags)
 	}
 }
 
@@ -1974,11 +2158,15 @@ func (z *Zone) onSkillUse(c CmdSkillUse) {
 	p.sp -= spCost
 	z.broadcastAround(p, vitalsPacketFor(p), 0)
 
-	p.cooldowns[int(c.SkillVnum)] = now.Add(time.Duration(proto.CooldownMs) * time.Millisecond)
+	cdMs := proto.CooldownMs
+	if p.stats.CastingSpeed > 0 {
+		cdMs = cdMs * 100 / p.stats.CastingSpeed
+	}
+	p.cooldowns[int(c.SkillVnum)] = now.Add(time.Duration(cdMs) * time.Millisecond)
 	if p.conn != nil {
 		p.conn.Send(&protocol.CooldownSet{
 			SkillVnum:  c.SkillVnum,
-			CooldownMs: uint32(proto.CooldownMs),
+			CooldownMs: uint32(cdMs),
 		})
 	}
 

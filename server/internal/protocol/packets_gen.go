@@ -622,6 +622,34 @@ var QuestActionTypeName = map[uint8]string{
 	QuestActionTypeAbandon:  "abandon",
 }
 
+// DamageFlag values. Used by: (nothing yet).
+const (
+	DamageFlagNormal   uint8 = 0
+	DamageFlagCritical uint8 = 1
+	DamageFlagPiercing uint8 = 2
+	DamageFlagBlock    uint8 = 4
+	DamageFlagDodge    uint8 = 8
+)
+
+// DamageFlagChannels lists the display channel names in schema order.
+var DamageFlagChannels = []string{
+	"Normal",
+	"Critical",
+	"Piercing",
+	"Block",
+	"Dodge",
+}
+
+// DamageFlagName maps a DamageFlag value to its schema name. Membership is the validity
+// check for a value that arrived off the wire.
+var DamageFlagName = map[uint8]string{
+	DamageFlagNormal:   "normal",
+	DamageFlagCritical: "critical",
+	DamageFlagPiercing: "piercing",
+	DamageFlagBlock:    "block",
+	DamageFlagDodge:    "dodge",
+}
+
 type CharSummary struct {
 	ID        uint64
 	Name      string
@@ -1225,8 +1253,9 @@ func (p *ShopSell) Decode(r *Reader) error {
 
 // RefineItem is sent client to server.
 type RefineItem struct {
-	Slot      uint16
-	UseScroll bool
+	Slot       uint16
+	UseScroll  bool
+	ScrollVnum uint32
 }
 
 func (p *RefineItem) Op() uint16 { return OpRefineItem }
@@ -1234,11 +1263,13 @@ func (p *RefineItem) Op() uint16 { return OpRefineItem }
 func (p *RefineItem) Encode(w *Writer) {
 	w.U16(p.Slot)
 	w.Bool(p.UseScroll)
+	w.U32(p.ScrollVnum)
 }
 
 func (p *RefineItem) Decode(r *Reader) error {
 	p.Slot = r.U16()
 	p.UseScroll = r.Bool()
+	p.ScrollVnum = r.U32()
 	return r.Err()
 }
 
@@ -2089,6 +2120,7 @@ type Damage struct {
 	TargetID   uint32
 	Damage     int32
 	TargetHP   int32
+	Flags      uint8
 }
 
 func (p *Damage) Op() uint16 { return OpDamage }
@@ -2098,6 +2130,7 @@ func (p *Damage) Encode(w *Writer) {
 	w.U32(p.TargetID)
 	w.I32(p.Damage)
 	w.I32(p.TargetHP)
+	w.U8(p.Flags)
 }
 
 func (p *Damage) Decode(r *Reader) error {
@@ -2105,6 +2138,7 @@ func (p *Damage) Decode(r *Reader) error {
 	p.TargetID = r.U32()
 	p.Damage = r.I32()
 	p.TargetHP = r.I32()
+	p.Flags = r.U8()
 	return r.Err()
 }
 
@@ -2402,20 +2436,23 @@ func (p *VitalsUpdate) Decode(r *Reader) error {
 
 // StatusUpdate is sent server to client.
 type StatusUpdate struct {
-	Level     uint16
-	Exp       uint64
-	ExpNext   uint64
-	ST        uint16
-	HT        uint16
-	DX        uint16
-	IQ        uint16
-	Points    uint16
-	AttackMin int32
-	AttackMax int32
-	Defense   int32
-	Alignment int32
-	RankName  string
-	PkMode    uint8
+	Level        uint16
+	Exp          uint64
+	ExpNext      uint64
+	ST           uint16
+	HT           uint16
+	DX           uint16
+	IQ           uint16
+	Points       uint16
+	AttackMin    int32
+	AttackMax    int32
+	Defense      int32
+	Alignment    int32
+	RankName     string
+	PkMode       uint8
+	AttackSpeed  uint16
+	MovingSpeed  uint16
+	CastingSpeed uint16
 }
 
 func (p *StatusUpdate) Op() uint16 { return OpStatusUpdate }
@@ -2435,6 +2472,9 @@ func (p *StatusUpdate) Encode(w *Writer) {
 	w.I32(p.Alignment)
 	w.String(p.RankName)
 	w.U8(p.PkMode)
+	w.U16(p.AttackSpeed)
+	w.U16(p.MovingSpeed)
+	w.U16(p.CastingSpeed)
 }
 
 func (p *StatusUpdate) Decode(r *Reader) error {
@@ -2452,6 +2492,9 @@ func (p *StatusUpdate) Decode(r *Reader) error {
 	p.Alignment = r.I32()
 	p.RankName = r.String()
 	p.PkMode = r.U8()
+	p.AttackSpeed = r.U16()
+	p.MovingSpeed = r.U16()
+	p.CastingSpeed = r.U16()
 	return r.Err()
 }
 

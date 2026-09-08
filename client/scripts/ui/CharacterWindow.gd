@@ -278,11 +278,22 @@ func set_status(pkt) -> void:
 	for button in _stat_buttons.values():
 		button.disabled = pkt.points <= 0
 
-	# Moving and attack rate are still constants on the server -- they wait on
-	# DEX and mounts -- and nothing casts yet. Dashed rather than faked.
-	_attribute_values["Moving Speed"].text = "155"
-	_attribute_values["Attack Rate"].text = "129"
-	_attribute_values["Casting Speed"].text = "-"
+	# Moving speed, attack rate, and casting speed from server StatusUpdate
+	if pkt.moving_speed > 0:
+		_attribute_values["Moving Speed"].text = str(pkt.moving_speed)
+	else:
+		_attribute_values["Moving Speed"].text = "100"
+
+	if pkt.attack_speed > 0:
+		_attribute_values["Attack Rate"].text = str(pkt.attack_speed)
+	else:
+		_attribute_values["Attack Rate"].text = "100"
+
+	if pkt.casting_speed > 0:
+		_attribute_values["Casting Speed"].text = str(pkt.casting_speed)
+	else:
+		_attribute_values["Casting Speed"].text = "100"
+
 	_attribute_values["Magic Damage"].text = "-"
 	_attribute_values["Magic Defence"].text = "-"
 	_attribute_values["Evading"].text = "-"

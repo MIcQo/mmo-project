@@ -584,6 +584,37 @@ const QUEST_ACTION_TYPE_VALUES := [
 	"Abandon",
 ]
 
+# DamageFlag
+const DAMAGE_FLAG_NORMAL := 0
+const DAMAGE_FLAG_CRITICAL := 1
+const DAMAGE_FLAG_PIERCING := 2
+const DAMAGE_FLAG_BLOCK := 4
+const DAMAGE_FLAG_DODGE := 8
+
+const DAMAGE_FLAG_NAMES := {
+	0: "Normal",
+	1: "Critical",
+	2: "Piercing",
+	4: "Block",
+	8: "Dodge",
+}
+
+const DAMAGE_FLAG_CHANNELS := [
+	"Normal",
+	"Critical",
+	"Piercing",
+	"Block",
+	"Dodge",
+]
+
+const DAMAGE_FLAG_VALUES := [
+	"Normal",
+	"Critical",
+	"Piercing",
+	"Block",
+	"Dodge",
+]
+
 static func _put_string(w: StreamPeerBuffer, s: String) -> void:
 	var bytes := s.to_utf8_buffer()
 	w.put_u16(bytes.size())
@@ -1142,6 +1173,7 @@ class RefineItem extends RefCounted:
 	const OPCODE := 0x0111
 	var slot: int = 0
 	var use_scroll: bool = false
+	var scroll_vnum: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1149,10 +1181,12 @@ class RefineItem extends RefCounted:
 	func encode(w: StreamPeerBuffer) -> void:
 		w.put_u16(slot)
 		w.put_u8(1 if use_scroll else 0)
+		w.put_u32(scroll_vnum)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		slot = r.get_u16()
 		use_scroll = r.get_u8() != 0
+		scroll_vnum = r.get_u32()
 
 class SelectJob extends RefCounted:
 	const OPCODE := 0x0112
@@ -1894,6 +1928,7 @@ class Damage extends RefCounted:
 	var target_id: int = 0
 	var damage: int = 0
 	var target_hp: int = 0
+	var flags: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -1903,12 +1938,14 @@ class Damage extends RefCounted:
 		w.put_u32(target_id)
 		w.put_32(damage)
 		w.put_32(target_hp)
+		w.put_u8(flags)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		attacker_id = r.get_u32()
 		target_id = r.get_u32()
 		damage = r.get_32()
 		target_hp = r.get_32()
+		flags = r.get_u8()
 
 class Die extends RefCounted:
 	const OPCODE := 0x020B
@@ -2184,6 +2221,9 @@ class StatusUpdate extends RefCounted:
 	var alignment: int = 0
 	var rank_name: String = ""
 	var pk_mode: int = 0
+	var attack_speed: int = 0
+	var moving_speed: int = 0
+	var casting_speed: int = 0
 
 	func opcode() -> int:
 		return OPCODE
@@ -2203,6 +2243,9 @@ class StatusUpdate extends RefCounted:
 		w.put_32(alignment)
 		Packets._put_string(w, rank_name)
 		w.put_u8(pk_mode)
+		w.put_u16(attack_speed)
+		w.put_u16(moving_speed)
+		w.put_u16(casting_speed)
 
 	func decode(r: StreamPeerBuffer) -> void:
 		level = r.get_u16()
@@ -2219,6 +2262,9 @@ class StatusUpdate extends RefCounted:
 		alignment = r.get_32()
 		rank_name = Packets._get_string(r)
 		pk_mode = r.get_u8()
+		attack_speed = r.get_u16()
+		moving_speed = r.get_u16()
+		casting_speed = r.get_u16()
 
 class ServerError extends RefCounted:
 	const OPCODE := 0x0211

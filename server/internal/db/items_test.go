@@ -625,7 +625,7 @@ func TestRefineItemSuccessAndFailure(t *testing.T) {
 	}
 
 	// Successful refine
-	res, err := RefineItem(ctx, pool, ch.ID, 0, 1000, nil, nil, true, false)
+	res, err := RefineItem(ctx, pool, ch.ID, 0, 1000, nil, nil, true, FailModeDestroy)
 	if err != nil {
 		t.Fatalf("refine success: %v", err)
 	}
@@ -634,7 +634,7 @@ func TestRefineItemSuccessAndFailure(t *testing.T) {
 	}
 
 	// Failed refine (destroy item)
-	resFail, err := RefineItem(ctx, pool, ch.ID, 0, 2000, nil, nil, false, false)
+	resFail, err := RefineItem(ctx, pool, ch.ID, 0, 2000, nil, nil, false, FailModeDestroy)
 	if err != nil {
 		t.Fatalf("refine failure: %v", err)
 	}

@@ -117,6 +117,27 @@ func (z *Zone) onMoveItem(c CmdMoveItem) {
 		if c.SrcWindow == db.WindowInventory && c.SrcSlot == c.DstSlot {
 			return // no-op
 		}
+		// If dragging a spirit stone onto an equipment item, socket it
+		if srcProto.Type == "spirit_stone" && c.SrcWindow == db.WindowInventory {
+			var dstItem *InventoryEntry
+			for i := range player.inventory {
+				if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.DstSlot {
+					dstItem = &player.inventory[i]
+					break
+				}
+			}
+			if dstItem != nil {
+				dstProto := set.Items[dstItem.Vnum]
+				if dstProto != nil && (dstProto.EquipSlot == "weapon" || dstProto.EquipSlot == "armor") {
+					z.onSocketItem(CmdSocketItem{
+						ConnID:     c.ConnID,
+						StoneSlot:  c.SrcSlot,
+						TargetSlot: c.DstSlot,
+					})
+					return
+				}
+			}
+		}
 		// Check fit
 		ignoredID := int64(0)
 		if c.SrcWindow == db.WindowInventory {
@@ -938,21 +959,73 @@ func (z *Zone) onRefineItem(c CmdRefineItem) {
 		}
 	}
 
-	useScroll := false
-	if c.UseScroll {
-		// Check for Blessing Scroll (70001)
+	useScroll := c.UseScroll
+	scrollVnum := int(c.ScrollVnum)
+	if scrollVnum == 0 && useScroll {
+		scrollVnum = 70001
+	}
+
+	bonusRate := 0
+	failMode := db.FailModeDestroy
+
+	if scrollVnum > 0 {
+		hasScroll := false
 		for _, invIt := range player.inventory {
-			if invIt.Window == db.WindowInventory && invIt.Vnum == 70001 && invIt.Count > 0 {
-				useScroll = true
-				matVnums = append(matVnums, 70001)
-				matCounts = append(matCounts, 1)
+			if invIt.Window == db.WindowInventory && invIt.Vnum == scrollVnum && invIt.Count > 0 {
+				hasScroll = true
 				break
 			}
 		}
+		if !hasScroll {
+			z.refuse(player, 83, "scroll not found in inventory")
+			return
+		}
+
+		switch scrollVnum {
+		case 70001: // Blessing Scroll
+			failMode = db.FailModeDowngrade
+			bonusRate = 0
+		case 70002: // Scroll of War
+			if it.RefineLevel >= 4 {
+				z.refuse(player, 86, "scroll of war cannot be used on items +4 or higher")
+				return
+			}
+			failMode = db.FailModeDowngrade
+			bonusRate = 100
+		case 70003: // Dragon Scroll (+10%)
+			failMode = db.FailModeDowngrade
+			bonusRate = 10
+		case 70004: // Blacksmith Handbook (+20%)
+			failMode = db.FailModeDowngrade
+			bonusRate = 20
+		case 70005: // Magic Stone (no loss)
+			failMode = db.FailModePreserve
+			bonusRate = 0
+		case 70006: // Ritual Stone (+10%, lvl 80+)
+			if player.level < 80 {
+				z.refuse(player, 87, "ritual stone requires character level 80+")
+				return
+			}
+			failMode = db.FailModePreserve
+			bonusRate = 10
+		case 70007: // Seal of the Gods (+30%, no loss)
+			failMode = db.FailModePreserve
+			bonusRate = 30
+		default:
+			z.refuse(player, 88, "unknown upgrade scroll")
+			return
+		}
+
+		matVnums = append(matVnums, scrollVnum)
+		matCounts = append(matCounts, 1)
 	}
 
-	success := z.rng.IntN(100) < successRate
-	z.wr.RefineItem(player.charID, player.connID, c.Slot, yangCost, matVnums, matCounts, success, useScroll, z.replies)
+	finalRate := successRate + bonusRate
+	if finalRate > 100 {
+		finalRate = 100
+	}
+	success := z.rng.IntN(100) < finalRate
+	z.wr.RefineItem(player.charID, player.connID, c.Slot, yangCost, matVnums, matCounts, success, failMode, z.replies)
 }
 
 func (z *Zone) onRefineCommitted(r persist.RefineResult) {
@@ -1028,4 +1101,109 @@ func (z *Zone) onRefineCommitted(r persist.RefineResult) {
 
 	// Always sync inventory materials that were deducted
 	z.resendInventory(player)
+}
+
+func (z *Zone) onSocketItem(c CmdSocketItem) {
+	id, ok := z.byConn[c.ConnID]
+	if !ok {
+		return
+	}
+	player := z.slab.Get(id)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	set := z.data.Current()
+
+	// Locate stone
+	var stoneItem *InventoryEntry
+	for i := range player.inventory {
+		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.StoneSlot {
+			stoneItem = &player.inventory[i]
+			break
+		}
+	}
+	if stoneItem == nil {
+		z.refuse(player, 90, "spirit stone not found")
+		return
+	}
+	stoneProto := set.Items[stoneItem.Vnum]
+	if stoneProto == nil || stoneProto.Type != "spirit_stone" {
+		z.refuse(player, 91, "item is not a spirit stone")
+		return
+	}
+
+	// Locate target equipment
+	var targetItem *InventoryEntry
+	for i := range player.inventory {
+		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == c.TargetSlot {
+			targetItem = &player.inventory[i]
+			break
+		}
+	}
+	if targetItem == nil {
+		z.refuse(player, 92, "target equipment not found")
+		return
+	}
+	targetProto := set.Items[targetItem.Vnum]
+	if targetProto == nil || (targetProto.EquipSlot != "weapon" && targetProto.EquipSlot != "armor") {
+		z.refuse(player, 93, "spirit stones can only be socketed into weapons or armor")
+		return
+	}
+
+	// Check if target has an empty socket
+	hasEmptySocket := false
+	for _, s := range targetItem.Sockets {
+		if s == 0 {
+			hasEmptySocket = true
+			break
+		}
+	}
+	if !hasEmptySocket {
+		z.refuse(player, 94, "target item has no empty sockets")
+		return
+	}
+
+	z.wr.SocketSpiritStone(player.charID, player.connID, c.StoneSlot, c.TargetSlot, z.replies)
+}
+
+func (z *Zone) onSocketCommitted(r persist.SocketResult) {
+	playerID, playerOnline := z.byConn[r.ConnID]
+	if !playerOnline {
+		return
+	}
+	player := z.slab.Get(playerID)
+	if player == nil || player.Kind != KindPlayer {
+		return
+	}
+
+	if r.Err != nil {
+		z.refuse(player, 95, "socketing failed: "+r.Err.Error())
+		return
+	}
+
+	// Update memory: target item sockets
+	for i := range player.inventory {
+		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.TargetSlot {
+			player.inventory[i].Sockets = r.Outcome.Sockets
+			break
+		}
+	}
+
+	// Deduct stone from memory
+	for i := range player.inventory {
+		if player.inventory[i].Window == db.WindowInventory && player.inventory[i].Slot == r.StoneSlot {
+			if player.inventory[i].Count <= 1 {
+				player.ClearGrid(r.StoneSlot, player.inventory[i].Height)
+				player.inventory = append(player.inventory[:i], player.inventory[i+1:]...)
+			} else {
+				player.inventory[i].Count--
+			}
+			break
+		}
+	}
+
+	z.recomputeStats(player)
+	z.resendInventory(player)
+	z.sendStatus(player)
 }

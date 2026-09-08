@@ -24,3 +24,7 @@ client/.import/
 # meshy_output holds multi-hundred-MB intermediate task downloads.
 .venv-meshy/
 meshy_output/
+
+# Antigravity agents and skills
+.agents/
+skills-lock.json

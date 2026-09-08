@@ -145,9 +145,16 @@ type CmdShopSell struct {
 }
 
 type CmdRefineItem struct {
-	ConnID    uint64
-	Slot      int
-	UseScroll bool
+	ConnID     uint64
+	Slot       int
+	UseScroll  bool
+	ScrollVnum uint32
+}
+
+type CmdSocketItem struct {
+	ConnID     uint64
+	StoneSlot  int
+	TargetSlot int
 }
 
 type CmdSelectJob struct {
@@ -181,6 +188,7 @@ func (CmdNpcInteract) isCmd()     {}
 func (CmdShopBuy) isCmd()         {}
 func (CmdShopSell) isCmd()        {}
 func (CmdRefineItem) isCmd()      {}
+func (CmdSocketItem) isCmd()      {}
 func (CmdSelectJob) isCmd()       {}
 func (CmdAllocSkillPoint) isCmd() {}
 func (CmdSkillUse) isCmd()        {}
@@ -675,6 +683,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onShopSell(c)
 	case CmdRefineItem:
 		z.onRefineItem(c)
+	case CmdSocketItem:
+		z.onSocketItem(c)
 	case CmdSelectJob:
 		z.onSelectJob(c)
 	case CmdAllocSkillPoint:
@@ -826,6 +836,8 @@ func (z *Zone) onEnter(c CmdEnter) {
 		}
 	}
 	e.moveBudget = e.effectiveMoveSpeed() * MoveBudgetSeconds
+	e.maxStamina = 1000
+	e.stamina = 1000
 	e.pendingPickups = make(map[int64]bool)
 	e.lastSaveAt = time.Now()
 
@@ -1100,6 +1112,45 @@ func (z *Zone) recomputeStats(e *Entity) {
 			}
 		}
 	}
+
+	bonuses := e.gatherBonuses(set)
+	if hp, ok := bonuses[gamedata.ApplyMaxHP]; ok {
+		e.stats.MaxHP += hp
+	}
+	if sp, ok := bonuses[gamedata.ApplyMaxSP]; ok {
+		e.stats.MaxSP += sp
+	}
+	if def, ok := bonuses[gamedata.ApplyDefense]; ok {
+		e.stats.Defense += def
+	}
+	if atkSpd, ok := bonuses[gamedata.ApplyAttackSpeed]; ok {
+		e.stats.AttackSpeed += atkSpd
+	}
+	if movSpd, ok := bonuses[gamedata.ApplyMovingSpeed]; ok {
+		e.stats.MovingSpeed += movSpd
+	}
+	if castSpd, ok := bonuses[gamedata.ApplyCastingSpeed]; ok {
+		e.stats.CastingSpeed += castSpd
+	}
+	if crit, ok := bonuses[gamedata.ApplyCriticalChance]; ok {
+		e.stats.CritChance += crit
+	}
+	if pierce, ok := bonuses[gamedata.ApplyPiercingChance]; ok {
+		e.stats.PierceChance += pierce
+	}
+	if block, ok := bonuses[gamedata.ApplyBlockChance]; ok {
+		e.stats.BlockChance += block
+	}
+	if dodge, ok := bonuses[gamedata.ApplyDodgeChance]; ok {
+		e.stats.DodgeChance += dodge
+	}
+	if e.stats.AttackSpeed < 10 {
+		e.stats.AttackSpeed = 10
+	}
+	if e.stats.CastingSpeed < 10 {
+		e.stats.CastingSpeed = 10
+	}
+
 	e.MaxHP = e.stats.MaxHP
 	e.maxSP = e.stats.MaxSP
 	if e.HP > e.MaxHP {
@@ -1218,6 +1269,16 @@ func (z *Zone) onMove(c CmdMove) {
 	}
 
 	e.moveBudget -= dist
+	if c.Moving && dist > 0 {
+		drain := int(dist * 10)
+		if drain < 1 {
+			drain = 1
+		}
+		e.stamina -= drain
+		if e.stamina < 0 {
+			e.stamina = 0
+		}
+	}
 	e.X, e.Y, e.Yaw = c.X, c.Y, c.Yaw
 	z.moveEntity(e, &protocol.EntityMove{
 		ID: uint32(e.ID), X: e.X, Y: e.Y, Yaw: e.Yaw, Moving: c.Moving,
@@ -1562,10 +1623,13 @@ func (z *Zone) sendStatus(e *Entity) {
 		ST: uint16(e.st), HT: uint16(e.ht), DX: uint16(e.dx), IQ: uint16(e.iq),
 		Points:    uint16(e.statusPoints),
 		AttackMin: int32(e.stats.AttackMin), AttackMax: int32(e.stats.AttackMax),
-		Defense:   int32(e.stats.Defense),
-		Alignment: int32(e.alignment),
-		RankName:  RankTierName(e.alignment),
-		PkMode:    uint8(e.pkMode),
+		Defense:      int32(e.stats.Defense),
+		Alignment:    int32(e.alignment),
+		RankName:     RankTierName(e.alignment),
+		PkMode:       uint8(e.pkMode),
+		AttackSpeed:  uint16(e.stats.AttackSpeed),
+		MovingSpeed:  uint16(e.stats.MovingSpeed),
+		CastingSpeed: uint16(e.stats.CastingSpeed),
 	})
 }
 

@@ -15,6 +15,9 @@ const POOL_SIZE := 32
 
 const COLOR_TAKEN := Color(0.95, 0.32, 0.28)
 const COLOR_DEALT := Color(1.0, 0.88, 0.55)
+const COLOR_CRIT := Color(1.0, 0.3, 0.0)
+const COLOR_BLOCK := Color(0.3, 0.6, 1.0)
+const COLOR_DODGE := Color(0.8, 0.8, 0.8)
 
 var _pool: Array[Label] = []
 var _live: Array[Dictionary] = []
@@ -33,12 +36,23 @@ func _ready() -> void:
 # show_damage takes the world position of the target; the camera turns it into a
 # screen position every frame, so a number stays over its victim as the victim
 # walks and the camera orbits.
-func show_damage(amount: int, world_position: Vector3, taken_by_local: bool) -> void:
+func show_damage(amount: int, world_position: Vector3, taken_by_local: bool, flags: int = 0) -> void:
 	if _pool.is_empty():
 		return
 	var label: Label = _pool.pop_back()
-	label.text = str(amount)
-	label.modulate = COLOR_TAKEN if taken_by_local else COLOR_DEALT
+	if (flags & Packets.DAMAGE_FLAG_DODGE) != 0:
+		label.text = "MISS"
+		label.modulate = COLOR_DODGE
+	elif (flags & Packets.DAMAGE_FLAG_BLOCK) != 0:
+		label.text = "BLOCK"
+		label.modulate = COLOR_BLOCK
+	elif (flags & Packets.DAMAGE_FLAG_CRITICAL) != 0:
+		label.text = "%d!" % amount
+		label.modulate = COLOR_CRIT
+	else:
+		label.text = str(amount)
+		label.modulate = COLOR_TAKEN if taken_by_local else COLOR_DEALT
+
 	label.visible = true
 	_live.append({
 		"label": label,

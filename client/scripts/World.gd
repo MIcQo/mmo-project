@@ -115,6 +115,8 @@ var _max_sp := 0
 var _job := 0
 var _skill_points := 0
 var _skills: Array = []
+var _stamina: float = 1000.0
+var _max_stamina: float = 1000.0
 
 # How often the minimap redraws. It crops and stamps an Image, which is cheap
 # but not free, and a minimap that updates at 12 Hz is indistinguishable from
@@ -686,11 +688,16 @@ func _process(delta: float) -> void:
 
 
 func _effective_move_speed() -> float:
+	var base := MOVE_SPEED
+	if _status != null and _status.moving_speed > 0:
+		base = MOVE_SPEED * (float(_status.moving_speed) / 100.0)
+	if _stamina <= 0.0:
+		base *= 0.6
 	if _local != null and _local.is_mounted:
 		if _local.horse_level >= 11:
-			return MOVE_SPEED * 1.50
-		return MOVE_SPEED * 1.35
-	return MOVE_SPEED
+			return base * 1.50
+		return base * 1.35
+	return base
 
 
 func _predict_local_movement(delta: float) -> void:
@@ -714,12 +721,18 @@ func _predict_local_movement(delta: float) -> void:
 
 	var moving: bool = direction.length_squared() > 0.0
 	if moving:
+		_stamina = maxf(0.0, _stamina - delta * 50.0)
 		direction = direction.normalized()
 		_predicted += direction * _effective_move_speed() * delta
 		_yaw = atan2(direction.y, direction.x)
 		_local.position = _world_pos(_predicted)
 		# The character faces where it walks; camera yaw stays independent.
 		_local.rotation.y = -_yaw + PI * 0.5
+	else:
+		_stamina = minf(_max_stamina, _stamina + delta * 100.0)
+
+	if _hud != null:
+		_hud.set_stamina(int(_stamina), int(_max_stamina))
 
 	if _local != null:
 		_local.set_moving(moving)
@@ -1077,9 +1090,9 @@ func _on_entity_weapon_changed(id: int, weapon: int) -> void:
 
 
 func _on_entity_damaged(pkt) -> void:
-	# Damage is always a hit; regeneration and the revive arrive as
-	# VitalsUpdate. The attacker's swing is shown for everyone but the local
-	# player, whose own swing played when the key went down.
+	# Damage arrives with flags (dodge, block, crit, pierce). The attacker's
+	# swing is shown for everyone but the local player, whose own swing played
+	# when the key went down.
 	var attacker = _entities.get(pkt.attacker_id)
 	if attacker != null and pkt.attacker_id != _local_id:
 		attacker.play_attack()
@@ -1087,12 +1100,13 @@ func _on_entity_damaged(pkt) -> void:
 	if view == null:
 		return
 	view.set_health(pkt.target_hp, view.max_hp)
-	view.play_hit()
+	if (pkt.flags & (Packets.DAMAGE_FLAG_DODGE | Packets.DAMAGE_FLAG_BLOCK)) == 0:
+		view.play_hit()
 	if _hud != null:
 		# Red for damage the local player took, gold for damage anyone dealt --
 		# the distinction that actually matters mid-fight.
-		_hud.damage_numbers().show_damage(pkt.damage, view.position, pkt.target_id == _local_id)
-	if _sfx != null and (pkt.attacker_id == _local_id or pkt.target_id == _local_id):
+		_hud.damage_numbers().show_damage(pkt.damage, view.position, pkt.target_id == _local_id, pkt.flags)
+	if _sfx != null and (pkt.attacker_id == _local_id or pkt.target_id == _local_id) and (pkt.flags & Packets.DAMAGE_FLAG_DODGE) == 0:
 		_sfx.play_hit()
 	if pkt.target_id == _local_id:
 		_refresh_status()
@@ -1468,6 +1482,7 @@ func _build_hud() -> void:
 
 	_hud = HudScene.instantiate()
 	add_child(_hud)
+	_hud.set_stamina(int(_stamina), int(_max_stamina))
 	_hud.stat_allocated.connect(_send_alloc)
 	_hud.respawn_requested.connect(_send_respawn)
 	_hud.minimap_zoom.connect(_on_minimap_zoom)

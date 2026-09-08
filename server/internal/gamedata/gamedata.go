@@ -17,22 +17,69 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+// ItemBonus is an innate or socket/affix attribute modification on an item.
+type ItemBonus struct {
+	Type  uint8 `yaml:"type"`
+	Value int   `yaml:"value"`
+}
+
+// Canonical Metin2 Apply / Bonus types (Phase 17).
+const (
+	ApplyMaxHP                   uint8 = 1
+	ApplyMaxSP                   uint8 = 2
+	ApplyINT                     uint8 = 4
+	ApplySTR                     uint8 = 5
+	ApplyDEX                     uint8 = 6
+	ApplyAttackSpeed             uint8 = 7
+	ApplyMovingSpeed             uint8 = 8
+	ApplyCastingSpeed            uint8 = 9
+	ApplyCriticalChance          uint8 = 15
+	ApplyPiercingChance          uint8 = 16
+	ApplyStrongAgainstHalfHumans uint8 = 17
+	ApplyStrongAgainstAnimals    uint8 = 18
+	ApplyStrongAgainstOrcs       uint8 = 19
+	ApplyStrongAgainstMystics    uint8 = 20
+	ApplyStrongAgainstUndead     uint8 = 21
+	ApplyStrongAgainstDevils     uint8 = 22
+	ApplyBlockChance             uint8 = 27
+	ApplyDodgeChance             uint8 = 28
+	ApplyStrongAgainstMonsters   uint8 = 43
+	ApplyStrongAgainstMetin      uint8 = 44
+	ApplyDefense                 uint8 = 54
+	ApplyEnchantFire             uint8 = 56
+	ApplyEnchantIce              uint8 = 57
+	ApplyEnchantLightning        uint8 = 58
+	ApplyEnchantWind             uint8 = 59
+	ApplyEnchantEarth            uint8 = 60
+	ApplyEnchantDarkness         uint8 = 61
+	ApplyResistFire              uint8 = 62
+	ApplyResistIce               uint8 = 63
+	ApplyResistLightning         uint8 = 64
+	ApplyResistWind              uint8 = 65
+	ApplyResistEarth             uint8 = 66
+	ApplyResistDarkness          uint8 = 67
+	ApplyStrongAgainstDesert     uint8 = 80
+	ApplyStrongAgainstInsects    uint8 = 81
+	ApplyStrongAgainstZodiac     uint8 = 82
+)
+
 type Item struct {
-	Vnum          int    `yaml:"vnum"`
-	Name          string `yaml:"name"`
-	Type          string `yaml:"type"`
-	Stackable     bool   `yaml:"stackable"`
-	AttackMin     int    `yaml:"attack_min"`
-	AttackMax     int    `yaml:"attack_max"`
-	Defense       int    `yaml:"defense"`
-	Heal          int    `yaml:"heal"`
-	WeaponType    string `yaml:"weapon_type"`
-	EquipSlot     string `yaml:"equip_slot"`
-	Height        int    `yaml:"height"`
-	BuyPrice      int    `yaml:"buy_price"`
-	SellPrice     int    `yaml:"sell_price"`
-	RefineVnum    int    `yaml:"refine_vnum"`
-	AlignmentGain int    `yaml:"alignment_gain"`
+	Vnum          int         `yaml:"vnum"`
+	Name          string      `yaml:"name"`
+	Type          string      `yaml:"type"`
+	Stackable     bool        `yaml:"stackable"`
+	AttackMin     int         `yaml:"attack_min"`
+	AttackMax     int         `yaml:"attack_max"`
+	Defense       int         `yaml:"defense"`
+	Heal          int         `yaml:"heal"`
+	WeaponType    string      `yaml:"weapon_type"`
+	EquipSlot     string      `yaml:"equip_slot"`
+	Height        int         `yaml:"height"`
+	BuyPrice      int         `yaml:"buy_price"`
+	SellPrice     int         `yaml:"sell_price"`
+	RefineVnum    int         `yaml:"refine_vnum"`
+	AlignmentGain int         `yaml:"alignment_gain"`
+	Bonuses       []ItemBonus `yaml:"bonuses"`
 }
 
 type ShopItem struct {

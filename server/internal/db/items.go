@@ -3,10 +3,19 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand/v2"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// FailMode dictates upgrade failure consequences in Metin2.
+const (
+	FailModeDestroy   = 0
+	FailModeDowngrade = 1
+	FailModePreserve  = 2
 )
 
 // Windows matching schema and protocol.
@@ -219,6 +228,44 @@ type GroundDropParams struct {
 	Attrs       [5]ItemAttr
 	IsGold      bool
 	TTL         time.Duration
+	RollAffixes bool
+}
+
+func rollAffixValue(attrType uint8) int32 {
+	switch attrType {
+	case 1: // MaxHP
+		vals := []int32{500, 1000, 1500, 2000}
+		return vals[rand.IntN(len(vals))]
+	case 2: // MaxSP
+		vals := []int32{50, 100, 150, 200}
+		return vals[rand.IntN(len(vals))]
+	case 4, 5, 6: // INT, STR, DEX
+		vals := []int32{4, 6, 8, 12}
+		return vals[rand.IntN(len(vals))]
+	case 7: // AttackSpeed
+		vals := []int32{3, 5, 8}
+		return vals[rand.IntN(len(vals))]
+	case 8, 9: // MovingSpeed, CastingSpeed
+		vals := []int32{5, 10, 20}
+		return vals[rand.IntN(len(vals))]
+	case 15, 16: // Crit, Pierce
+		vals := []int32{5, 8, 10}
+		return vals[rand.IntN(len(vals))]
+	case 21: // StrongAgainstUndead
+		vals := []int32{10, 15, 20}
+		return vals[rand.IntN(len(vals))]
+	case 27, 28: // Block, Dodge
+		vals := []int32{5, 8, 10}
+		return vals[rand.IntN(len(vals))]
+	case 43: // StrongAgainstMonsters
+		vals := []int32{5, 10, 15}
+		return vals[rand.IntN(len(vals))]
+	case 54: // Defense
+		vals := []int32{10, 15, 20}
+		return vals[rand.IntN(len(vals))]
+	default:
+		return 5
+	}
 }
 
 // CreateGroundDrop writes the item instance and ground placement in one transaction.
@@ -228,6 +275,24 @@ func CreateGroundDrop(ctx context.Context, pool *pgxpool.Pool, p GroundDropParam
 		return GroundItem{}, err
 	}
 	defer tx.Rollback(ctx)
+
+	attrs := p.Attrs
+	if p.RollAffixes && attrs == ([5]ItemAttr{}) {
+		affixTypes := []uint8{1, 2, 4, 5, 6, 7, 8, 9, 15, 16, 21, 27, 28, 43, 54}
+		num := rand.IntN(5) + 1 // 1..5 affixes
+		chosen := make(map[uint8]bool)
+		slot := 0
+		for i := 0; i < num && slot < 5; i++ {
+			t := affixTypes[rand.IntN(len(affixTypes))]
+			if chosen[t] {
+				continue
+			}
+			chosen[t] = true
+			val := rollAffixValue(t)
+			attrs[slot] = ItemAttr{Type: t, Value: val}
+			slot++
+		}
+	}
 
 	g := GroundItem{
 		Vnum:        p.Vnum,
@@ -247,11 +312,11 @@ func CreateGroundDrop(ctx context.Context, pool *pgxpool.Pool, p GroundDropParam
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 		RETURNING id`,
 		p.Vnum, p.Count, p.RefineLevel,
-		p.Attrs[0].Type, p.Attrs[0].Value,
-		p.Attrs[1].Type, p.Attrs[1].Value,
-		p.Attrs[2].Type, p.Attrs[2].Value,
-		p.Attrs[3].Type, p.Attrs[3].Value,
-		p.Attrs[4].Type, p.Attrs[4].Value,
+		attrs[0].Type, attrs[0].Value,
+		attrs[1].Type, attrs[1].Value,
+		attrs[2].Type, attrs[2].Value,
+		attrs[3].Type, attrs[3].Value,
+		attrs[4].Type, attrs[4].Value,
 	).Scan(&g.InstanceID)
 	if err != nil {
 		return GroundItem{}, err
@@ -557,7 +622,7 @@ type RefineResultOutcome struct {
 
 // RefineItem performs Blacksmith upgrading with materials, Yang, and failure destruction.
 func RefineItem(ctx context.Context, pool *pgxpool.Pool, charID int64, slot int,
-	yangCost int, matVnums, matCounts []int, success, useScroll bool) (RefineResultOutcome, error) {
+	yangCost int, matVnums, matCounts []int, success bool, failMode int) (RefineResultOutcome, error) {
 
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -660,7 +725,11 @@ func RefineItem(ctx context.Context, pool *pgxpool.Pool, charID int64, slot int,
 		}
 	} else {
 		res.Ok = false
-		if useScroll {
+		switch failMode {
+		case FailModePreserve:
+			res.Destroyed = false
+			res.NewLevel = refineLevel
+		case FailModeDowngrade:
 			res.Destroyed = false
 			res.NewLevel = refineLevel - 1
 			if res.NewLevel < 0 {
@@ -672,7 +741,7 @@ func RefineItem(ctx context.Context, pool *pgxpool.Pool, charID int64, slot int,
 			if err != nil {
 				return RefineResultOutcome{}, err
 			}
-		} else {
+		default: // FailModeDestroy
 			// Destroy item completely!
 			res.Destroyed = true
 			res.NewLevel = 0
@@ -689,4 +758,87 @@ func RefineItem(ctx context.Context, pool *pgxpool.Pool, charID int64, slot int,
 		return RefineResultOutcome{}, err
 	}
 	return res, nil
+}
+
+type SocketStoneOutcome struct {
+	InstanceID int64
+	SocketIdx  int
+	StoneVnum  int
+	Sockets    [3]int
+}
+
+// SocketSpiritStone inserts a spirit stone into the first empty socket of an equipment item.
+func SocketSpiritStone(ctx context.Context, pool *pgxpool.Pool, charID int64,
+	stoneSlot, targetSlot int) (SocketStoneOutcome, error) {
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return SocketStoneOutcome{}, err
+	}
+	defer tx.Rollback(ctx)
+
+	var stoneID int64
+	var stoneVnum, stoneCount int
+	err = tx.QueryRow(ctx, `
+		SELECT id, vnum, count FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = 0 AND slot = $2 FOR UPDATE`,
+		charID, stoneSlot).Scan(&stoneID, &stoneVnum, &stoneCount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SocketStoneOutcome{}, ErrNotFound
+	}
+	if err != nil {
+		return SocketStoneOutcome{}, err
+	}
+
+	var targetID int64
+	var s0, s1, s2 int
+	err = tx.QueryRow(ctx, `
+		SELECT id, socket0, socket1, socket2 FROM item_instances
+		WHERE owner_char_id = $1 AND "window" = 0 AND slot = $2 FOR UPDATE`,
+		charID, targetSlot).Scan(&targetID, &s0, &s1, &s2)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return SocketStoneOutcome{}, ErrNotFound
+	}
+	if err != nil {
+		return SocketStoneOutcome{}, err
+	}
+
+	sockets := [3]int{s0, s1, s2}
+	idx := -1
+	for i := 0; i < 3; i++ {
+		if sockets[i] == 0 {
+			idx = i
+			break
+		}
+	}
+	if idx == -1 {
+		return SocketStoneOutcome{}, errors.New("all sockets full")
+	}
+
+	sockets[idx] = stoneVnum
+	colName := fmt.Sprintf("socket%d", idx)
+	_, err = tx.Exec(ctx, fmt.Sprintf("UPDATE item_instances SET %s = $2 WHERE id = $1", colName), targetID, stoneVnum)
+	if err != nil {
+		return SocketStoneOutcome{}, err
+	}
+
+	if stoneCount <= 1 {
+		_, err = tx.Exec(ctx, `DELETE FROM item_instances WHERE id = $1`, stoneID)
+	} else {
+		_, err = tx.Exec(ctx, `UPDATE item_instances SET count = count - 1 WHERE id = $1`, stoneID)
+	}
+	if err != nil {
+		return SocketStoneOutcome{}, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return SocketStoneOutcome{}, err
+	}
+
+	return SocketStoneOutcome{
+		InstanceID: targetID,
+		SocketIdx:  idx,
+		StoneVnum:  stoneVnum,
+		Sockets:    sockets,
+	}, nil
 }

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"mmo/server/internal/db"
+	"mmo/server/internal/gamedata"
 	"mmo/server/internal/net"
 	"mmo/server/internal/protocol"
 )
@@ -188,6 +189,10 @@ type Entity struct {
 	// --- operations (Phase 10) ---
 	isGM bool
 
+	// --- stamina & combat depth (Phase 17) ---
+	stamina    int
+	maxStamina int
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32
@@ -294,22 +299,73 @@ func HorseTierName(level int) string {
 	}
 }
 
-// effectiveMoveSpeed returns the movement speed considering mount bonuses.
+// effectiveAttackCooldown scales base attack cooldown by AttackSpeed rating.
+func (e *Entity) effectiveAttackCooldown() time.Duration {
+	speed := e.stats.AttackSpeed
+	if speed <= 0 {
+		speed = 100
+	}
+	return time.Duration(int64(PlayerAttackCooldown) * 100 / int64(speed))
+}
+
+// gatherBonuses aggregates bonus stats from equipment protos, socketed spirit stones, and affixes.
+func (e *Entity) gatherBonuses(set *gamedata.Set) map[uint8]int {
+	bonuses := make(map[uint8]int)
+	if set == nil {
+		return bonuses
+	}
+	for _, eq := range e.equipment {
+		if eq == nil {
+			continue
+		}
+		proto := set.Items[eq.Vnum]
+		if proto != nil {
+			for _, b := range proto.Bonuses {
+				bonuses[b.Type] += b.Value
+			}
+		}
+		for _, sockVnum := range eq.Sockets {
+			if sockVnum > 0 {
+				stoneProto := set.Items[sockVnum]
+				if stoneProto != nil {
+					for _, b := range stoneProto.Bonuses {
+						bonuses[b.Type] += b.Value
+					}
+				}
+			}
+		}
+		for _, attr := range eq.Attrs {
+			if attr.Type > 0 && attr.Value != 0 {
+				bonuses[attr.Type] += int(attr.Value)
+			}
+		}
+	}
+	return bonuses
+}
+
+// effectiveMoveSpeed returns the movement speed considering stats, stamina, and mount bonuses.
 func (e *Entity) effectiveMoveSpeed() float32 {
+	var base float32 = PlayerMoveSpeed
+	if e.stats.MovingSpeed > 0 {
+		base = PlayerMoveSpeed * (float32(e.stats.MovingSpeed) / 100.0)
+	}
+	if e.stamina <= 0 && e.maxStamina > 0 {
+		base *= 0.6 // walking speed when stamina is exhausted
+	}
 	if !e.isMounted || e.horseLevel <= 0 {
-		return PlayerMoveSpeed
+		return base
 	}
 	switch GetHorseTier(e.horseLevel) {
 	case HorseTierBeginner:
-		return PlayerMoveSpeed * 1.35
+		return base * 1.35
 	case HorseTierCombat:
-		return PlayerMoveSpeed * 1.50
+		return base * 1.50
 	case HorseTierMilitary:
-		return PlayerMoveSpeed * 1.60
+		return base * 1.60
 	case HorseTierMightyWar:
-		return PlayerMoveSpeed * 1.70
+		return base * 1.70
 	default:
-		return PlayerMoveSpeed
+		return base
 	}
 }
 

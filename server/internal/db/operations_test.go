@@ -17,6 +17,9 @@ func TestAccountAndCharacterGMAndBan(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(context.Background(), `DELETE FROM accounts WHERE id = $1`, acctID)
+	})
 
 	acct, err := FindAccountByUsername(ctx, pool, uname)
 	if err != nil {
@@ -45,7 +48,7 @@ func TestAccountAndCharacterGMAndBan(t *testing.T) {
 	}
 
 	// Create character and test SetCharacterGM
-	charName := fmt.Sprintf("GMChar_%d", time.Now().UnixNano()%100000)
+	charName := fmt.Sprintf("GMChar_%d", time.Now().UnixNano())
 	c, err := CreateCharacter(ctx, pool, NewCharacter{
 		AccountID: acctID,
 		Name:      charName,

@@ -121,6 +121,14 @@ enums:
       {name: complete, value: 2},
       {name: abandon, value: 3}]}
 
+  # DamageFlag: normal (0), critical (1), piercing (2), block (4), dodge (8)
+  - {name: DamageFlag, values: [
+      {name: normal, value: 0},
+      {name: critical, value: 1},
+      {name: piercing, value: 2},
+      {name: block, value: 4},
+      {name: dodge, value: 8}]}
+
 
 
 
@@ -294,7 +302,8 @@ packets:
 
   - {name: RefineItem, opcode: 0x0111, dir: c2s, fields: [
       {name: slot, type: u16},
-      {name: use_scroll, type: bool}]}
+      {name: use_scroll, type: bool},
+      {name: scroll_vnum, type: u32}]}
 
   # Phase 5: Skills
   - {name: SelectJob, opcode: 0x0112, dir: c2s, fields: [
@@ -499,7 +508,8 @@ packets:
       {name: attacker_id, type: u32},
       {name: target_id, type: u32},
       {name: damage, type: i32},
-      {name: target_hp, type: i32}]}
+      {name: target_hp, type: i32},
+      {name: flags, type: u8}]}
 
   - {name: Die, opcode: 0x020B, dir: s2c, fields: [
       {name: id, type: u32}]}
@@ -599,7 +609,10 @@ packets:
       {name: defense, type: i32},
       {name: alignment, type: i32},
       {name: rank_name, type: string},
-      {name: pk_mode, type: u8, enum: PKMode}]}
+      {name: pk_mode, type: u8, enum: PKMode},
+      {name: attack_speed, type: u16},
+      {name: moving_speed, type: u16},
+      {name: casting_speed, type: u16}]}
 
   # Named ServerError, not Error: the generated GDScript declares a class per
   # packet, and `Error` is a built-in global enum in GDScript.

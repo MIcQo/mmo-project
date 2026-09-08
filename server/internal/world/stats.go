@@ -35,6 +35,13 @@ type Stats struct {
 	MaxHP, MaxSP         int
 	AttackMin, AttackMax int
 	Defense              int
+	AttackSpeed          int // base 100
+	MovingSpeed          int // base 100
+	CastingSpeed         int // base 100
+	CritChance           int // base 0%
+	PierceChance         int // base 0%
+	BlockChance          int // base 0%
+	DodgeChance          int // base 0%
 }
 
 // ComputeStats is pure: the same inputs always give the same numbers, and the
@@ -48,11 +55,18 @@ type Stats struct {
 func ComputeStats(cls *gamedata.Class, level, st, ht, dx, iq int, weapon *gamedata.Item) Stats {
 	att := level*2 + weightedSum(cls.Attack, st, ht, dx, iq)
 	s := Stats{
-		MaxHP:     cls.BaseHP + ht*cls.HPPerHT + level*cls.HPPerLevel,
-		MaxSP:     cls.BaseSP + iq*cls.SPPerIQ + level*cls.SPPerLevel,
-		AttackMin: att,
-		AttackMax: att,
-		Defense:   level + weightedSum(cls.Defense, st, ht, dx, iq),
+		MaxHP:        cls.BaseHP + ht*cls.HPPerHT + level*cls.HPPerLevel,
+		MaxSP:        cls.BaseSP + iq*cls.SPPerIQ + level*cls.SPPerLevel,
+		AttackMin:    att,
+		AttackMax:    att,
+		Defense:      level + weightedSum(cls.Defense, st, ht, dx, iq),
+		AttackSpeed:  100 + dx/10,
+		MovingSpeed:  100,
+		CastingSpeed: 100 + iq/10,
+		CritChance:   0,
+		PierceChance: 0,
+		BlockChance:  0,
+		DodgeChance:  dx / 15,
 	}
 	if weapon != nil {
 		s.AttackMin += weapon.AttackMin

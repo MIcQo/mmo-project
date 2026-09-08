@@ -236,9 +236,10 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 		})
 	case *protocol.RefineItem:
 		s.forward(c, sess, world.CmdRefineItem{
-			ConnID:    c.ID,
-			Slot:      int(pkt.Slot),
-			UseScroll: pkt.UseScroll,
+			ConnID:     c.ID,
+			Slot:       int(pkt.Slot),
+			UseScroll:  pkt.UseScroll,
+			ScrollVnum: pkt.ScrollVnum,
 		})
 	case *protocol.SelectJob:
 		s.forward(c, sess, world.CmdSelectJob{

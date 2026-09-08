@@ -365,12 +365,12 @@ func _add_window_button(text: String, tooltip: String, action: Callable) -> void
 func set_vitals(hp: int, max_hp: int, sp: int, max_sp: int) -> void:
 	_set_bar("hp", hp, max_hp)
 	_set_bar("sp", sp, max_sp)
-	# Stamina is not a server-side resource yet. Shown full rather than empty: an
-	# empty bar reads as a bug, and hiding it would move everything below it once
-	# stamina lands.
-	_set_bar("stamina", max_sp, max_sp)
 	if _character_window != null:
 		_character_window.set_vitals(hp, max_hp, sp, max_sp)
+
+
+func set_stamina(stamina: int, max_stamina: int) -> void:
+	_set_bar("stamina", stamina, max_stamina)
 
 
 func _set_bar(key: String, value: int, maximum: int) -> void:

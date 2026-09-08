@@ -584,7 +584,7 @@ Depends on Phase 16's monster types.
 
 **Acceptance:** a weapon with "strong against Undead 20%" deals measurably more
 to a skeleton than to an equal-level mob of another type, asserted numerically;
-a dodge is a distinct `Damage` outcome, not a zero.
+a dodge is a distinct `Damage` outcome, not a zero. (All passing in `phase17_combat_test.go` and `phase17_test.go`)
 
 ---
 
