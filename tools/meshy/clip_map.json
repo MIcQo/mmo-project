@@ -1,0 +1,167 @@
+{
+  "_comment": "Client clip name -> Meshy animation-library action. `action_id` values are pinned from https://api.meshy.ai/web/public/animations/resources (public, no key); they are not a 1..N range, so they are never guessed. The catalog's negative ids (-1 Running, -2 Walking) are UI defaults and are rejected by POST /openapi/v1/animations with a 400 -- only ids >= 0 work. `target` is the OG duration in seconds the assembler time-scales to; see README.md. `loop` marks a cycle whose root travel must be zeroed so the character animates in place.",
+  "clips": [
+    {
+      "name": "Idle",
+      "action_id": 0,
+      "action": "Idle",
+      "target": 2.7,
+      "loop": true
+    },
+    {
+      "name": "Unarmed_Idle",
+      "action_id": 11,
+      "action": "Idle 1",
+      "target": 2.7,
+      "loop": true
+    },
+    {
+      "name": "Walking_A",
+      "action_id": 30,
+      "action": "Casual Walk",
+      "target": 1.0,
+      "loop": true
+    },
+    {
+      "name": "Running_A",
+      "action_id": 15,
+      "action": "Run 3",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "Hit_A",
+      "action_id": 178,
+      "action": "Hit Reaction",
+      "target": 0.57,
+      "loop": false
+    },
+    {
+      "name": "Death_A",
+      "action_id": 189,
+      "action": "Dying Backwards",
+      "target": 2.5,
+      "loop": false,
+      "settle": true
+    },
+    {
+      "name": "PickUp",
+      "action_id": 276,
+      "action": "Male Bend Over Pick Up",
+      "target": 1.03,
+      "loop": false
+    },
+    {
+      "name": "Unarmed_Melee_Attack_Punch_A",
+      "action_id": 198,
+      "action": "Punch Combo",
+      "target": 1.03,
+      "loop": false
+    },
+    {
+      "name": "1H_Melee_Idle",
+      "action_id": 89,
+      "action": "Combat Idel",
+      "target": 2.37,
+      "loop": true
+    },
+    {
+      "name": "1H_Melee_Run",
+      "action_id": 510,
+      "action": "Standard Forward Charge",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "1H_Melee_Attack_Slice_Diagonal",
+      "action_id": 97,
+      "action": "Left Slash",
+      "target": 1.2,
+      "loop": false
+    },
+    {
+      "name": "Dual_Melee_Idle",
+      "action_id": 12,
+      "action": "Idle 2",
+      "target": 2.37,
+      "loop": true
+    },
+    {
+      "name": "Dual_Melee_Run",
+      "action_id": 16,
+      "action": "Run Fast",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "1H_Melee_Attack_Stab",
+      "action_id": 240,
+      "action": "Thrust Slash",
+      "target": 1.1,
+      "loop": false
+    },
+    {
+      "name": "2H_Melee_Idle",
+      "action_id": 85,
+      "action": "Axe Stance",
+      "target": 2.7,
+      "loop": true
+    },
+    {
+      "name": "2H_Melee_Run",
+      "action_id": 512,
+      "action": "Male Head-down Charge",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "2H_Melee_Attack_Chop",
+      "action_id": 237,
+      "action": "Charged Axe Chop",
+      "target": 1.2,
+      "loop": false
+    },
+    {
+      "name": "Spellcast_Idle",
+      "action_id": 243,
+      "action": "Idle 3",
+      "target": 2.37,
+      "loop": true
+    },
+    {
+      "name": "Spellcast_Run",
+      "action_id": 509,
+      "action": "Lean Forward Sprint",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "Spellcast_Shoot",
+      "action_id": 129,
+      "action": "Mage Soell Cast",
+      "target": 1.2,
+      "loop": false
+    },
+    {
+      "name": "1H_Ranged_Aiming",
+      "action_id": 231,
+      "action": "Archery Aim with Lateral Scan",
+      "target": 2.37,
+      "loop": true
+    },
+    {
+      "name": "1H_Ranged_Run",
+      "action_id": 514,
+      "action": "Female Bow Charge Left Hand",
+      "target": 0.7,
+      "loop": true
+    },
+    {
+      "name": "1H_Ranged_Shoot",
+      "action_id": 224,
+      "action": "Archery Shot",
+      "target": 1.2,
+      "loop": false
+    }
+  ]
+}

@@ -15,3 +15,9 @@ client/.import/
 
 # client/assets/models/ is deliberately tracked: ~33MB of CC0 KayKit models are
 # part of the deliverable, and re-downloading them is a broken-link risk.
+
+# Meshy character-regeneration workspace (tools/meshy). The venv exists
+# because the skill CLI needs `requests` and system python is PEP-668 managed;
+# meshy_output holds multi-hundred-MB intermediate task downloads.
+.venv-meshy/
+meshy_output/

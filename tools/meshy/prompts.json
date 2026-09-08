@@ -1,0 +1,38 @@
+{
+  "_comment": "Text-to-3D prompts for the eight appearance slots. Index = CreateCharacter.appearance (0..7), order [Warrior, Assassin, Sura, Shaman] x [Male, Female] -- the wire contract. `file` is the output name EntityView.PLAYER_MODELS loads; note the assassin class ships as Ninja_M/Ninja_F. The prompts keep the originals' archetype, silhouette weight and warm red/brown/gold palette, and deliberately differ in every specific design element.",
+  "shared_suffix": "stylized low-poly game character, full body, standing straight in a strict T-pose with arms held horizontally out to the sides, bare hands, no weapon, no props, no base or pedestal, hand-painted diffuse texture, matte non-metallic surfaces, clean readable silhouette, single connected mesh, oriental fantasy MMORPG art style",
+  "characters": [
+    {
+      "appearance": 0, "file": "Warrior_M", "class": "warrior", "gender": "male",
+      "prompt": "A heavyset male martial warrior with broad shoulders and thick arms, cropped black hair and a short beard, wearing a sleeveless dark-teal quilted gambeson open at the chest over a bare muscular torso, wide studded leather belt with a bronze buckle, layered charcoal trousers bound at the calf with cloth wraps, and heavy iron-plated sabatons"
+    },
+    {
+      "appearance": 1, "file": "Warrior_F", "class": "warrior", "gender": "female",
+      "prompt": "An athletic female martial warrior with a high dark braid, wearing a fitted bronze breastplate over a rust-red tunic, a segmented tasset skirt of overlapping copper plates, dark green leggings, tall laced leather boots and matching bracers, muscular build, confident heroic proportions"
+    },
+    {
+      "appearance": 2, "file": "Ninja_M", "class": "assassin", "gender": "male",
+      "prompt": "A lean agile male assassin with short sandy hair and a dark cloth half-mask around his neck, wearing a cropped charcoal sleeveless jacket with an orange sash tied at the waist, forearm wraps, tight slate-grey trousers tucked into soft split-toe boots, narrow shoulders and a light wiry build"
+    },
+    {
+      "appearance": 3, "file": "Ninja_F", "class": "assassin", "gender": "female",
+      "prompt": "A slender female assassin with a short auburn bob and a single beaded side braid, wearing a sleeveless dark-teal wrap top with a crimson obi belt, a short asymmetric hip cloth over black leggings, leather thigh straps, forearm guards and low soft boots, light nimble build"
+    },
+    {
+      "appearance": 4, "file": "Sura_M", "class": "sura", "gender": "male",
+      "prompt": "A tall gaunt male dark sorcerer with long ash-white hair and a pale complexion, bare chest crossed by black leather straps, an ornate blackened-iron gorget with a red gem, a long open floor-length coat of deep charcoal cloth with crimson lining, wide dark trousers and pointed armoured boots, sinister elegant silhouette"
+    },
+    {
+      "appearance": 5, "file": "Sura_F", "class": "sura", "gender": "female",
+      "prompt": "A tall poised female dark sorceress with long straight silver hair, wearing a high-collared black-and-burgundy floor-length gown with a gold filigree corset panel and a long slit skirt, wide draping sleeves, black gloves and slim heeled boots, slender elegant proportions"
+    },
+    {
+      "appearance": 6, "file": "Shaman_M", "class": "shaman", "gender": "male",
+      "prompt": "A young male mystic healer with tousled chestnut hair and a beaded forehead band, bare chest under a loose olive-green half-robe fastened on one shoulder with a brass clasp, a wide woven sash hung with small carved talismans, baggy sand-coloured trousers and simple sandals, slim graceful build"
+    },
+    {
+      "appearance": 7, "file": "Shaman_F", "class": "shaman", "gender": "female",
+      "prompt": "A graceful female mystic healer with long wavy chestnut hair, wearing a jade-green sleeveless dress with a gold-embroidered bodice and a layered ankle-length skirt, long detached silk sleeves, a beaded talisman necklace and soft wrapped sandals, slim elegant proportions"
+    }
+  ]
+}
