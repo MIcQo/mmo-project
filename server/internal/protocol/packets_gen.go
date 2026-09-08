@@ -52,6 +52,8 @@ const (
 	OpDuelResponse          uint16 = 0x012E
 	OpQuestAction           uint16 = 0x012F
 	OpMountToggle           uint16 = 0x0130
+	OpTokenLogin            uint16 = 0x0131
+	OpGMCommand             uint16 = 0x0132
 	OpCreateAccountResult   uint16 = 0x0201
 	OpLoginResult           uint16 = 0x0202
 	OpCharList              uint16 = 0x0203
@@ -109,6 +111,7 @@ const (
 	OpQuestUpdate           uint16 = 0x0237
 	OpQuestDialog           uint16 = 0x0238
 	OpMountUpdate           uint16 = 0x0239
+	OpGMCommandResult       uint16 = 0x023A
 )
 
 // OpcodeName maps an opcode to its schema name, for logging.
@@ -164,6 +167,8 @@ var clientOpcodes = map[uint16]bool{
 	OpDuelResponse:        true,
 	OpQuestAction:         true,
 	OpMountToggle:         true,
+	OpTokenLogin:          true,
+	OpGMCommand:           true,
 }
 
 // IsClientPacket reports whether op is one a client is allowed to send.
@@ -218,6 +223,8 @@ var OpcodeName = map[uint16]string{
 	OpDuelResponse:          "DuelResponse",
 	OpQuestAction:           "QuestAction",
 	OpMountToggle:           "MountToggle",
+	OpTokenLogin:            "TokenLogin",
+	OpGMCommand:             "GMCommand",
 	OpCreateAccountResult:   "CreateAccountResult",
 	OpLoginResult:           "LoginResult",
 	OpCharList:              "CharList",
@@ -275,6 +282,7 @@ var OpcodeName = map[uint16]string{
 	OpQuestUpdate:           "QuestUpdate",
 	OpQuestDialog:           "QuestDialog",
 	OpMountUpdate:           "MountUpdate",
+	OpGMCommandResult:       "GMCommandResult",
 }
 
 // RespawnType values. Used by: RespawnReq.type.
@@ -1645,6 +1653,41 @@ func (p *MountToggle) Encode(w *Writer) {
 }
 
 func (p *MountToggle) Decode(r *Reader) error {
+	return r.Err()
+}
+
+// TokenLogin is sent client to server.
+type TokenLogin struct {
+	Token string
+}
+
+func (p *TokenLogin) Op() uint16 { return OpTokenLogin }
+
+func (p *TokenLogin) Encode(w *Writer) {
+	w.String(p.Token)
+}
+
+func (p *TokenLogin) Decode(r *Reader) error {
+	p.Token = r.String()
+	return r.Err()
+}
+
+// GMCommand is sent client to server.
+type GMCommand struct {
+	Command string
+	Args    string
+}
+
+func (p *GMCommand) Op() uint16 { return OpGMCommand }
+
+func (p *GMCommand) Encode(w *Writer) {
+	w.String(p.Command)
+	w.String(p.Args)
+}
+
+func (p *GMCommand) Decode(r *Reader) error {
+	p.Command = r.String()
+	p.Args = r.String()
 	return r.Err()
 }
 
@@ -3126,6 +3169,25 @@ func (p *MountUpdate) Decode(r *Reader) error {
 	return r.Err()
 }
 
+// GMCommandResult is sent server to client.
+type GMCommandResult struct {
+	OK      bool
+	Message string
+}
+
+func (p *GMCommandResult) Op() uint16 { return OpGMCommandResult }
+
+func (p *GMCommandResult) Encode(w *Writer) {
+	w.Bool(p.OK)
+	w.String(p.Message)
+}
+
+func (p *GMCommandResult) Decode(r *Reader) error {
+	p.OK = r.Bool()
+	p.Message = r.String()
+	return r.Err()
+}
+
 // NewByOpcode returns a zero packet for an opcode, or nil if unknown.
 func NewByOpcode(op uint16) Packet {
 	switch op {
@@ -3225,6 +3287,10 @@ func NewByOpcode(op uint16) Packet {
 		return &QuestAction{}
 	case OpMountToggle:
 		return &MountToggle{}
+	case OpTokenLogin:
+		return &TokenLogin{}
+	case OpGMCommand:
+		return &GMCommand{}
 	case OpCreateAccountResult:
 		return &CreateAccountResult{}
 	case OpLoginResult:
@@ -3339,6 +3405,8 @@ func NewByOpcode(op uint16) Packet {
 		return &QuestDialog{}
 	case OpMountUpdate:
 		return &MountUpdate{}
+	case OpGMCommandResult:
+		return &GMCommandResult{}
 	}
 	return nil
 }

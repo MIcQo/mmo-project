@@ -49,6 +49,7 @@ type session struct {
 	token     string
 	charID    int64
 	failures  int
+	isGM      bool
 
 	// mapID, channel, and zoneID are touched by both the connection read
 	// goroutine and the warp handoff goroutine.
@@ -57,12 +58,21 @@ type session struct {
 	zoneID  atomic.Int64
 }
 
+type ServerMode string
+
+const (
+	ModeAll  ServerMode = "all"
+	ModeAuth ServerMode = "auth"
+	ModeGame ServerMode = "game"
+)
+
 type Server struct {
 	ctx   context.Context
 	pool  *pgxpool.Pool
 	cache *cache.Cache
 	data  *gamedata.Store
 	zones *world.Registry
+	mode  ServerMode
 
 	// warps carries departures from every zone. One goroutine drains it, which
 	// is what serialises the transitions and keeps the zones from having to
@@ -98,10 +108,23 @@ func NewServer(ctx context.Context, pool *pgxpool.Pool, c *cache.Cache,
 	// Every zone hands its departures to the same queue, and one goroutine
 	// performs them. It runs off the tick, so the database read a handoff needs
 	// cannot stall a zone.
-	zones.SetWarpChannel(s.warps)
-	go s.runWarps()
+	if zones != nil {
+		zones.SetWarpChannel(s.warps)
+		go s.runWarps()
+	}
 	go s.logins.runSweeper(ctx.Done())
 	return s
+}
+
+func (s *Server) SetMode(m ServerMode) {
+	s.mode = m
+}
+
+func (s *Server) Mode() ServerMode {
+	if s.mode == "" {
+		return ModeAll
+	}
+	return s.mode
 }
 
 // Metrics is a snapshot of session-layer counters.
@@ -134,7 +157,7 @@ func (s *Server) OnDisconnect(c *inet.Conn) {
 		}
 		_ = s.cache.MarkOffline(s.ctx, sess.charID)
 	}
-	if sess.token != "" {
+	if sess.token != "" && s.mode != ModeAuth {
 		_ = s.cache.DropSession(s.ctx, sess.token)
 	}
 	slog.Debug("client disconnected", "conn", c.ID, "char", sess.charID)
@@ -322,6 +345,12 @@ func (s *Server) OnPacket(c *inet.Conn, p protocol.Packet, recvAt time.Time) {
 			ConnID: c.ID,
 		})
 
+	// Phase 10: Operations
+	case *protocol.TokenLogin:
+		s.handleTokenLogin(c, sess, pkt)
+	case *protocol.GMCommand:
+		s.handleGMCommand(c, sess, pkt.Command, pkt.Args)
+
 	default:
 		slog.Warn("unexpected packet", "conn", c.ID, "op", protocol.OpcodeName[p.Op()])
 	}
@@ -437,6 +466,16 @@ func (s *Server) handleLogin(c *inet.Conn, sess *session, pkt *protocol.Login) {
 		return
 	}
 
+	if acct.IsBanned {
+		reason := acct.BanReason
+		if reason == "" {
+			reason = "account is banned"
+		}
+		c.Send(&protocol.LoginResult{Reason: reason})
+		return
+	}
+	sess.isGM = acct.IsGM
+
 	token, err := auth.NewSessionToken()
 	if err != nil {
 		slog.Error("session token", "err", err)
@@ -551,6 +590,8 @@ func (s *Server) handleCharSelect(c *inet.Conn, sess *session, pkt *protocol.Cha
 		c.Send(&protocol.ServerError{Code: 13, Message: "no such character"})
 		return
 	}
+	sess.isGM = sess.isGM || ch.IsGM
+	ch.IsGM = sess.isGM
 
 	channel := int(sess.channel.Load())
 	if channel == 0 {
@@ -705,4 +746,51 @@ func (s *Server) handleDungeonEnter(c *inet.Conn, sess *session, pkt *protocol.D
 		SpawnY:       spawnY,
 		MinLevel:     d.MinLevel,
 	})
+}
+
+func (s *Server) handleTokenLogin(c *inet.Conn, sess *session, pkt *protocol.TokenLogin) {
+	if sess.phase != phaseAnonymous {
+		c.Send(&protocol.LoginResult{Reason: "already logged in"})
+		return
+	}
+	accountID, ok, err := s.cache.LookupSession(s.ctx, pkt.Token)
+	if err != nil || !ok || accountID == 0 {
+		c.Send(&protocol.LoginResult{Reason: "invalid session token"})
+		return
+	}
+
+	banned, reason, err := db.IsAccountBanned(s.ctx, s.pool, accountID)
+	if err == nil && banned {
+		if reason == "" {
+			reason = "account is banned"
+		}
+		c.Send(&protocol.LoginResult{Reason: reason})
+		return
+	}
+
+	sess.accountID = accountID
+	sess.token = pkt.Token
+	sess.phase = phaseAuthenticated
+	c.Send(&protocol.LoginResult{OK: true, Token: pkt.Token})
+	s.sendCharList(c, sess)
+}
+
+func (s *Server) BroadcastNotice(message string) {
+	if s.social != nil {
+		s.social.BroadcastNotice(message)
+	}
+}
+
+func (s *Server) FindConnByCharName(name string) *inet.Conn {
+	if s.social != nil {
+		return s.social.FindConnByCharName(name)
+	}
+	return nil
+}
+
+func (s *Server) ListOnlinePlayers() []OnlinePlayerSummary {
+	if s.social != nil {
+		return s.social.ListOnlinePlayers()
+	}
+	return nil
 }

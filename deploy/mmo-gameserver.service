@@ -1,0 +1,19 @@
+[Unit]
+Description=MMO Game Server
+After=network.target postgresql.service redis.service
+Wants=postgresql.service redis.service
+
+[Service]
+Type=simple
+User=mmo
+Group=mmo
+WorkingDirectory=/opt/mmo
+ExecStart=/opt/mmo/bin/gameserver -mode=all
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5s
+LimitNOFILE=65536
+EnvironmentFile=/opt/mmo/.env
+
+[Install]
+WantedBy=multi-user.target

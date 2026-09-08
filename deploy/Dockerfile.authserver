@@ -1,0 +1,28 @@
+# syntax=docker/dockerfile:1
+FROM golang:1.24-alpine AS builder
+
+WORKDIR /src
+RUN apk add --no-cache git ca-certificates
+
+COPY go.mod go.sum ./
+RUN go mod download
+
+COPY . .
+
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /bin/authserver ./server/cmd/authserver
+
+FROM alpine:3.21
+
+WORKDIR /app
+RUN apk add --no-cache ca-certificates tzdata
+
+COPY --from=builder /bin/authserver /app/authserver
+COPY --from=builder /src/server/data /app/server/data
+
+ENV MMO_LISTEN_ADDR=":7777" \
+    MMO_DATA_DIR="/app/server/data" \
+    MMO_LOG_LEVEL="info"
+
+EXPOSE 7777 9095
+
+ENTRYPOINT ["/app/authserver"]

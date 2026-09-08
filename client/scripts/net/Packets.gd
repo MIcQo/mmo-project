@@ -51,6 +51,8 @@ const OP_DUEL_REQUEST := 0x012D
 const OP_DUEL_RESPONSE := 0x012E
 const OP_QUEST_ACTION := 0x012F
 const OP_MOUNT_TOGGLE := 0x0130
+const OP_TOKEN_LOGIN := 0x0131
+const OP_G_M_COMMAND := 0x0132
 const OP_CREATE_ACCOUNT_RESULT := 0x0201
 const OP_LOGIN_RESULT := 0x0202
 const OP_CHAR_LIST := 0x0203
@@ -108,6 +110,7 @@ const OP_QUEST_LIST := 0x0236
 const OP_QUEST_UPDATE := 0x0237
 const OP_QUEST_DIALOG := 0x0238
 const OP_MOUNT_UPDATE := 0x0239
+const OP_G_M_COMMAND_RESULT := 0x023A
 
 const OPCODE_NAME := {
 	0x0101: "CreateAccount",
@@ -158,6 +161,8 @@ const OPCODE_NAME := {
 	0x012E: "DuelResponse",
 	0x012F: "QuestAction",
 	0x0130: "MountToggle",
+	0x0131: "TokenLogin",
+	0x0132: "GMCommand",
 	0x0201: "CreateAccountResult",
 	0x0202: "LoginResult",
 	0x0203: "CharList",
@@ -215,6 +220,7 @@ const OPCODE_NAME := {
 	0x0237: "QuestUpdate",
 	0x0238: "QuestDialog",
 	0x0239: "MountUpdate",
+	0x023A: "GMCommandResult",
 }
 
 # RespawnType
@@ -1320,6 +1326,35 @@ class MountToggle extends RefCounted:
 
 	func decode(r: StreamPeerBuffer) -> void:
 		pass
+
+class TokenLogin extends RefCounted:
+	const OPCODE := 0x0131
+	var token: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, token)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		token = Packets._get_string(r)
+
+class GMCommand extends RefCounted:
+	const OPCODE := 0x0132
+	var command: String = ""
+	var args: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		Packets._put_string(w, command)
+		Packets._put_string(w, args)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		command = Packets._get_string(r)
+		args = Packets._get_string(r)
 
 class CreateAccountResult extends RefCounted:
 	const OPCODE := 0x0201
@@ -2618,6 +2653,22 @@ class MountUpdate extends RefCounted:
 		mounted = r.get_u8() != 0
 		horse_level = r.get_u8()
 
+class GMCommandResult extends RefCounted:
+	const OPCODE := 0x023A
+	var ok: bool = false
+	var message: String = ""
+
+	func opcode() -> int:
+		return OPCODE
+
+	func encode(w: StreamPeerBuffer) -> void:
+		w.put_u8(1 if ok else 0)
+		Packets._put_string(w, message)
+
+	func decode(r: StreamPeerBuffer) -> void:
+		ok = r.get_u8() != 0
+		message = Packets._get_string(r)
+
 static func new_by_opcode(op: int):
 	if op == 0x0101:
 		return Packets.CreateAccount.new()
@@ -2715,6 +2766,10 @@ static func new_by_opcode(op: int):
 		return Packets.QuestAction.new()
 	elif op == 0x0130:
 		return Packets.MountToggle.new()
+	elif op == 0x0131:
+		return Packets.TokenLogin.new()
+	elif op == 0x0132:
+		return Packets.GMCommand.new()
 	elif op == 0x0201:
 		return Packets.CreateAccountResult.new()
 	elif op == 0x0202:
@@ -2829,4 +2884,6 @@ static func new_by_opcode(op: int):
 		return Packets.QuestDialog.new()
 	elif op == 0x0239:
 		return Packets.MountUpdate.new()
+	elif op == 0x023A:
+		return Packets.GMCommandResult.new()
 	return null

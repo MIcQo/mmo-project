@@ -401,6 +401,14 @@ packets:
 
   - {name: MountToggle, opcode: 0x0130, dir: c2s, fields: []}
 
+  # Phase 10: Operations
+  - {name: TokenLogin, opcode: 0x0131, dir: c2s, fields: [
+      {name: token, type: string}]}
+
+  - {name: GMCommand, opcode: 0x0132, dir: c2s, fields: [
+      {name: command, type: string},
+      {name: args, type: string}]}
+
 
   # ---------------- server -> client ----------------
   - {name: CreateAccountResult, opcode: 0x0201, dir: s2c, fields: [
@@ -788,4 +796,9 @@ packets:
       {name: entity_id, type: u32},
       {name: mounted, type: bool},
       {name: horse_level, type: u8}]}
+
+  # Phase 10: Operations
+  - {name: GMCommandResult, opcode: 0x023A, dir: s2c, fields: [
+      {name: ok, type: bool},
+      {name: message, type: string}]}
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"mmo/server/internal/anticheat"
 	"mmo/server/internal/db"
 	"mmo/server/internal/gamedata"
 	inet "mmo/server/internal/net"
@@ -704,6 +705,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onQuestAction(c)
 	case CmdMountToggle:
 		z.onMountToggle(c)
+	case CmdGMCommand:
+		z.onGMCommand(c)
 	}
 }
 
@@ -792,6 +795,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 	e.connID = c.Conn.ID
 	e.charID = c.Char.ID
 	e.accountID = c.Char.AccountID
+	e.isGM = c.Char.IsGM
 	e.horseLevel = c.Char.HorseLevel
 	e.isMounted = c.Char.HorseRiding
 	e.quests = make(map[int]*QuestProgress, len(c.Quests))
@@ -1115,11 +1119,26 @@ func (z *Zone) onMove(c CmdMove) {
 	// client teleport across walkable ground; speed alone would let it walk
 	// through walls.
 	if !z.coll.Walkable(c.X, c.Y) {
+		if !e.isGM {
+			if anticheat.GlobalTracker().RecordWallViolation(e.charID, e.Name, c.X, c.Y) {
+				z.kickPlayer(e, "anti-cheat: wall collision violations exceeded threshold")
+				return
+			}
+		}
 		z.rejectMove(e, c.Seq)
 		return
 	}
 	dist := dist2D(e.X, e.Y, c.X, c.Y)
+	if dist > 25.0 && !e.isGM {
+		anticheat.GlobalTracker().RecordTeleportViolation(e.charID, e.Name, e.X, e.Y, c.X, c.Y)
+	}
 	if dist > e.moveBudget {
+		if !e.isGM {
+			if anticheat.GlobalTracker().RecordSpeedViolation(e.charID, e.Name, c.X, c.Y, dist, e.moveBudget) {
+				z.kickPlayer(e, "anti-cheat: speed limit violations exceeded threshold")
+				return
+			}
+		}
 		z.rejectMove(e, c.Seq)
 		return
 	}
@@ -1147,6 +1166,13 @@ func (z *Zone) onMove(c CmdMove) {
 func (z *Zone) rejectMove(e *Entity, seq uint32) {
 	if e.conn != nil {
 		e.conn.Send(&protocol.MoveCorrect{Seq: seq, X: e.X, Y: e.Y})
+	}
+}
+
+func (z *Zone) kickPlayer(e *Entity, reason string) {
+	if e.conn != nil {
+		e.conn.Send(&protocol.ServerError{Code: 99, Message: reason})
+		e.conn.Close()
 	}
 }
 

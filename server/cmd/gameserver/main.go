@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"mmo/server/internal/admin"
 	"mmo/server/internal/cache"
 	"mmo/server/internal/config"
 	"mmo/server/internal/db"
@@ -36,6 +37,7 @@ const (
 
 func main() {
 	migrateOnly := flag.Bool("migrate-only", false, "apply database migrations and exit")
+	mode := flag.String("mode", "all", "server mode: 'all' (unified auth+game), 'game' (game shard), 'auth' (auth service)")
 	// readyFile lets a supervising process (the e2e harness) wait for a real
 	// listening socket instead of sleeping and hoping.
 	readyFile := flag.String("ready-file", "", "write the listen address here once accepting connections")
@@ -95,26 +97,33 @@ func main() {
 	writer := persist.New(pool)
 	writer.Start(writerCtx, criticalWorkers, lossyWorkers)
 
-	// Every map content names, loaded and validated together. The set of zones
-	// comes from spawns.yaml and warps.yaml rather than from a list here, so
-	// adding a field map is a content change.
-	zones, err := world.LoadRegistry(cfg.DataDir, data, writer, pool,
-		cfg.TickInterval(), zoneCapacity, cfg.GroundItemTTL)
-	if err != nil {
-		fatal("zones", err)
+	var zones *world.Registry
+	var zoneDone <-chan struct{}
+
+	if *mode != "auth" {
+		// Every map content names, loaded and validated together. The set of zones
+		// comes from spawns.yaml and warps.yaml rather than from a list here, so
+		// adding a field map is a content change.
+		z, err := world.LoadRegistry(cfg.DataDir, data, writer, pool,
+			cfg.TickInterval(), zoneCapacity, cfg.GroundItemTTL)
+		if err != nil {
+			fatal("zones", err)
+		}
+		if !z.Has(DefaultMapID) {
+			fatal("zones", fmt.Errorf("the default map %d is not among %v", DefaultMapID, z.IDs()))
+		}
+		// Boot restores persisted ground drops and spawns mobs on every map *before*
+		// any tick loop starts, so no map is reachable half-loaded.
+		if err := z.Boot(ctx); err != nil {
+			fatal("zone boot", err)
+		}
+		zones = z
+		zoneDone = zones.Run(ctx)
 	}
-	if !zones.Has(DefaultMapID) {
-		fatal("zones", fmt.Errorf("the default map %d is not among %v", DefaultMapID, zones.IDs()))
-	}
-	// Boot restores persisted ground drops and spawns mobs on every map *before*
-	// any tick loop starts, so no map is reachable half-loaded.
-	if err := zones.Boot(ctx); err != nil {
-		fatal("zone boot", err)
-	}
-	zoneDone := zones.Run(ctx)
 
 	handler := game.NewServer(ctx, pool, rdb, data, zones, DefaultMapID,
 		cfg.LoginMaxFailures, cfg.LoginFailureWindow)
+	handler.SetMode(game.ServerMode(*mode))
 
 	tlsCfg, selfSigned, err := inet.TLSConfig(cfg.TLSCert, cfg.TLSKey)
 	if err != nil {
@@ -134,15 +143,24 @@ func main() {
 	metrics.Publish("net", func() any { return inet.Snapshot() })
 	metrics.Publish("session", func() any { return handler.Metrics() })
 	metrics.Publish("persist", func() any { return writer.Metrics() })
-	metrics.Publish("zones", func() any {
-		ids := zones.IDs()
-		out := make([]world.Metrics, 0, len(ids))
-		for _, id := range ids {
-			out = append(out, zones.Get(id).Metrics())
-		}
-		return out
-	})
+	if zones != nil {
+		metrics.Publish("zones", func() any {
+			ids := zones.IDs()
+			out := make([]world.Metrics, 0, len(ids))
+			for _, id := range ids {
+				out = append(out, zones.Get(id).Metrics())
+			}
+			return out
+		})
+	}
 	go metrics.Serve(ctx, cfg.MetricsAddr)
+
+	if cfg.AdminAddr != "" {
+		adminSrv := admin.NewServer(ctx, handler, cfg.AdminAddr, cfg.AdminUser, cfg.AdminPass)
+		if _, err := adminSrv.Start(); err != nil {
+			slog.Warn("admin server failed to start", "err", err)
+		}
+	}
 
 	if *readyFile != "" {
 		if err := os.WriteFile(*readyFile, []byte(srv.Addr()), 0o644); err != nil {
@@ -159,10 +177,12 @@ func main() {
 	// stopped. Item writes never depend on this -- each was committed before it
 	// was announced -- but exp gained since the last level-up and the last few
 	// seconds of position do.
-	select {
-	case <-zoneDone:
-	case <-time.After(10 * time.Second):
-		slog.Warn("zones did not all stop in time; final snapshots may be missing")
+	if zoneDone != nil {
+		select {
+		case <-zoneDone:
+		case <-time.After(10 * time.Second):
+			slog.Warn("zones did not all stop in time; final snapshots may be missing")
+		}
 	}
 	writer.Flush(10 * time.Second)
 	stopWriter()

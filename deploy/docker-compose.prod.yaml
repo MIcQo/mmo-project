@@ -1,0 +1,115 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: mmo_prod_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-mmo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-mmo_secure_password}
+      POSTGRES_DB: ${POSTGRES_DB:-mmo}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mmo} -d ${POSTGRES_DB:-mmo}"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  redis:
+    image: redis:8-alpine
+    container_name: mmo_prod_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  authserver:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.authserver
+    container_name: mmo_prod_authserver
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      MMO_LISTEN_ADDR: ":7777"
+      MMO_DB_URL: "postgres://${POSTGRES_USER:-mmo}:${POSTGRES_PASSWORD:-mmo_secure_password}@postgres:5432/${POSTGRES_DB:-mmo}?sslmode=disable"
+      MMO_REDIS_ADDR: "redis:6379"
+      MMO_LOG_LEVEL: "${MMO_LOG_LEVEL:-info}"
+      MMO_METRICS_ADDR: "0.0.0.0:9094"
+      MMO_TLS_CERT: "${MMO_TLS_CERT:-}"
+      MMO_TLS_KEY: "${MMO_TLS_KEY:-}"
+    ports:
+      - "7777:7777"
+      - "9094:9094"
+
+  gameserver-ch1:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gameserver
+    container_name: mmo_prod_gameserver_ch1
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["-mode=all"]
+    environment:
+      MMO_LISTEN_ADDR: ":7778"
+      MMO_DB_URL: "postgres://${POSTGRES_USER:-mmo}:${POSTGRES_PASSWORD:-mmo_secure_password}@postgres:5432/${POSTGRES_DB:-mmo}?sslmode=disable"
+      MMO_REDIS_ADDR: "redis:6379"
+      MMO_TICK_HZ: "${MMO_TICK_HZ:-20}"
+      MMO_LOG_LEVEL: "${MMO_LOG_LEVEL:-info}"
+      MMO_METRICS_ADDR: "0.0.0.0:9095"
+      MMO_ADMIN_ADDR: "0.0.0.0:8080"
+      MMO_ADMIN_USER: "${MMO_ADMIN_USER:-admin}"
+      MMO_ADMIN_PASS: "${MMO_ADMIN_PASS:-admin_password}"
+      MMO_TLS_CERT: "${MMO_TLS_CERT:-}"
+      MMO_TLS_KEY: "${MMO_TLS_KEY:-}"
+    ports:
+      - "7778:7778"
+      - "8080:8080"
+      - "9095:9095"
+
+  gameserver-ch2:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.gameserver
+    container_name: mmo_prod_gameserver_ch2
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["-mode=game"]
+    environment:
+      MMO_LISTEN_ADDR: ":7779"
+      MMO_DB_URL: "postgres://${POSTGRES_USER:-mmo}:${POSTGRES_PASSWORD:-mmo_secure_password}@postgres:5432/${POSTGRES_DB:-mmo}?sslmode=disable"
+      MMO_REDIS_ADDR: "redis:6379"
+      MMO_TICK_HZ: "${MMO_TICK_HZ:-20}"
+      MMO_LOG_LEVEL: "${MMO_LOG_LEVEL:-info}"
+      MMO_METRICS_ADDR: "0.0.0.0:9096"
+      MMO_ADMIN_ADDR: ""
+      MMO_TLS_CERT: "${MMO_TLS_CERT:-}"
+      MMO_TLS_KEY: "${MMO_TLS_KEY:-}"
+    ports:
+      - "7779:7779"
+      - "9096:9096"
+
+volumes:
+  pgdata:
+  redisdata:

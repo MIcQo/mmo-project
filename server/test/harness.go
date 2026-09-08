@@ -54,6 +54,9 @@ type Server struct {
 	// reasoning as groundTTL: the production default is deliberately too large
 	// to drive to its edge inside a test.
 	loginMaxFailures int
+
+	mode     string
+	extraEnv []string
 }
 
 // StartServer builds the server once per test binary and launches it on an
@@ -78,6 +81,36 @@ func StartServerWithLoginLimit(t *testing.T, max int) *Server {
 	return startServer(t, 0, max)
 }
 
+// StartServerWithMode launches a server with a specific mode flag (-mode=auth, -mode=game, etc).
+func StartServerWithMode(t *testing.T, mode string) *Server {
+	t.Helper()
+	s := &Server{
+		t:         t,
+		binary:    buildServer(t),
+		dataDir:   dataDir(t),
+		readyPath: filepath.Join(t.TempDir(), "ready"),
+		mode:      mode,
+	}
+	s.Launch()
+	t.Cleanup(s.Stop)
+	return s
+}
+
+// StartServerWithEnv launches a server with extra environment overrides.
+func StartServerWithEnv(t *testing.T, extraEnv ...string) *Server {
+	t.Helper()
+	s := &Server{
+		t:         t,
+		binary:    buildServer(t),
+		dataDir:   dataDir(t),
+		readyPath: filepath.Join(t.TempDir(), "ready"),
+		extraEnv:  extraEnv,
+	}
+	s.Launch()
+	t.Cleanup(s.Stop)
+	return s
+}
+
 func startServer(t *testing.T, groundTTL time.Duration, loginMaxFailures int) *Server {
 	t.Helper()
 
@@ -99,7 +132,11 @@ func (s *Server) Launch() {
 	s.t.Helper()
 	_ = os.Remove(s.readyPath)
 
-	cmd := exec.Command(s.binary, "-ready-file", s.readyPath)
+	args := []string{"-ready-file", s.readyPath}
+	if s.mode != "" {
+		args = append(args, "-mode="+s.mode)
+	}
+	cmd := exec.Command(s.binary, args...)
 	cmd.Env = append(os.Environ(),
 		"MMO_LISTEN_ADDR=127.0.0.1:0",
 		"MMO_DB_URL="+dbURL(),
@@ -108,6 +145,7 @@ func (s *Server) Launch() {
 		"MMO_LOG_LEVEL=warn",
 		// Off, so several servers in one `go test` run do not fight over a port.
 		"MMO_METRICS_ADDR=",
+		"MMO_ADMIN_ADDR=",
 		// The suite creates accounts and mistypes passwords on purpose, all from
 		// 127.0.0.1. The production default would be reached by the suite itself
 		// rather than by the test that means to reach it.
@@ -119,6 +157,9 @@ func (s *Server) Launch() {
 	if s.loginMaxFailures > 0 {
 		cmd.Env = append(cmd.Env,
 			fmt.Sprintf("MMO_LOGIN_MAX_FAILURES=%d", s.loginMaxFailures))
+	}
+	if len(s.extraEnv) > 0 {
+		cmd.Env = append(cmd.Env, s.extraEnv...)
 	}
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr

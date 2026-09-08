@@ -481,11 +481,31 @@ combat restrictions (beginner horse cannot attack; combat horse attacks with mou
 
 ---
 
-### Phase 10 — Operations
+### Phase 10 — Operations — **done**
 
-GM commands and a GM web UI, multi-process sharding with a proper auth/game
-server split, anti-cheat telemetry (the movement budget already produces the
-right signal — nobody is watching it), backup and restore, and a real deploy.
+GM commands and in-game slash dispatcher, an embedded GM web dashboard with REST API,
+multi-process sharding with an auth/game server split via Redis session tickets,
+anti-cheat telemetry engine tracking movement and teleport anomalies, atomic backup/restore
+tools with SHA256 manifests, and production containerization deployments.
+
+| Item | Detail | Landed as |
+|---|---|---|
+| Migration `0011` | GM permissions and ban persistence. | `server/migrations/0011_operations_phase10.sql` adds `is_gm`, `is_banned`, `ban_reason` to `accounts` table with indexes on `(is_gm)` and `(is_banned)`, and `is_gm` to `characters` table with index on `(is_gm)`. |
+| DB Layer | Account and character GM/ban queries and updates. | `server/internal/db/accounts.go`: `Account` struct fields `IsGM`, `IsBanned`, `BanReason`, `SetAccountGM`, `SetAccountBanned`, `IsAccountBanned`. `server/internal/db/characters.go`: `Character` struct field `IsGM`, `SetCharacterGM`. |
+| Schema & Wire | Operational packets and session token wire protocol. | `schema/packets.yaml`: c2s `TokenLogin` (0x0131), `GMCommand` (0x0132); s2c `GMCommandResult` (0x023A). `make gen` generated `packets_gen.go` and `Packets.gd`. |
+| GM Engine & Actor | Comprehensive in-game GM commands. | `server/internal/world/zone_gm.go`: actor message `CmdGMCommand` executing `/m`, `/item`, `/gold`, `/level`, `/sethorse`, `/go`, `/warp`, `/kill` on zone actor goroutine with `isGM` permission checks. `server/internal/game/gm.go`: administrative dispatcher for `/notice`, `/kick`, `/ban`, `/unban`, `/who`, and programmatic admin methods. `social.go`: routes `/` chat commands to GM engine. |
+| Anti-Cheat Telemetry | Rolling window anomaly detection & auto-kick. | `server/internal/anticheat/anticheat.go`: `Tracker` engine with ring buffer `RecentAlerts` (up to 500), expvar metrics, sliding window thresholds for speed, wall collision, and teleport hop violations (>25 tiles), configurable auto-kick. Hooked into `zone.go:onMove`. |
+| Multi-Process Sharding | Auth server & game shard split. | `cmd/authserver`: standalone authentication server process. `cmd/gameserver`: `-mode=all\|auth\|game` flag support. Auth server validates credentials and issues Redis session token tickets; game shards authenticate clients via `TokenLogin` and ticket exchange. |
+| Admin Dashboard & API | Modern web operations interface. | `server/internal/admin/server.go`: HTTP server with Basic Auth, REST API endpoints (`/api/status`, `/api/players`, `/api/player/kick`, `/api/player/ban`, `/api/player/unban`, `/api/player/item`, `/api/player/gold`, `/api/notice`, `/api/anticheat/alerts`, `/api/anticheat/stats`, `/api/anticheat/config`). `server/internal/admin/static/index.html`: modern dark-themed dashboard embedded via Go `embed.FS`. |
+| Tools & Deployment | Backup/restore scripts and containerization. | `tools/backup.sh` (Postgres dump + Redis snapshot + metadata + SHA256 manifest), `tools/restore.sh` (manifest verification + database restore + migrations). Production configurations in `deploy/`: `Dockerfile.gameserver`, `Dockerfile.authserver`, `docker-compose.prod.yaml`, `env.production.example`, `mmo-gameserver.service`. |
+
+**Acceptance (e2e):**
+1. `TestGMCommandsInGame`: GM authorization verification; executing `/gold`, `/level`, `/item`, `/sethorse`, `/m`, `/notice`, `/warp`; rejection of non-GM command attempts.
+2. `TestAntiCheatTelemetry`: Extreme teleport detection exceeding movement bounds; logging to anti-cheat tracker; ring buffer retrieval and statistics via Admin API.
+3. `TestMultiProcessAuthGameSplit`: Auth server credentials validation; token generation in Redis; game shard connection via `TokenLogin`; seamless world entry and character selection.
+4. `TestAdminWebAPI`: Unauthorized request rejection (401); Basic Auth authentication; status, player management, notice broadcast, anticheat alerts, and static dashboard serving.
+5. `TestBackupAndRestoreScripts`: Atomic backup generation with SHA256 manifest; backup integrity verification; restore execution with database re-application.
+6. Full regression suites: `make test`, `make e2e`, `make client-test`, `make check-assets fmt vet`.
 
 ---
 

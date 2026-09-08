@@ -34,6 +34,7 @@ gen:
 
 build:
 	cd server && go build -o ../bin/gameserver ./cmd/gameserver
+	cd server && go build -o ../bin/authserver ./cmd/authserver
 
 run: build
 	GOGC=400 GOMEMLIMIT=2GiB ./bin/gameserver

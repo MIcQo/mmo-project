@@ -188,6 +188,18 @@ func (sc *SocialCoordinator) HandleChatMessage(c *inet.Conn, sess *session, pkt 
 		return
 	}
 
+	// Slash commands route to GM handler
+	if strings.HasPrefix(msg, "/") {
+		parts := strings.SplitN(msg[1:], " ", 2)
+		cmd := parts[0]
+		args := ""
+		if len(parts) > 1 {
+			args = parts[1]
+		}
+		sc.server.handleGMCommand(c, sess, cmd, args)
+		return
+	}
+
 	charID := sess.charID
 	now := time.Now()
 
@@ -1221,4 +1233,55 @@ func (sc *SocialCoordinator) HandleBuyPrivateShopItem(c *inet.Conn, sess *sessio
 		}
 		_ = boughtItem
 	}()
+}
+
+func (sc *SocialCoordinator) BroadcastNotice(message string) {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	pkt := &protocol.ChatBroadcast{
+		Type:       protocol.ChatTypeNotice,
+		SenderID:   0,
+		SenderName: "Notice",
+		Message:    message,
+	}
+	for _, p := range sc.playersByCharID {
+		if p.Conn != nil {
+			p.Conn.Send(pkt)
+		}
+	}
+}
+
+func (sc *SocialCoordinator) FindConnByCharName(name string) *inet.Conn {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	for _, p := range sc.playersByCharID {
+		if strings.EqualFold(p.CharName, name) {
+			return p.Conn
+		}
+	}
+	return nil
+}
+
+type OnlinePlayerSummary struct {
+	CharID int64
+	Name   string
+	MapID  int
+}
+
+func (sc *SocialCoordinator) ListOnlinePlayers() []OnlinePlayerSummary {
+	sc.mu.RLock()
+	defer sc.mu.RUnlock()
+	out := make([]OnlinePlayerSummary, 0, len(sc.playersByCharID))
+	for _, p := range sc.playersByCharID {
+		mapID := 0
+		if p.Session != nil {
+			mapID = int(p.Session.mapID.Load())
+		}
+		out = append(out, OnlinePlayerSummary{
+			CharID: p.CharID,
+			Name:   p.CharName,
+			MapID:  mapID,
+		})
+	}
+	return out
 }

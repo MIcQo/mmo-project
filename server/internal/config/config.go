@@ -34,6 +34,12 @@ type Config struct {
 	// over a port. Bind it to loopback: it is unauthenticated.
 	MetricsAddr string
 
+	// AdminAddr serves the GM Web UI & API dashboard over HTTP.
+	// Empty disables the endpoint (e.g. for tests).
+	AdminAddr string
+	AdminUser string
+	AdminPass string
+
 	// LoginMaxFailures and LoginFailureWindow bound how many failed credential
 	// attempts one source IP may make. Only failures count, so a shared NAT is
 	// not punished for its traffic, and the knobs exist because the e2e suite
@@ -60,6 +66,9 @@ func Load() (Config, error) {
 		TLSCert:     env("MMO_TLS_CERT", ""),
 		TLSKey:      env("MMO_TLS_KEY", ""),
 		MetricsAddr: envAllowEmpty("MMO_METRICS_ADDR", "127.0.0.1:9095"),
+		AdminAddr:   envAllowEmpty("MMO_ADMIN_ADDR", "127.0.0.1:8080"),
+		AdminUser:   env("MMO_ADMIN_USER", "admin"),
+		AdminPass:   env("MMO_ADMIN_PASS", "admin"),
 
 		LoginMaxFailures:   envInt("MMO_LOGIN_MAX_FAILURES", 10),
 		LoginFailureWindow: envDuration("MMO_LOGIN_FAILURE_WINDOW", 5*time.Minute),

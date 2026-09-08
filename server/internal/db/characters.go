@@ -40,18 +40,19 @@ type Character struct {
 	PKMode          int
 	HorseLevel      int
 	HorseRiding     bool
+	IsGM            bool
 }
 
 const characterColumns = `id, account_id, name, map_id, x, y, level, hp, max_hp, exp, appearance,
 	st, ht, dx, iq, status_points, sp, max_sp, progress_version, gold, job, skill_points,
-	empire, alignment, pk_mode, horse_level, horse_riding`
+	empire, alignment, pk_mode, horse_level, horse_riding, is_gm`
 
 func scanCharacter(row pgx.Row) (Character, error) {
 	var c Character
 	err := row.Scan(&c.ID, &c.AccountID, &c.Name, &c.MapID, &c.X, &c.Y,
 		&c.Level, &c.HP, &c.MaxHP, &c.Exp, &c.Appearance,
 		&c.ST, &c.HT, &c.DX, &c.IQ, &c.StatusPoints, &c.SP, &c.MaxSP, &c.ProgressVersion, &c.Gold,
-		&c.Job, &c.SkillPoints, &c.Empire, &c.Alignment, &c.PKMode, &c.HorseLevel, &c.HorseRiding)
+		&c.Job, &c.SkillPoints, &c.Empire, &c.Alignment, &c.PKMode, &c.HorseLevel, &c.HorseRiding, &c.IsGM)
 	return c, err
 }
 
@@ -443,4 +444,10 @@ func CompleteQuest(ctx context.Context, pool *pgxpool.Pool, charID int64, questI
 		return nil, 0, 0, err
 	}
 	return rewardItem, newGold, newHorseLevel, nil
+}
+
+// SetCharacterGM updates the is_gm flag for a character.
+func SetCharacterGM(ctx context.Context, pool *pgxpool.Pool, charID int64, isGM bool) error {
+	_, err := pool.Exec(ctx, `UPDATE characters SET is_gm = $1 WHERE id = $2`, isGM, charID)
+	return err
 }

@@ -179,6 +179,9 @@ type Entity struct {
 	isMounted  bool
 	quests     map[int]*QuestProgress
 
+	// --- operations (Phase 10) ---
+	isGM bool
+
 	// --- mob ---
 	spawnSlot    int
 	homeX, homeY float32
@@ -478,5 +481,15 @@ func (e *Entity) ClearGrid(slot int, height int) {
 	page, row, col := SlotToPageRowCol(slot)
 	for r := row; r < row+height && r < db.InventoryRows; r++ {
 		e.gridOcc[page][r][col] = 0
+	}
+}
+
+func (e *Entity) IsGM() bool {
+	return e != nil && e.isGM
+}
+
+func (e *Entity) SetGM(isGM bool) {
+	if e != nil {
+		e.isGM = isGM
 	}
 }

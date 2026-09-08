@@ -29,6 +29,9 @@ type Account struct {
 	ID           int64
 	Username     string
 	PasswordHash string
+	IsGM         bool
+	IsBanned     bool
+	BanReason    string
 }
 
 func CreateAccount(ctx context.Context, pool *pgxpool.Pool, username, passwordHash string) (int64, error) {
@@ -48,10 +51,30 @@ func CreateAccount(ctx context.Context, pool *pgxpool.Pool, username, passwordHa
 func FindAccountByUsername(ctx context.Context, pool *pgxpool.Pool, username string) (Account, error) {
 	var a Account
 	err := pool.QueryRow(ctx,
-		`SELECT id, username, password_hash FROM accounts WHERE username = $1`,
-		username).Scan(&a.ID, &a.Username, &a.PasswordHash)
+		`SELECT id, username, password_hash, is_gm, is_banned, ban_reason FROM accounts WHERE username = $1`,
+		username).Scan(&a.ID, &a.Username, &a.PasswordHash, &a.IsGM, &a.IsBanned, &a.BanReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Account{}, ErrNotFound
 	}
 	return a, err
+}
+
+func SetAccountGM(ctx context.Context, pool *pgxpool.Pool, accountID int64, isGM bool) error {
+	_, err := pool.Exec(ctx, `UPDATE accounts SET is_gm = $1 WHERE id = $2`, isGM, accountID)
+	return err
+}
+
+func SetAccountBanned(ctx context.Context, pool *pgxpool.Pool, accountID int64, banned bool, reason string) error {
+	_, err := pool.Exec(ctx, `UPDATE accounts SET is_banned = $1, ban_reason = $2 WHERE id = $3`, banned, reason, accountID)
+	return err
+}
+
+func IsAccountBanned(ctx context.Context, pool *pgxpool.Pool, accountID int64) (bool, string, error) {
+	var banned bool
+	var reason string
+	err := pool.QueryRow(ctx, `SELECT is_banned, ban_reason FROM accounts WHERE id = $1`, accountID).Scan(&banned, &reason)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, "", ErrNotFound
+	}
+	return banned, reason, err
 }
