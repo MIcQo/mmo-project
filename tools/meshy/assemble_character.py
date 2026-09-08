@@ -157,8 +157,7 @@ def trim(action, window):
     b = lo + span * float(window[1])
     for fc in fcurves(action):
         kps = fc.keyframe_points
-        # Walk backwards so removal does not shift the indices still to check,
-        # and keep the keys bracketing the window so the ends stay interpolated.
+        # Walk backwards so a removal does not shift the indices still to check.
         for i in range(len(kps) - 1, -1, -1):
             x = kps[i].co.x
             if x < a - 1e-6 or x > b + 1e-6:
