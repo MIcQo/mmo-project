@@ -10,7 +10,7 @@ import (
 // isolates the one field it is about.
 func baseMob() Mob {
 	return Mob{
-		Vnum: 9001, Name: "Test Mob", Rank: RankNormal, MaxHP: 10,
+		Vnum: 9001, Name: "Test Mob", Level: 1, Rank: RankNormal, MaxHP: 10,
 		MoveSpeed: 3, AttackRange: 1.5, ChaseRange: 10,
 	}
 }
@@ -26,6 +26,10 @@ func baseClasses() []*Class {
 	for id := 0; id < ClassCount; id++ {
 		out = append(out, &Class{
 			ID: id, Name: fmt.Sprintf("Class%d", id),
+			Trees: []SkillTree{
+				{ID: 1, Name: "Tree 1"},
+				{ID: 2, Name: "Tree 2"},
+			},
 			ST: 1, HT: 1, DX: 1, IQ: 1,
 			BaseHP: 10, BaseSP: 10,
 			Attack: StatWeights{ST: 1, Div: 1}, Defense: StatWeights{HT: 1, Div: 1},
@@ -281,13 +285,13 @@ func TestShippedLevelsAndClassesLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load protos: %v", err)
 	}
-	if got := set.MaxLevel(); got != 99 {
-		t.Errorf("level cap = %d, want 99", got)
+	if got := set.MaxLevel(); got != 120 {
+		t.Errorf("level cap = %d, want 120", got)
 	}
 	if got := set.ExpToNext(1); got != 300 {
 		t.Errorf("ExpToNext(1) = %d, want 300", got)
 	}
-	if got := set.ExpToNext(99); got != 0 {
+	if got := set.ExpToNext(120); got != 0 {
 		t.Errorf("ExpToNext(cap) = %d, want 0", got)
 	}
 	if c := set.ClassByID(3); c == nil || c.Name != "Shaman" {
@@ -309,7 +313,7 @@ func TestShippedLevelsAndClassesLoad(t *testing.T) {
 // can actually chase. Tests mutate a copy so each case isolates one rule.
 func baseMetin() Mob {
 	return Mob{
-		Vnum: 9500, Name: "Test Metin", Rank: RankMetin, MaxHP: 100,
+		Vnum: 9500, Name: "Test Metin", Level: 1, Rank: RankMetin, MaxHP: 100,
 		Waves: []MetinWave{{AtHPPct: 80, MobVnum: 9001, Count: 2}},
 	}
 }
@@ -532,7 +536,7 @@ func TestShippedMetinsValidate(t *testing.T) {
 // with it, because a warp to a map nothing spawns on is itself rejected.
 func validateWarp(w Warp) error {
 	s := baseSet()
-	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
+	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Level: 1, Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
 	s.Spawns = []Spawn{
 		{MapID: 1, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
 		{MapID: 2, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
@@ -579,7 +583,7 @@ func TestBadWarpsAreRejectedAtLoad(t *testing.T) {
 
 func TestDuplicateWarpIDsAreRejected(t *testing.T) {
 	s := baseSet()
-	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
+	s.Mobs[1] = &Mob{Vnum: 1, Name: "M", Level: 1, Rank: RankNormal, MaxHP: 1, MoveSpeed: 1, ChaseRange: 1, RespawnSec: 1}
 	s.Spawns = []Spawn{
 		{MapID: 1, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
 		{MapID: 2, MobVnum: 1, Count: 1, RespawnSec: 1, Region: Region{MaxX: 1, MaxY: 1}},
@@ -712,6 +716,56 @@ func TestShippedSkillsLoadedAndValid(t *testing.T) {
 		skills := set.SkillsForJob(job)
 		if len(skills) == 0 {
 			t.Errorf("job %d has 0 skills loaded", job)
+		}
+	}
+}
+
+func TestMobLevelsAreDeclared(t *testing.T) {
+	set, err := Load("../../data/protos")
+	if err != nil {
+		t.Fatalf("load protos: %v", err)
+	}
+	if len(set.Mobs) != 12 {
+		t.Errorf("expected 12 mobs, got %d", len(set.Mobs))
+	}
+	for _, m := range set.Mobs {
+		if m.Level <= 0 {
+			t.Errorf("mob %d (%s) has invalid level %d", m.Vnum, m.Name, m.Level)
+		}
+	}
+
+	s := baseSet()
+	mobWithoutLevel := baseMob()
+	mobWithoutLevel.Level = 0
+	s.Mobs[mobWithoutLevel.Vnum] = &mobWithoutLevel
+	if err := s.validate(); err == nil || !strings.Contains(err.Error(), "level must be positive") {
+		t.Fatalf("expected level error, got %v", err)
+	}
+}
+
+func TestClassTreesAreDeclared(t *testing.T) {
+	set, err := Load("../../data/protos")
+	if err != nil {
+		t.Fatalf("load protos: %v", err)
+	}
+	expectedTrees := map[string][]string{
+		"Warrior": {"Body", "Mental"},
+		"Ninja":   {"Blade-Fight Force", "Archery Force"},
+		"Sura":    {"Weaponry", "Black Magic"},
+		"Shaman":  {"Dragon Force", "Healing Force"},
+	}
+	for _, c := range set.Classes {
+		exp, ok := expectedTrees[c.Name]
+		if !ok {
+			t.Errorf("unexpected class name %s", c.Name)
+			continue
+		}
+		if len(c.Trees) != 2 {
+			t.Errorf("class %s has %d trees, want 2", c.Name, len(c.Trees))
+			continue
+		}
+		if c.Trees[0].Name != exp[0] || c.Trees[1].Name != exp[1] {
+			t.Errorf("class %s trees = [%s, %s], want [%s, %s]", c.Name, c.Trees[0].Name, c.Trees[1].Name, exp[0], exp[1])
 		}
 	}
 }

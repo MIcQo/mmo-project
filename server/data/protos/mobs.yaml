@@ -14,6 +14,7 @@
 
 - vnum: 1001
   name: Skeleton Minion
+  level: 1
   max_hp: 40
   attack_min: 24
   attack_max: 48
@@ -32,6 +33,7 @@
 
 - vnum: 1002
   name: Skeleton Warrior
+  level: 5
   max_hp: 90
   attack_min: 48
   attack_max: 88
@@ -50,6 +52,7 @@
 
 - vnum: 1003
   name: Skeleton Rogue
+  level: 3
   max_hp: 60
   attack_min: 56
   attack_max: 96
@@ -71,6 +74,7 @@
 # non-zero or aggroMob refuses to wake it even when hit.
 - vnum: 1004
   name: Skeleton Acolyte
+  level: 1
   max_hp: 45
   attack_min: 16
   attack_max: 40
@@ -92,6 +96,7 @@
 # in rather than a field of targets.
 - vnum: 1005
   name: Cursed Skeleton
+  level: 7
   rank: cursed
   max_hp: 70
   attack_min: 40
@@ -116,6 +121,7 @@
 # way through it.
 - vnum: 1006
   name: Malakar the Bonelord
+  level: 15
   rank: boss
   max_hp: 260
   attack_min: 88
@@ -143,6 +149,7 @@
 # and world.TestDummyExpReachesLevelTwoInThreeKills pins the ratio.
 - vnum: 1099
   name: Training Dummy
+  level: 1
   max_hp: 20
   attack_min: 0
   attack_max: 0
@@ -172,10 +179,10 @@
 # or tickMobBrain's passive early-out leaves them standing there. gamedata
 # refuses that at boot rather than letting it read as an AI bug.
 #
-# Every number here is [verify] against a live client: ROADMAP.md section 6
-# lists the wave schedule and its HP thresholds as unverified.
+# Metin2 10-wave schedule: 2x 1 group, 4x 2 groups, 4x 3 groups.
 - vnum: 2001
   name: Metin of Sorrow
+  level: 5
   rank: metin
   max_hp: 1200
   attack_min: 0
@@ -192,13 +199,18 @@
   drop_table: metin_sorrow
   yang_min: 500
   yang_max: 1200
-  # Later waves are bigger: the fight gets harder as the stone gets closer to
-  # breaking, which is the whole shape of the mechanic.
+  # 10 spawns: 1 group x2, 2 groups x4, 3 groups x4
   waves:
-    - {at_hp_pct: 80, mob_vnum: 1001, count: 2}
-    - {at_hp_pct: 55, mob_vnum: 1001, count: 3}
+    - {at_hp_pct: 90, mob_vnum: 1001, count: 1}
+    - {at_hp_pct: 80, mob_vnum: 1001, count: 1}
+    - {at_hp_pct: 70, mob_vnum: 1001, count: 2}
+    - {at_hp_pct: 60, mob_vnum: 1001, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 1001, count: 2}
+    - {at_hp_pct: 40, mob_vnum: 1002, count: 2}
     - {at_hp_pct: 30, mob_vnum: 1002, count: 3}
-    - {at_hp_pct: 10, mob_vnum: 1002, count: 4}
+    - {at_hp_pct: 20, mob_vnum: 1002, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1002, count: 3}
+    - {at_hp_pct: 5, mob_vnum: 1002, count: 3}
 
 # The e2e stone: one small wave, and always drops. server/test/metin_test.go
 # matches on this name -- renaming it means updating that file too.
@@ -215,6 +227,7 @@
 # regenerates, and the test dies instead of finishing.
 - vnum: 2099
   name: Cracked Metin
+  level: 1
   rank: metin
   max_hp: 120
   attack_min: 0
@@ -253,6 +266,7 @@
 # settled by adding content here.
 - vnum: 1101
   name: Highland Revenant
+  level: 20
   max_hp: 180
   attack_min: 42
   attack_max: 70
@@ -273,6 +287,7 @@
 
 - vnum: 1102
   name: Highland Marauder
+  level: 25
   max_hp: 240
   attack_min: 55
   attack_max: 92
@@ -293,6 +308,7 @@
 # so breaking one is a real fight rather than the tutorial version.
 - vnum: 2002
   name: Metin of Stone
+  level: 10
   rank: metin
   max_hp: 900
   attack_min: 0
@@ -310,6 +326,13 @@
   yang_min: 800
   yang_max: 1800
   waves:
+    - {at_hp_pct: 90, mob_vnum: 1101, count: 1}
     - {at_hp_pct: 80, mob_vnum: 1101, count: 1}
-    - {at_hp_pct: 55, mob_vnum: 1101, count: 2}
-    - {at_hp_pct: 25, mob_vnum: 1102, count: 1}
+    - {at_hp_pct: 70, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 60, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 50, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 40, mob_vnum: 1101, count: 2}
+    - {at_hp_pct: 30, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 20, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 10, mob_vnum: 1102, count: 3}
+    - {at_hp_pct: 5, mob_vnum: 1102, count: 3}

@@ -176,6 +176,9 @@ func (z *Zone) addEntity(kind EntityKind, vnum int, x, y float32, hp int) *Entit
 	e.X, e.Y = x, y
 	e.homeX, e.homeY = x, y
 	e.HP, e.MaxHP = hp, hp
+	if proto := z.data.Current().Mobs[vnum]; proto != nil {
+		e.level = proto.Level
+	}
 	e.cellIdx = z.grid.CellAt(x, y)
 	z.grid.Add(e.cellIdx, e.ID)
 	return e
@@ -1006,8 +1009,13 @@ func TestKillingAMobAwardsItsExpToTheKiller(t *testing.T) {
 
 	z.applyDamage(player, dummy, 1)
 
-	if player.exp != int64(proto.Exp) {
-		t.Fatalf("killer has %d exp after the kill, want the proto's %d", player.exp, proto.Exp)
+	// In Phase 12, a single kill award is capped at 20% of the level requirement (300 * 0.20 = 60).
+	wantExp := int64(proto.Exp)
+	if capExp := int64(float64(z.data.Current().ExpToNext(player.level)) * 0.20); wantExp > capExp {
+		wantExp = capExp
+	}
+	if player.exp != wantExp {
+		t.Fatalf("killer has %d exp after the kill, want %d", player.exp, wantExp)
 	}
 	if player.level != 1 || player.statusPoints != 0 {
 		t.Fatalf("one dummy kill changed level %d / points %d", player.level, player.statusPoints)

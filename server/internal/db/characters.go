@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -179,10 +180,11 @@ type CharacterProgress struct {
 	// snapshot that wrote the new coordinates against the old map would put the
 	// character at highland coordinates on the starter field after a crash --
 	// the two are one fact, not two.
-	MapID int
-	X, Y  float32
-	Level int
-	Exp   int64
+	MapID              int
+	X, Y               float32
+	Level              int
+	Exp                int64
+	AllowExpRegression bool
 
 	ST, HT, DX, IQ int
 	StatusPoints   int
@@ -211,12 +213,16 @@ type CharacterProgress struct {
 // snapshot can carry an exp older than a lossy checkpoint that already landed.
 // The CASE reads the pre-update level, which is the comparison that matters.
 func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterProgress) (applied bool, rowVersion int64, err error) {
-	tag, err := pool.Exec(ctx, `
+	expClause := "CASE WHEN level = $5 THEN GREATEST(exp, $6) ELSE $6 END"
+	if p.AllowExpRegression {
+		expClause = "$6"
+	}
+	query := fmt.Sprintf(`
 		UPDATE characters SET
 			map_id = $16,
 			x = $3, y = $4,
 			level = $5,
-			exp = CASE WHEN level = $5 THEN GREATEST(exp, $6) ELSE $6 END,
+			exp = %s,
 			st = $7, ht = $8, dx = $9, iq = $10, status_points = $11,
 			max_hp = $12, max_sp = $13, hp = $14, sp = $15,
 			gold = $17,
@@ -228,7 +234,8 @@ func SaveCharacterProgress(ctx context.Context, pool *pgxpool.Pool, p CharacterP
 			horse_riding = $23,
 			progress_version = $2,
 			last_played = now()
-		WHERE id = $1 AND progress_version < $2`,
+		WHERE id = $1 AND progress_version < $2`, expClause)
+	tag, err := pool.Exec(ctx, query,
 		p.CharID, p.Version, p.X, p.Y, p.Level, p.Exp,
 		p.ST, p.HT, p.DX, p.IQ, p.StatusPoints,
 		p.MaxHP, p.MaxSP, p.HP, p.SP, p.MapID, p.Gold,

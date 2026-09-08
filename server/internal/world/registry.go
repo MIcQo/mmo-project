@@ -112,6 +112,9 @@ func LoadRegistry(dataDir string, data *gamedata.Store, wr *persist.Writer,
 	if err := r.validateWarps(); err != nil {
 		return nil, err
 	}
+	if err := r.validateDungeons(set); err != nil {
+		return nil, err
+	}
 	return r, nil
 }
 
@@ -126,12 +129,33 @@ func mapIDsIn(set *gamedata.Set) []int {
 		seen[w.MapID] = true
 		seen[w.TargetMap] = true
 	}
+	for _, d := range set.Dungeons {
+		seen[d.TemplateMap] = true
+		seen[d.FallbackMap] = true
+	}
 	out := make([]int, 0, len(seen))
 	for id := range seen {
 		out = append(out, id)
 	}
 	sort.Ints(out)
 	return out
+}
+
+func (r *Registry) validateDungeons(set *gamedata.Set) error {
+	for _, d := range set.Dungeons {
+		if _, ok := r.channelMaps[channelMapKey{channel: 1, mapID: d.TemplateMap}]; !ok {
+			return fmt.Errorf("dungeon %d (%s): template_map %d has no static zone", d.Vnum, d.Name, d.TemplateMap)
+		}
+		fallbackZone, ok := r.channelMaps[channelMapKey{channel: 1, mapID: d.FallbackMap}]
+		if !ok {
+			return fmt.Errorf("dungeon %d (%s): fallback_map %d has no static zone", d.Vnum, d.Name, d.FallbackMap)
+		}
+		if !fallbackZone.coll.Walkable(d.FallbackX, d.FallbackY) {
+			return fmt.Errorf("dungeon %d (%s): fallback coords (%.1f, %.1f) on map %d land on a blocked tile",
+				d.Vnum, d.Name, d.FallbackX, d.FallbackY, d.FallbackMap)
+		}
+	}
+	return nil
 }
 
 func (r *Registry) validateWarps() error {

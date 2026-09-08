@@ -117,6 +117,7 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 			m.Name = proto.Name
 			m.Weapon = ParseWeaponType(proto.WeaponType)
 			m.HP, m.MaxHP = proto.MaxHP, proto.MaxHP
+			m.level = proto.Level
 			offset := float32(i) * 0.5
 			m.X, m.Y = player.X+offset, player.Y+offset
 			m.homeX, m.homeY = m.X, m.Y
@@ -183,19 +184,21 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 			z.replyGM(c, player, false, "usage: /level <target_level>")
 			return
 		}
+		maxLvl := z.data.Current().MaxLevel()
 		lvl, err := strconv.Atoi(args[0])
-		if err != nil || lvl < 1 || lvl > 99 {
-			z.replyGM(c, player, false, "level must be 1..99")
+		if err != nil || lvl < 1 || lvl > maxLvl {
+			z.replyGM(c, player, false, fmt.Sprintf("level must be 1..%d", maxLvl))
 			return
 		}
 		player.level = lvl
+		player.pearlsAwarded = 0
 		z.recomputeStats(player)
 		player.HP = player.MaxHP
 		player.sp = player.maxSP
 		z.broadcastAround(player, &protocol.LevelUp{ID: uint32(player.ID), Level: uint16(player.level)}, 0)
 		z.broadcastAround(player, vitalsPacketFor(player), 0)
 		z.sendStatus(player)
-		z.saveProgress(player)
+		z.saveProgressOpt(player, true)
 		z.replyGM(c, player, true, fmt.Sprintf("level set to %d", player.level))
 
 	case "sethorse":
@@ -290,9 +293,23 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 		})
 		z.replyGM(c, player, true, fmt.Sprintf("warping to map %d at (%.1f, %.1f)", mapID, x, y))
 
+	case "exp":
+		if len(args) < 1 {
+			z.replyGM(c, player, false, "usage: /exp <amount>")
+			return
+		}
+		amount, err := strconv.ParseInt(args[0], 10, 64)
+		if err != nil || amount <= 0 {
+			z.replyGM(c, player, false, "invalid exp amount")
+			return
+		}
+		z.awardExp(player, amount)
+		z.saveProgressOpt(player, true)
+		z.replyGM(c, player, true, fmt.Sprintf("awarded %d exp", amount))
+
 	case "kill":
 		player.HP = 0
-		z.broadcastAround(player, &protocol.Die{ID: uint32(player.ID)}, 0)
+		z.onPlayerDeath(player, nil)
 		z.replyGM(c, player, true, "killed player")
 
 	default:

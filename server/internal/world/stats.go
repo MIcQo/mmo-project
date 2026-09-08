@@ -4,16 +4,18 @@ import "mmo/server/internal/gamedata"
 
 // Class is the wire-level class index. It is derived from the appearance a
 // character chose at creation rather than stored: the eight player models are
-// ordered class-major (Warrior M/F, Assassin M/F, Sura M/F, Shaman M/F), a
+// ordered class-major (Warrior M/F, Ninja M/F, Sura M/F, Shaman M/F), a
 // contract shared with CharSelect.gd and EntityView.PLAYER_MODELS, so
 // class = appearance / 2. ClassOf is the only place that division lives.
 type Class uint8
 
 const (
 	ClassWarrior Class = iota
-	ClassAssassin
+	ClassNinja
 	ClassSura
 	ClassShaman
+
+	ClassAssassin = ClassNinja // legacy alias
 )
 
 // ClassOf derives the class from an appearance index. An appearance outside

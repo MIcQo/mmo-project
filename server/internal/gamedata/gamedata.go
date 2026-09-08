@@ -99,6 +99,7 @@ type MetinWave struct {
 type Mob struct {
 	Vnum          int     `yaml:"vnum"`
 	Name          string  `yaml:"name"`
+	Level         int     `yaml:"level"`
 	Rank          string  `yaml:"rank"`
 	MaxHP         int     `yaml:"max_hp"`
 	AttackMin     int     `yaml:"attack_min"`
@@ -224,11 +225,18 @@ type StatWeights struct {
 	Div int `yaml:"div"`
 }
 
+// SkillTree is one specialization tree of a class (e.g. Body, Mental).
+type SkillTree struct {
+	ID   int    `yaml:"id"`
+	Name string `yaml:"name"`
+}
+
 // Class is one row of classes.yaml: the starting status points and the
 // coefficients world/stats.go derives HP, SP, attack and defence from.
 type Class struct {
 	ID         int         `yaml:"id"`
 	Name       string      `yaml:"name"`
+	Trees      []SkillTree `yaml:"trees"`
 	ST         int         `yaml:"st"`
 	HT         int         `yaml:"ht"`
 	DX         int         `yaml:"dx"`
@@ -336,6 +344,20 @@ func (s *Set) Skill(vnum int) *Skill {
 	return s.Skills[vnum]
 }
 
+// SkillsForClassTree returns skills for the given class (0..3) and tree (1..2).
+func (s *Set) SkillsForClassTree(classID, treeID int) []*Skill {
+	if s == nil || classID < 0 || classID >= ClassCount || treeID < 1 || treeID > 2 {
+		return nil
+	}
+	var out []*Skill
+	for _, sk := range s.Skills {
+		if sk.ClassID == classID && sk.TreeID == treeID {
+			out = append(out, sk)
+		}
+	}
+	return out
+}
+
 // SkillsForJob returns skills matching the given job (1..8).
 // Job 1 = class 0 tree 1, Job 2 = class 0 tree 2, etc.
 func (s *Set) SkillsForJob(job int) []*Skill {
@@ -344,13 +366,7 @@ func (s *Set) SkillsForJob(job int) []*Skill {
 	}
 	classID := (job - 1) / 2
 	treeID := ((job - 1) % 2) + 1
-	var out []*Skill
-	for _, sk := range s.Skills {
-		if sk.ClassID == classID && sk.TreeID == treeID {
-			out = append(out, sk)
-		}
-	}
-	return out
+	return s.SkillsForClassTree(classID, treeID)
 }
 
 // Dungeon returns the dungeon definition for a vnum, or nil.
@@ -617,6 +633,9 @@ func (s *Set) validate() error {
 		}
 	}
 	for _, m := range s.Mobs {
+		if m.Level <= 0 {
+			return fmt.Errorf("mob %d (%s): level must be positive", m.Vnum, m.Name)
+		}
 		if !KnownWeaponTypes[m.WeaponType] {
 			return fmt.Errorf("mob %d (%s): unknown weapon_type %q", m.Vnum, m.Name, m.WeaponType)
 		}
@@ -771,6 +790,9 @@ func (s *Set) validateDungeons() error {
 		if d.FallbackMap <= 0 {
 			return fmt.Errorf("dungeon %d (%s): fallback_map must be positive", d.Vnum, d.Name)
 		}
+		if d.DurationSec <= 0 {
+			return fmt.Errorf("dungeon %d (%s): duration_sec must be positive", d.Vnum, d.Name)
+		}
 	}
 	return nil
 }
@@ -905,6 +927,14 @@ func (s *Set) validateClasses() error {
 		seen[c.ID] = true
 		if c.Name == "" {
 			return fmt.Errorf("classes.yaml: class %d has no name", c.ID)
+		}
+		if len(c.Trees) != 2 {
+			return fmt.Errorf("classes.yaml: class %d (%s) must define exactly 2 skill trees, got %d", c.ID, c.Name, len(c.Trees))
+		}
+		for i, tr := range c.Trees {
+			if tr.ID != i+1 || tr.Name == "" {
+				return fmt.Errorf("classes.yaml: class %d (%s) tree %d has invalid id or empty name", c.ID, c.Name, i+1)
+			}
 		}
 		for _, st := range []struct {
 			name string

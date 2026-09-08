@@ -1,6 +1,6 @@
 # Skill definitions for Phase 5.
 # Two skill trees per class (4 classes * 2 trees = 8 trees).
-# Classes: 0=Warrior, 1=Assassin, 2=Sura, 3=Shaman.
+# Classes: 0=Warrior, 1=Ninja, 2=Sura, 3=Shaman.
 # Trees: 1=First Specialization, 2=Second Specialization.
 # Types: target, self_aoe, aoe, buff.
 #
@@ -130,7 +130,7 @@
   buff_value: 40
 
 - vnum: 19
-  name: "Tiger Blast"
+  name: "Stump"
   class_id: 0
   tree_id: 2
   type: self_aoe
@@ -145,10 +145,10 @@
   scaling_mult: 1.4
 
 # ====================================================================
-# 1: ASSASSIN
+# 1: NINJA
 # ====================================================================
 
-# Tree 1: Blade Assassin
+# Tree 1: Blade-Fight Force Ninja
 - vnum: 31
   name: "Ambush"
   class_id: 1
@@ -223,7 +223,7 @@
   buff_stat: invisibility
   buff_value: 1
 
-# Tree 2: Archery Assassin
+# Tree 2: Archery Force Ninja
 - vnum: 46
   name: "Repetitive Shot"
   class_id: 1
@@ -302,7 +302,7 @@
 # 2: SURA
 # ====================================================================
 
-# Tree 1: Weapon Sura
+# Tree 1: Weaponry Sura
 - vnum: 61
   name: "Finger Strike"
   class_id: 2
@@ -375,7 +375,7 @@
   buff_stat: defense
   buff_value: 30
 
-# Tree 2: Magic Sura
+# Tree 2: Black Magic Sura
 - vnum: 76
   name: "Dark Strike"
   class_id: 2
@@ -453,7 +453,7 @@
 # 3: SHAMAN
 # ====================================================================
 
-# Tree 1: Dragon Shaman
+# Tree 1: Dragon Force Shaman
 - vnum: 91
   name: "Flying Talisman"
   class_id: 3
@@ -500,7 +500,7 @@
   scaling_mult: 1.6
 
 - vnum: 94
-  name: "Dragon's Blessing"
+  name: "Blessing"
   class_id: 3
   tree_id: 1
   type: buff
@@ -527,7 +527,7 @@
   buff_stat: defense
   buff_value: 20
 
-# Tree 2: Lightning Shaman
+# Tree 2: Healing Force Shaman
 - vnum: 106
   name: "Lightning Throw"
   class_id: 3

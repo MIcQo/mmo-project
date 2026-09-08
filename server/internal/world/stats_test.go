@@ -26,7 +26,7 @@ func TestComputeStatsMatchesTheClassBaselines(t *testing.T) {
 		hp, sp, att, def int
 	}{
 		{0, "Warrior", 796, 304, 7, 4},
-		{2, "Assassin", 806, 304, 7, 3},
+		{2, "Ninja", 806, 304, 7, 3},
 		{4, "Sura", 806, 344, 6, 3},
 		{6, "Shaman", 896, 364, 7, 4},
 	}

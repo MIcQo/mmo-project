@@ -2,7 +2,7 @@
 # server derives combat stats from. Loaded into gamedata and validated at boot.
 #
 # Class id = appearance / 2. The eight player models are ordered class-major
-# (Warrior M/F, Assassin M/F, Sura M/F, Shaman M/F), which is the wire contract
+# (Warrior M/F, Ninja M/F, Sura M/F, Shaman M/F), which is the wire contract
 # CreateCharacter.appearance, CharSelect.gd and EntityView.PLAYER_MODELS share.
 # world.ClassOf is the one place that division lives. Exactly four classes with
 # ids 0..3 are required.
@@ -26,6 +26,9 @@ max_stat: 90                 # per-stat cap [verify]
 classes:
   - id: 0
     name: Warrior
+    trees:
+      - {id: 1, name: "Body"}
+      - {id: 2, name: "Mental"}
     st: 6            # [verify]
     ht: 4
     dx: 3
@@ -40,7 +43,10 @@ classes:
     defense: {st: 0, ht: 4, dx: 0, iq: 0, div: 5}   # HT * 0.8 [verify]
 
   - id: 1
-    name: Assassin
+    name: Ninja
+    trees:
+      - {id: 1, name: "Blade-Fight Force"}
+      - {id: 2, name: "Archery Force"}
     st: 4            # [verify]
     ht: 3
     dx: 6
@@ -56,6 +62,9 @@ classes:
 
   - id: 2
     name: Sura
+    trees:
+      - {id: 1, name: "Weaponry"}
+      - {id: 2, name: "Black Magic"}
     st: 5            # [verify]
     ht: 3
     dx: 3
@@ -71,6 +80,9 @@ classes:
 
   - id: 3
     name: Shaman
+    trees:
+      - {id: 1, name: "Dragon Force"}
+      - {id: 2, name: "Healing Force"}
     st: 3            # [verify]
     ht: 4
     dx: 3

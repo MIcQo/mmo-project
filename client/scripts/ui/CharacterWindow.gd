@@ -39,14 +39,14 @@ const ATTRIBUTES := [
 const TABS := ["Status", "Abilities", "Emotions", "Missions"]
 
 const JOB_NAMES := {
-	1: "Body Warrior",
-	2: "Mental Warrior",
-	3: "Blade Assassin",
-	4: "Archery Assassin",
-	5: "Weapon Sura",
-	6: "Magic Sura",
-	7: "Dragon Shaman",
-	8: "Lightning Shaman",
+	1: "Body",
+	2: "Mental",
+	3: "Blade-Fight Force",
+	4: "Archery Force",
+	5: "Weaponry",
+	6: "Black Magic",
+	7: "Dragon Force",
+	8: "Healing Force",
 }
 
 const SKILL_NAMES := {
@@ -318,7 +318,10 @@ func _render_abilities() -> void:
 	# Header: Job Name and Points
 	var head := HBoxContainer.new()
 	var job_label := Label.new()
-	job_label.text = JOB_NAMES.get(_job, "Specialist")
+	var job_key := _job
+	if _job >= 1 and _job <= 2:
+		job_key = _player_class * 2 + _job
+	job_label.text = JOB_NAMES.get(job_key, "Specialist")
 	job_label.add_theme_font_size_override("font_size", 9)
 	job_label.add_theme_color_override("font_color", LABEL_LEVEL)
 	job_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL

@@ -56,8 +56,8 @@ const BODY_PART_SUFFIXES := [
 const PLAYER_MODELS := [
 	"res://assets/models/characters/Warrior_M.glb",
 	"res://assets/models/characters/Warrior_F.glb",
-	"res://assets/models/characters/Assassin_M.glb",
-	"res://assets/models/characters/Assassin_F.glb",
+	"res://assets/models/characters/Ninja_M.glb",
+	"res://assets/models/characters/Ninja_F.glb",
 	"res://assets/models/characters/Sura_M.glb",
 	"res://assets/models/characters/Sura_F.glb",
 	"res://assets/models/characters/Shaman_M.glb",

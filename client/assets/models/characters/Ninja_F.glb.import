@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://btqfu0dqecsh6"
-path="res://.godot/imported/Assassin_M.glb-8a4bcd188f4aeced0d5cb356f7fe387a.scn"
+uid="uid://mehmqo67xhfv"
+path="res://.godot/imported/Assassin_F.glb-1b6774ae8da382ee6fe2c4c98291c282.scn"
 
 [deps]
 
-source_file="res://assets/models/characters/Assassin_M.glb"
-dest_files=["res://.godot/imported/Assassin_M.glb-8a4bcd188f4aeced0d5cb356f7fe387a.scn"]
+source_file="res://assets/models/characters/Ninja_F.glb"
+dest_files=["res://.godot/imported/Assassin_F.glb-1b6774ae8da382ee6fe2c4c98291c282.scn"]
 
 [params]
 

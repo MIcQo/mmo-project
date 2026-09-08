@@ -85,7 +85,7 @@ enums:
       {name: distance_too_far, value: 4},
       {name: trade_error, value: 5}]}
 
-  # EmpireType: none (0), shinsoo (1), chunjo (2), jinno (3)
+  # EmpireType: none (0), shinsoo (1), chunjo (2), jinno (3) [verify: integer mapping unverified against network capture]
   - {name: EmpireType, values: [
       {name: none, value: 0},
       {name: shinsoo, value: 1},

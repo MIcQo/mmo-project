@@ -11,7 +11,7 @@ var _chars: Array = []
 
 # Class order here * 2 + gender must equal the wire appearance index and the
 # PLAYER_MODELS order in EntityView.gd / world.PlayerAppearanceCount.
-const CLASSES := ["Warrior", "Assassin", "Sura", "Shaman"]
+const CLASSES := ["Warrior", "Ninja", "Sura", "Shaman"]
 const GENDERS := ["Male", "Female"]
 const EMPIRES := ["Shinsoo", "Chunjo", "Jinno"]
 

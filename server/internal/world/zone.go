@@ -769,12 +769,14 @@ func (z *Zone) onEnter(c CmdEnter) {
 			LastReadAt: s.LastReadAt,
 		}
 	}
+	set := z.data.Current()
 	if hasCarried {
 		e.X, e.Y = carried.x, carried.y
 		e.HP, e.sp = carried.hp, carried.sp
 		e.level, e.exp = carried.level, carried.exp
 		e.st, e.ht, e.dx, e.iq = carried.st, carried.ht, carried.dx, carried.iq
 		e.statusPoints = carried.statusPoints
+		e.pearlsAwarded = carried.pearlsAwarded
 		e.job = carried.job
 		e.skillPoints = carried.skillPoints
 		if len(carried.skills) > 0 {
@@ -782,6 +784,14 @@ func (z *Zone) onEnter(c CmdEnter) {
 		}
 		if carried.version > e.progressVersion {
 			e.progressVersion = carried.version
+		}
+	} else {
+		req := set.ExpToNext(e.level)
+		if req > 0 {
+			e.pearlsAwarded = int((e.exp * 4) / req)
+			if e.pearlsAwarded > 3 {
+				e.pearlsAwarded = 3
+			}
 		}
 	}
 	if e.level < 1 || e.st < 1 || e.ht < 1 || e.dx < 1 || e.iq < 1 {
@@ -817,7 +827,6 @@ func (z *Zone) onEnter(c CmdEnter) {
 	}
 	e.alignment = c.Char.Alignment
 	e.pkMode = c.Char.PKMode
-	set := z.data.Current()
 	e.inventory = make([]InventoryEntry, 0, len(c.Inv))
 	for _, it := range c.Inv {
 		proto := set.Items[it.Vnum]
@@ -1397,11 +1406,15 @@ func (z *Zone) checkpoint(e *Entity) {
 // change; the version lets Postgres discard a snapshot a newer one overtook,
 // and a refusal is remembered so the next checkpoint retries it.
 func (z *Zone) saveProgress(e *Entity) {
+	z.saveProgressOpt(e, false)
+}
+
+func (z *Zone) saveProgressOpt(e *Entity, allowExpRegression bool) {
 	targetMap := z.MapID
 	if z.IsInstance {
 		targetMap = z.ID
 	}
-	z.saveProgressTo(e, targetMap)
+	z.saveProgressToOpt(e, targetMap, allowExpRegression)
 }
 
 // saveProgressTo writes the snapshot against a given map. A warp is the only
@@ -1409,11 +1422,17 @@ func (z *Zone) saveProgress(e *Entity) {
 // position travel together: a crash between the write and the arrival must
 // leave the character on exactly one map, at coordinates that belong to it.
 func (z *Zone) saveProgressTo(e *Entity, mapID int) {
+	z.saveProgressToOpt(e, mapID, false)
+}
+
+func (z *Zone) saveProgressToOpt(e *Entity, mapID int, allowExpRegression bool) {
 	e.progressVersion++
 	ok := z.wr.SaveCharacterProgress(db.CharacterProgress{
 		CharID: e.charID, Version: e.progressVersion, MapID: mapID, X: e.X, Y: e.Y,
-		Level: e.level, Exp: e.exp,
-		ST: e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
+		Level:              e.level,
+		Exp:                e.exp,
+		AllowExpRegression: allowExpRegression,
+		ST:                 e.st, HT: e.ht, DX: e.dx, IQ: e.iq, StatusPoints: e.statusPoints,
 		MaxHP: e.MaxHP, MaxSP: e.maxSP, HP: e.HP, SP: e.sp,
 		Gold:        e.gold,
 		Job:         e.job,

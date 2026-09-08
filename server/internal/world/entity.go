@@ -111,6 +111,7 @@ type Entity struct {
 	// --- player progression (see stats.go) ---
 	st, ht, dx, iq int
 	statusPoints   int
+	pearlsAwarded  int
 
 	// warping is set the moment a departure is queued and is never cleared: the
 	// entity is freed at the end of the tick. It exists so a player standing on
@@ -278,6 +279,7 @@ func (e *Entity) skillInfos() []protocol.SkillInfo {
 type progressState struct {
 	x, y                                float32
 	level, st, ht, dx, iq, statusPoints int
+	pearlsAwarded                       int
 	exp                                 int64
 	hp, sp                              int
 	version                             int64
@@ -294,7 +296,7 @@ func (e *Entity) progress() progressState {
 	}
 	return progressState{
 		x: e.X, y: e.Y, level: e.level, st: e.st, ht: e.ht, dx: e.dx, iq: e.iq,
-		statusPoints: e.statusPoints, exp: e.exp, hp: e.HP, sp: e.sp,
+		statusPoints: e.statusPoints, pearlsAwarded: e.pearlsAwarded, exp: e.exp, hp: e.HP, sp: e.sp,
 		version: e.progressVersion, job: e.job, skillPoints: e.skillPoints,
 		skills: skCopy,
 	}

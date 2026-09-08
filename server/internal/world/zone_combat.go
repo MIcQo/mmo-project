@@ -768,6 +768,7 @@ func (z *Zone) spawnPendingWaves() {
 			e.Name = proto.Name
 			e.Weapon = ParseWeaponType(proto.WeaponType)
 			e.HP, e.MaxHP = proto.MaxHP, proto.MaxHP
+			e.level = proto.Level
 			e.X, e.Y = at[i][0], at[i][1]
 			// Home is the stone, not where the summon happens to stand. That
 			// makes chase_range mean "how far from the stone this fight can be
@@ -823,13 +824,13 @@ func (z *Zone) onMobDeath(mob, killer *Entity) {
 	set := z.data.Current()
 	proto, known := set.Mobs[mob.Vnum]
 	if known {
-		z.rollAndPersistDrops(mob, set, proto)
+		z.rollAndPersistDrops(mob, set, proto, killer)
 
 		// EXP goes to whoever landed the killing blow. It has to happen before
 		// the slab slot is freed underneath the mob, and before the respawn slot
 		// is touched, because a level-up broadcasts around the killer and reuses
 		// the same scratch cells.
-		z.awardExp(killer, int64(proto.Exp))
+		z.awardMobExp(killer, mob, proto)
 
 		z.updateQuestKillProgress(killer, mob.Vnum)
 	}
@@ -848,8 +849,8 @@ func (z *Zone) onMetinDeath(metin, killer *Entity) {
 	set := z.data.Current()
 	proto, known := set.Mobs[metin.Vnum]
 	if known {
-		z.rollAndPersistDrops(metin, set, proto)
-		z.awardExp(killer, int64(proto.Exp))
+		z.rollAndPersistDrops(metin, set, proto, killer)
+		z.awardMobExp(killer, metin, proto)
 	}
 
 	// Summons do not outlive the stone that called them. That is what bounds the
@@ -867,11 +868,28 @@ func (z *Zone) onMetinDeath(metin, killer *Entity) {
 
 // rollAndPersistDrops writes a kill's loot to Postgres. Nothing is announced
 // here: onDropCommitted does that when the transaction commits, so a crash
-// rollAndPersistDrops writes a kill's loot to Postgres. Nothing is announced
-// here: onDropCommitted does that when the transaction commits, so a crash
 // between the broadcast and the commit cannot show players an item that does
 // not exist.
-func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata.Mob) {
+func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata.Mob, killer *Entity) {
+	// Drop proximity falloff (M3):
+	// No drops if player is 16+ levels above mob. Scales down past 9 levels difference.
+	dropMult := 1.0
+	mobLevel := proto.Level
+	if e != nil && e.level > 0 {
+		mobLevel = e.level
+	}
+	if killer != nil && killer.Kind == KindPlayer && mobLevel > 0 {
+		diff := killer.level - mobLevel
+		if diff >= 16 {
+			return
+		} else if diff > 9 {
+			dropMult = 1.0 - float64(diff-9)/7.0
+			if dropMult <= 0 {
+				return
+			}
+		}
+	}
+
 	type dropEntry struct {
 		vnum   int
 		count  int
@@ -886,6 +904,9 @@ func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata
 		if diff > 0 {
 			yang += z.rng.IntN(diff + 1)
 		}
+		if dropMult < 1.0 {
+			yang = int(float64(yang) * dropMult)
+		}
 		if yang > 0 {
 			toDrop = append(toDrop, dropEntry{vnum: 1, count: yang, isGold: true})
 		}
@@ -895,6 +916,9 @@ func (z *Zone) rollAndPersistDrops(e *Entity, set *gamedata.Set, proto *gamedata
 	if proto.DropTable != "" {
 		rolled := set.RollDrops(proto.DropTable, z.rng)
 		for _, d := range rolled {
+			if dropMult < 1.0 && z.rng.Float64() >= dropMult {
+				continue
+			}
 			toDrop = append(toDrop, dropEntry{vnum: d.Vnum, count: d.Count, isGold: d.Vnum == 1})
 		}
 	}
@@ -947,8 +971,9 @@ func (z *Zone) claimRespawnSlot(e *Entity) {
 
 func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
 	now := time.Now()
+	isDuel := false
 	if killer != nil && killer.Kind == KindPlayer {
-		isDuel := killer.duelPartnerID == p.ID && p.duelPartnerID == killer.ID && now.Before(killer.duelExpireAt)
+		isDuel = killer.duelPartnerID == p.ID && p.duelPartnerID == killer.ID && now.Before(killer.duelExpireAt)
 		if isDuel {
 			z.broadcastAround(p, &protocol.DuelEnd{WinnerID: uint32(killer.ID), LoserID: uint32(p.ID)}, 0)
 			killer.duelPartnerID = 0
@@ -977,10 +1002,32 @@ func (z *Zone) onPlayerDeath(p *Entity, killer *Entity) {
 			}
 		}
 	}
+
+	// Metin2 progression rule (P7): Death costs 3% of the next level's requirement, capped at 800,000.
+	// Duels are exempt.
+	if !isDuel && p.level < z.data.Current().MaxLevel() {
+		req := int64(z.data.Current().ExpToNext(p.level))
+		if req > 0 {
+			penalty := int64(float64(req) * 0.03)
+			if penalty > 800000 {
+				penalty = 800000
+			}
+			p.exp -= penalty
+			if p.exp < 0 {
+				p.exp = 0
+			}
+			p.pearlsAwarded = int((p.exp * 4) / req)
+			if p.pearlsAwarded > 3 {
+				p.pearlsAwarded = 3
+			}
+			z.sendStatus(p)
+		}
+	}
+
 	z.broadcastAround(p, &protocol.Die{ID: uint32(p.ID)}, 0)
-	z.checkpoint(p)
+	z.saveProgressOpt(p, true)
 	if killer != nil && killer.Kind == KindPlayer {
-		z.checkpoint(killer)
+		z.saveProgress(killer)
 	}
 }
 
@@ -1045,6 +1092,53 @@ func (z *Zone) onRespawnReq(c CmdRespawnReq) {
 // at once -- position may be lossy, a level may not.
 const PartyShareDistance = 35.0
 
+func (z *Zone) awardMobExp(killer *Entity, mob *Entity, proto *gamedata.Mob) {
+	if killer == nil || killer.Kind != KindPlayer || proto.Exp <= 0 {
+		return
+	}
+	baseExp := int64(proto.Exp)
+	amount := baseExp
+	mobLevel := proto.Level
+	if mob != nil && mob.level > 0 {
+		mobLevel = mob.level
+	}
+	if mobLevel > 0 {
+		if killer.level > mobLevel {
+			diff := killer.level - mobLevel
+			switch {
+			case diff >= 15:
+				amount = int64(float64(baseExp) * 0.01)
+			case diff >= 10:
+				amount = int64(float64(baseExp) * 0.50)
+			case diff >= 7:
+				amount = int64(float64(baseExp) * 0.85)
+			default:
+				amount = baseExp
+			}
+		} else if mobLevel > killer.level {
+			diff := mobLevel - killer.level
+			if diff >= 15 {
+				amount = int64(float64(baseExp) * 1.30)
+			} else {
+				amount = baseExp
+			}
+		}
+		if baseExp > 0 && amount <= 0 {
+			amount = 1
+		}
+		// Cap single kill award at 20% of level requirement
+		set := z.data.Current()
+		req := set.ExpToNext(killer.level)
+		if req > 0 {
+			cap20 := int64(float64(req) * 0.20)
+			if cap20 > 0 && amount > cap20 {
+				amount = cap20
+			}
+		}
+	}
+	z.awardExp(killer, amount)
+}
+
 func (z *Zone) awardExp(killer *Entity, amount int64) {
 	if killer == nil || killer.Kind != KindPlayer || amount <= 0 {
 		return
@@ -1094,18 +1188,53 @@ func (z *Zone) applyExp(p *Entity, amount int64) {
 	}
 
 	levelled := false
-	for p.level < set.MaxLevel() && p.exp >= set.ExpToNext(p.level) {
-		p.exp -= set.ExpToNext(p.level)
+	for p.level < set.MaxLevel() {
+		req := set.ExpToNext(p.level)
+		if req <= 0 {
+			break
+		}
+
+		// Pearls timing: status points on ball 1/2/3, level + skill point on ball 4
+		currentBalls := int((p.exp * 4) / req)
+		if currentBalls > 3 {
+			currentBalls = 3
+		}
+		if currentBalls > p.pearlsAwarded {
+			pts := currentBalls - p.pearlsAwarded
+			p.statusPoints += pts
+			p.pearlsAwarded = currentBalls
+		}
+
+		if p.exp < req {
+			break
+		}
+
+		p.exp -= req
 		p.level++
-		p.statusPoints += set.StatusPointsPerLevel
+		p.pearlsAwarded = 0
 		if p.level >= 5 {
 			p.skillPoints++
 		}
 		levelled = true
 	}
+
 	if levelled {
 		if p.level >= set.MaxLevel() {
 			p.exp = 0
+			p.pearlsAwarded = 0
+		} else {
+			req := set.ExpToNext(p.level)
+			if req > 0 {
+				currentBalls := int((p.exp * 4) / req)
+				if currentBalls > 3 {
+					currentBalls = 3
+				}
+				if currentBalls > p.pearlsAwarded {
+					pts := currentBalls - p.pearlsAwarded
+					p.statusPoints += pts
+					p.pearlsAwarded = currentBalls
+				}
+			}
 		}
 		z.recomputeStats(p)
 		p.HP, p.sp = p.MaxHP, p.maxSP
@@ -1582,6 +1711,7 @@ func (z *Zone) spawnFromSlot(slotIdx int) {
 	e.Name = proto.Name
 	e.Weapon = ParseWeaponType(proto.WeaponType)
 	e.HP, e.MaxHP = proto.MaxHP, proto.MaxHP
+	e.level = proto.Level
 	e.X, e.Y = x, y
 	e.homeX, e.homeY = x, y
 	e.state = MobIdle
@@ -1675,13 +1805,18 @@ func (z *Zone) onSelectJob(c CmdSelectJob) {
 		return
 	}
 	playerClass := int(ClassOf(p.Vnum))
-	job := int(c.Job)
-	if job < 1 || job > gamedata.ClassCount*2 || (job-1)/2 != playerClass {
+	rawJob := int(c.Job)
+	var tree int
+	if rawJob >= 1 && rawJob <= 2 {
+		tree = rawJob
+	} else if rawJob >= 1 && rawJob <= gamedata.ClassCount*2 && (rawJob-1)/2 == playerClass {
+		tree = ((rawJob - 1) % 2) + 1
+	} else {
 		return
 	}
 
-	p.job = job
-	skills := z.data.Current().SkillsForJob(job)
+	p.job = tree
+	skills := z.data.Current().SkillsForClassTree(playerClass, tree)
 	var vnums []int
 	for _, sk := range skills {
 		vnums = append(vnums, sk.Vnum)
