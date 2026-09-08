@@ -44,6 +44,30 @@ Reads of the generated files are allowed. A command that names a generated file
 positive. Work around it with the Write tool, or by assembling the path from
 fragments.
 
+## Player models are generated, not extracted
+
+The eight player bodies (`client/assets/models/characters/{Warrior,Ninja,Sura,Shaman}_{M,F}.glb`,
+appearance 0..7) are generated meshes on a generated rig, built by `tools/meshy/`
+from Meshy text-to-3D plus its animation library. They replaced eight bodies
+exported from Metin2 `.blend` files, which were Webzen/Ymir copyright.
+
+`tools/blender/export_metin2.py` still exists and still works. **Do not run it
+to put those assets back.** Nothing in the tree consumes its output any more,
+and the extracted Metin2 diffuse maps that used to sit beside the `.glb` are
+gone (they are still reachable in git history).
+
+What a replacement model has to satisfy is written down in
+`tools/meshy/README.md` -- every item on that list fails silently at runtime,
+which is why `tools/check_assets.py` and `client/tools/verify_models.gd` both
+exist. The rig is a fixed 24-bone humanoid, identical across all eight
+characters, which is what lets one set of 23 animation clips drive all of them;
+`tools/meshy/compare_rigs.sh` is the assertion that this stays true.
+
+Clip *duration* is part of the contract, not decoration: `EntityView._play_once`
+blocks locomotion for a one-shot's own length, so a replacement attack that is
+half as long cuts the swing in half. `tools/analyze_glb_clips.py` prints what
+any character `.glb` actually ships.
+
 ## Where commands run from
 
 The Makefile is the reference. Go commands run from `server/`, not the repo

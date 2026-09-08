@@ -1,4 +1,4 @@
-# Headless sanity check for the exported Metin2 player models.
+# Headless sanity check for the generated player models.
 #
 #   godot --headless --path client --script res://tools/verify_models.gd
 #
@@ -64,15 +64,17 @@ func _facing(path: String, base_dz: float) -> float:
 	var root: Node = packed.instantiate()
 	get_root().add_child(root)
 	var skel := _find(root, "Skeleton3D") as Skeleton3D
-	# KayKit toe/ankle bones are toes.l/foot.l; Metin2 are Bip01 L Toe0/Foot.
+	# Three rig conventions land here: KayKit (toes.l/foot.l), the retired
+	# Metin2 export (Bip01 L Toe0/Foot) and the Meshy auto-rig
+	# (LeftToeBase/LeftFoot, tools/meshy/).
 	var toe = null
 	var ankle = null
 	if skel != null:
-		for n in ["Bip01 L Toe0", "toes.l", "toe.l"]:
+		for n in ["LeftToeBase", "Bip01 L Toe0", "toes.l", "toe.l"]:
 			toe = _bone_pos(skel, n)
 			if toe != null:
 				break
-		for n in ["Bip01 L Foot", "foot.l"]:
+		for n in ["LeftFoot", "Bip01 L Foot", "foot.l"]:
 			ankle = _bone_pos(skel, n)
 			if ankle != null:
 				break

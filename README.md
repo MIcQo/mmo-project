@@ -9,7 +9,7 @@ Everything else — skills, quests, guilds, trade, party, chat, shops — is con
 layered on this spine later.
 
 **Stack:** Go server (authoritative), Godot 4.7 client (3D; CC0 KayKit mobs/weapons,
-8 Metin2 class-gender player bodies),
+8 generated class-gender player bodies),
 Postgres (the only thing authoritative at rest), Redis (cache only).
 
 ---
@@ -237,9 +237,10 @@ get `GroundItemSpawn`.
 ### Animation, driven by what you are actually holding
 
 Mobs and weapons are KayKit CC0 models (see `client/assets/models/ATTRIBUTION.md`);
-the eight player bodies are Metin2 class-gender rigs exported through
-`tools/blender/export_metin2.py`. Both are made to share one set of clip names,
-so a single table in `EntityView.gd` covers all of them:
+the eight player bodies are generated meshes on a generated rig, built by
+`tools/meshy/` from Meshy text-to-3D plus its animation library. Both are made
+to share one set of clip names, so a single table in `EntityView.gd` covers all
+of them:
 
 | Weapon | Idle | Attack |
 |---|---|---|
@@ -433,7 +434,9 @@ client/
   assets/models/             CC0 KayKit models + ATTRIBUTION.md
 tools/
   packetgen/                 schema -> Go + GDScript codecs
-  check_assets.py        clip-name audit across every model
+  check_assets.py            clip-name audit across every model
+  analyze_glb_clips.py       clip durations + rig shape of a character .glb
+  meshy/                     generate + rig + animate the 8 player bodies
 ```
 
 ## Environment

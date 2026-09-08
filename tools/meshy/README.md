@@ -75,23 +75,93 @@ Shape of the motion, read off the same dump:
 
 ## Clip -> Meshy animation-library mapping
 
-The originals' *curves* are not reused — only their role and duration. Each
-output clip is a Meshy library action, time-scaled to the target above.
+The originals' *curves* are not reused, only their role and duration. Each
+output clip is a Meshy library action, retimed toward the target above.
 `action_id`s come from the public catalog
 (`https://api.meshy.ai/web/public/animations/resources`); they are not a 1..N
-range, so they are pinned in `clip_map.json` and never guessed.
+range, so they are pinned in `clip_map.json` and never guessed. The catalog's
+negative ids (`-1` Running, `-2` Walking) are UI defaults that the animation
+endpoint rejects with a 400.
+
+**Picking by duration, for free.** A library action retimed by 7x looks wrong
+however well its name matches, so each action was chosen for its role *and* for
+a native length close to the original's. The catalog's `previewUrl` GIFs are
+public, and a GIF's total frame delay matches the real clip length to within 6%
+(checked against 23 already-downloaded clips), so the whole library can be
+measured with `magick identify -format %T` before a single credit is spent.
+
+| client clip | Meshy action | id | native | shipped | note |
+|---|---|---|---|---|---|
+| `Idle` | Idle | 0 | 4.03s | 4.03s | native, in-place loop |
+| `Unarmed_Idle` | Idle 1 | 11 | 2.37s | 2.37s | native, in-place loop |
+| `Walking_A` | Walking Woman | 1 | 1.00s | 1.00s | in-place loop |
+| `Running_A` | Run 2 | 14 | 0.77s | 0.70s | in-place loop |
+| `Hit_A` | Hit Reaction | 178 | 1.67s | 0.57s | retimed |
+| `Death_A` | Dying Backwards | 189 | 2.27s | 2.50s | retimed |
+| `PickUp` | Male Bend Over Pick Up | 276 | 7.23s | 1.03s | trim 0-0.45 |
+| `Unarmed_Melee_Attack_Punch_A` | Left Hook from Guard | 193 | 1.03s | 1.03s | retimed |
+| `1H_Melee_Idle` | Combat Idel | 89 | 1.70s | 1.70s | native, in-place loop |
+| `1H_Melee_Run` | Standard Forward Charge | 510 | 0.67s | 0.70s | in-place loop |
+| `1H_Melee_Attack_Slice_Diagonal` | Right-hand Sword Slash | 219 | 1.53s | 1.20s | retimed |
+| `Dual_Melee_Idle` | Block1 | 138 | 3.50s | 3.50s | native, in-place loop |
+| `Dual_Melee_Run` | Run Fast 4 | 532 | 0.70s | 0.70s | in-place loop |
+| `1H_Melee_Attack_Stab` | Thrust Slash | 240 | 3.03s | 1.70s | retimed |
+| `2H_Melee_Idle` | Idle 10 | 250 | 3.70s | 3.70s | native, in-place loop |
+| `2H_Melee_Run` | Run Fast 3 | 530 | 0.80s | 0.70s | in-place loop |
+| `2H_Melee_Attack_Chop` | Heavy Hammer Swing | 128 | 1.87s | 1.20s | retimed |
+| `Spellcast_Idle` | Idle 6 | 246 | 7.43s | 7.43s | native, in-place loop |
+| `Spellcast_Run` | Lean Forward Sprint | 509 | 0.63s | 0.70s | in-place loop |
+| `Spellcast_Shoot` | Mage Soell Cast 8 | 137 | 1.40s | 1.20s | retimed |
+| `1H_Ranged_Aiming` | Archery Aim with Lateral Scan | 231 | 5.03s | 5.03s | native, in-place loop |
+| `1H_Ranged_Run` | Female Bow Charge Left Hand | 514 | 0.53s | 0.70s | in-place loop |
+| `1H_Ranged_Shoot` | Archery Shot 1 | 225 | 1.07s | 1.20s | retimed |
+
+Two knobs keep the retime honest. `native` (the idles) keeps the library
+duration: an idle loops forever, so its length is pacing rather than contract,
+and a calm 4s idle beats the same motion crushed into 2.7s. `trim` cuts a source
+to its active window first: `Male Bend Over Pick Up` has the item in hand by 45%
+and stands idle for the rest, so trimming turns a 7x speed-up into a 3x one.
+
+One-shots and locomotion cycles are always retimed. `_play_once` blocks
+locomotion for a one-shot's whole length, and a run cycle that does not match
+movement speed slides the feet.
 
 ## Pipeline
 
-1. `text-to-3d` preview + refine, `pose_mode: "t-pose"`, textured (15 credits/character)
-2. `rigging` on the refined task (5 credits/character)
-3. `animations` per clip (3 credits each) — generated **once** on the first
-   character and copied onto the rest if the auto-rig emits the same joint
-   names, which `compare_rigs.py` checks before any fan-out
-4. `assemble_character.py` (Blender, headless): merges the per-clip GLBs into
-   one file with NLA tracks under the client's clip names, renames meshes to
-   `*_Body`/`*_Head`/`*_Hair`, renames the right-hand bone to `handslot.r`,
-   time-scales each clip, zeroes locomotion root travel, trims `Death_A`
+```bash
+tools/meshy/generate_character.sh Warrior_M     # preview -> refine -> rig (35 credits)
+tools/meshy/fetch_animations.sh   Warrior_M     # the 23 clips (3 credits each)
+tools/meshy/compare_rigs.sh                     # every rig must be the same skeleton
+/Applications/Blender.app/Contents/MacOS/Blender --background --factory-startup \
+  --python tools/meshy/assemble_character.py -- \
+  --rigged meshy_output/Warrior_M/rigged.glb --anim-dir meshy_output/Warrior_M/anim \
+  --map tools/meshy/clip_map.json --name Warrior_M \
+  --out client/assets/models/characters/Warrior_M.glb
+```
 
-Verify with `python3 tools/check_assets.py` and
-`godot --headless --path client --script res://tools/verify_models.gd`.
+`fetch_animations.sh` only has to run for **one** character. The Meshy auto-rig
+is a fixed 24-bone humanoid (`Hips`, `Spine`, `LeftArm` ... `RightHand`) with
+identical names *and ordering* for every character, so the same anim directory
+assembles all eight; `assemble_character.py` rescales root translation by the
+target's hip height. `compare_rigs.sh` is the assertion that this holds. If it
+ever fails, the shared clip set is invalid and each character needs its own.
+
+`assemble_character.py` also:
+
+- keeps only the mesh actually bound to the armature (a Meshy rigging result
+  ships a stray unskinned `Icosphere` helper) and renames it `<slot>_Body`
+- renames `RightHand` to `handslot.r`, patching each action's fcurve data paths
+  by hand: Blender only rewrites paths for actions assigned at rename time, and
+  these are imported afterwards
+- bakes away the 0.01 import scale. Meshy delivers bones in centimetres with a
+  0.01 scale on the armature object; Godot honours that on the Skeleton3D, so a
+  `BoneAttachment3D` under it would render the weapon at one percent size
+- removes net root translation from looping cycles, so a walk animates in place
+- exports the base-colour map as JPEG. Meshy's source map is already a JPEG and
+  the exporter's AUTO setting re-encodes it as PNG, tripling the file for no
+  gain; nothing here needs alpha, unlike the Metin2 bodies' hair cards
+
+Verify with `python3 tools/check_assets.py`,
+`godot --headless --path client --script res://tools/verify_models.gd` and
+`make client-test`. Facing needs no correction: the generated rigs' toe-vs-ankle
+Z sign matches the KayKit baseline.

@@ -409,7 +409,14 @@ def main():
         export_yup=True,
         export_apply=False,
         export_materials="EXPORT",
-        export_image_format="AUTO",
+        # Meshy ships a single opaque JPEG base-colour map. AUTO re-encodes it
+        # as PNG, which triples the file (6.4MB of a 9.9MB export) for a
+        # lossily-compressed source that gains nothing from being lossless.
+        # Nothing here needs an alpha channel: unlike the Metin2 bodies there
+        # are no alpha-tested hair cards, so the whole character is one opaque
+        # material.
+        export_image_format="JPEG",
+        export_jpeg_quality=90,
         export_animations=True,
         export_animation_mode="NLA_TRACKS",
         export_nla_strips=True,
