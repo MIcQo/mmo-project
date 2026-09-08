@@ -266,6 +266,10 @@ func (z *Zone) onMountToggle(c CmdMountToggle) {
 		z.refuse(player, 60, "you do not have a horse")
 		return
 	}
+	if player.level < 10 {
+		z.refuse(player, 61, "riding requires level 10")
+		return
+	}
 
 	player.isMounted = !player.isMounted
 	player.moveBudget = player.effectiveMoveSpeed() * MoveBudgetSeconds

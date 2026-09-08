@@ -1,7 +1,9 @@
 package world
 
 import (
+	"fmt"
 	"log/slog"
+	"time"
 
 	"mmo/server/internal/db"
 	"mmo/server/internal/persist"
@@ -297,25 +299,98 @@ func (z *Zone) onUseItem(c CmdUseItem) {
 	}
 
 	proto := set.Items[it.Vnum]
-	if proto == nil || proto.Type != "potion" {
+	if proto == nil {
 		return
 	}
 
-	if proto.Heal > 0 {
-		player.HP += proto.Heal
-		if player.HP > player.MaxHP {
-			player.HP = player.MaxHP
+	if proto.Type == "skill_book" || it.Vnum == 50300 {
+		const expCost = 20000
+		if player.exp < expCost {
+			if player.conn != nil {
+				player.conn.Send(&protocol.ChatBroadcast{
+					Type:       protocol.ChatTypeNotice,
+					SenderID:   0,
+					SenderName: "System",
+					Message:    "You need 20,000 EXP to read a skill book.",
+				})
+			}
+			return
 		}
-		z.broadcastAround(player, vitalsPacketFor(player), 0)
-	}
 
-	if proto.AlignmentGain > 0 {
-		player.alignment += proto.AlignmentGain
-		if player.alignment > AlignmentMax {
-			player.alignment = AlignmentMax
+		// Find an active Master skill (Mastery == 1)
+		var targetSkill *SkillEntry
+		for _, sk := range player.skills {
+			if sk.Mastery == 1 && sk.Level >= 1 && sk.Level <= 10 {
+				targetSkill = sk
+				break
+			}
 		}
+		if targetSkill == nil {
+			if player.conn != nil {
+				player.conn.Send(&protocol.ChatBroadcast{
+					Type:       protocol.ChatTypeNotice,
+					SenderID:   0,
+					SenderName: "System",
+					Message:    "You do not have any Master skills to train with this book.",
+				})
+			}
+			return
+		}
+
+		// Deduct 20,000 EXP
+		player.exp -= expCost
 		z.sendStatus(player)
-		z.saveProgressOpt(player, true)
+
+		// Advance mastery books
+		targetSkill.BooksRead++
+		neededBooks := targetSkill.Level // M1 needs 1, M2 needs 2, ..., M10 needs 10
+		if targetSkill.BooksRead >= neededBooks {
+			targetSkill.BooksRead = 0
+			targetSkill.Level++
+			if targetSkill.Level > 10 {
+				targetSkill.Mastery = 2 // G1 Grand Master
+				targetSkill.Level = 1
+			}
+		}
+		now := time.Now()
+		targetSkill.LastReadAt = &now
+
+		z.wr.SaveSkill(player.charID, player.connID, targetSkill.Vnum, targetSkill.Level, targetSkill.Mastery, targetSkill.BooksRead, z.replies)
+		z.saveProgress(player)
+
+		if player.conn != nil {
+			player.conn.Send(&protocol.SkillUpdate{
+				SkillPoints: uint16(player.skillPoints),
+				SkillVnum:   uint32(targetSkill.Vnum),
+				Level:       uint8(targetSkill.Level),
+				Mastery:     uint8(targetSkill.Mastery),
+			})
+			player.conn.Send(&protocol.ChatBroadcast{
+				Type:       protocol.ChatTypeNotice,
+				SenderID:   0,
+				SenderName: "System",
+				Message:    fmt.Sprintf("Skill mastery advanced! Level is now %d (Mastery %d).", targetSkill.Level, targetSkill.Mastery),
+			})
+		}
+	} else if proto.Type == "potion" {
+		if proto.Heal > 0 {
+			player.HP += proto.Heal
+			if player.HP > player.MaxHP {
+				player.HP = player.MaxHP
+			}
+			z.broadcastAround(player, vitalsPacketFor(player), 0)
+		}
+
+		if proto.AlignmentGain > 0 {
+			player.alignment += proto.AlignmentGain
+			if player.alignment > AlignmentMax {
+				player.alignment = AlignmentMax
+			}
+			z.sendStatus(player)
+			z.saveProgressOpt(player, true)
+		}
+	} else {
+		return
 	}
 
 	// Consume 1 count

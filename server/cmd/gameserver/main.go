@@ -180,11 +180,11 @@ func main() {
 	if zoneDone != nil {
 		select {
 		case <-zoneDone:
-		case <-time.After(10 * time.Second):
+		case <-time.After(15 * time.Second):
 			slog.Warn("zones did not all stop in time; final snapshots may be missing")
 		}
 	}
-	writer.Flush(10 * time.Second)
+	writer.Flush(15 * time.Second)
 	stopWriter()
 	slog.Info("gameserver stopped")
 }

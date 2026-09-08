@@ -600,3 +600,40 @@
   buff_duration_sec: 60
   buff_stat: speed
   buff_value: 30
+
+# ====================================================================
+# GENERAL SKILLS (Outside class trees)
+# ====================================================================
+
+- vnum: 121
+  name: "Leadership"
+  class_id: 0
+  tree_id: 0
+  type: buff
+  base_sp: 0
+  sp_per_level: 0
+  cooldown_ms: 0
+  range: 0.0
+  radius: 0.0
+
+- vnum: 122
+  name: "Inspiration"
+  class_id: 0
+  tree_id: 0
+  type: buff
+  base_sp: 0
+  sp_per_level: 0
+  cooldown_ms: 0
+  range: 0.0
+  radius: 0.0
+
+- vnum: 123
+  name: "Charisma"
+  class_id: 0
+  tree_id: 0
+  type: buff
+  base_sp: 0
+  sp_per_level: 0
+  cooldown_ms: 0
+  range: 0.0
+  radius: 0.0

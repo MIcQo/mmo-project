@@ -440,6 +440,33 @@ func (sc *SocialCoordinator) HandlePartyInvite(c *inet.Conn, sess *session, pkt 
 		return
 	}
 
+	callerLevel := caller.Level
+	targetLevel := target.Level
+	if sc.server != nil && sc.server.pool != nil {
+		var cLvl, tLvl int
+		if err := sc.server.pool.QueryRow(sc.server.ctx, `SELECT level FROM characters WHERE id = $1`, caller.CharID).Scan(&cLvl); err == nil && cLvl > 0 {
+			callerLevel = cLvl
+			caller.Level = cLvl
+		}
+		if err := sc.server.pool.QueryRow(sc.server.ctx, `SELECT level FROM characters WHERE id = $1`, target.CharID).Scan(&tLvl); err == nil && tLvl > 0 {
+			targetLevel = tLvl
+			target.Level = tLvl
+		}
+	}
+	levelDiff := callerLevel - targetLevel
+	if levelDiff < 0 {
+		levelDiff = -levelDiff
+	}
+	if levelDiff > 30 {
+		c.Send(&protocol.ChatBroadcast{
+			Type:       protocol.ChatTypeNotice,
+			SenderID:   0,
+			SenderName: "System",
+			Message:    "Level difference is too high (max 30 levels).",
+		})
+		return
+	}
+
 	// Check if target is already in a party
 	if _, inParty := sc.playerParty[target.CharID]; inParty {
 		c.Send(&protocol.ChatBroadcast{
@@ -520,7 +547,16 @@ func (sc *SocialCoordinator) HandlePartyInviteResponse(c *inet.Conn, sess *sessi
 	var party *Party
 	if inParty {
 		party = sc.parties[partyID]
-		if party != nil && len(party.Members) < 8 {
+		if party != nil {
+			if len(party.Members) >= 8 {
+				c.Send(&protocol.ChatBroadcast{
+					Type:       protocol.ChatTypeNotice,
+					SenderID:   0,
+					SenderName: "System",
+					Message:    "The party is already full.",
+				})
+				return
+			}
 			party.Members = append(party.Members, caller.CharID)
 			sc.playerParty[caller.CharID] = party.ID
 		}
@@ -1045,53 +1081,66 @@ func mapToSlice(m map[uint8]protocol.TradeSlotInfo) []protocol.TradeSlotInfo {
 // ---------------------------------------------------------------- Guild
 
 func (sc *SocialCoordinator) HandleGuildCreate(c *inet.Conn, sess *session, pkt *protocol.GuildCreate) {
-	go func() {
-		ctx, cancel := context.WithTimeout(sc.server.ctx, 5*time.Second)
-		defer cancel()
+	sc.server.forward(c, sess, world.CmdCheckGuardianProximity{
+		ConnID: c.ID,
+		Callback: func(ok bool, reason string) {
+			if !ok {
+				c.Send(&protocol.GuildCreateResult{
+					OK:     false,
+					Reason: reason,
+				})
+				return
+			}
 
-		g, err := db.CreateGuild(ctx, sc.server.pool, sess.charID, pkt.Name, 200000)
-		if err != nil {
-			c.Send(&protocol.GuildCreateResult{
-				OK:     false,
-				Reason: err.Error(),
-			})
-			return
-		}
+			go func() {
+				ctx, cancel := context.WithTimeout(sc.server.ctx, 5*time.Second)
+				defer cancel()
 
-		c.Send(&protocol.GuildCreateResult{
-			OK:        true,
-			GuildID:   uint64(g.ID),
-			GuildName: g.Name,
-		})
+				g, err := db.CreateGuild(ctx, sc.server.pool, sess.charID, pkt.Name, 200000)
+				if err != nil {
+					c.Send(&protocol.GuildCreateResult{
+						OK:     false,
+						Reason: err.Error(),
+					})
+					return
+				}
 
-		var members []protocol.GuildMemberInfo
-		sc.mu.RLock()
-		for _, m := range g.Members {
-			_, isOnline := sc.playersByCharID[m.CharID]
-			members = append(members, protocol.GuildMemberInfo{
-				CharID:   uint64(m.CharID),
-				Name:     m.Name,
-				Level:    m.Level,
-				IsOnline: isOnline,
-				Rank:     m.Rank,
-			})
-		}
-		sc.mu.RUnlock()
+				c.Send(&protocol.GuildCreateResult{
+					OK:        true,
+					GuildID:   uint64(g.ID),
+					GuildName: g.Name,
+				})
 
-		c.Send(&protocol.GuildInfo{
-			GuildID:  uint64(g.ID),
-			Name:     g.Name,
-			Level:    g.Level,
-			MasterID: uint64(g.MasterID),
-			Members:  members,
-		})
+				var members []protocol.GuildMemberInfo
+				sc.mu.RLock()
+				for _, m := range g.Members {
+					_, isOnline := sc.playersByCharID[m.CharID]
+					members = append(members, protocol.GuildMemberInfo{
+						CharID:   uint64(m.CharID),
+						Name:     m.Name,
+						Level:    m.Level,
+						IsOnline: isOnline,
+						Rank:     m.Rank,
+					})
+				}
+				sc.mu.RUnlock()
 
-		sc.server.forward(c, sess, world.CmdGuildSync{
-			ConnID:    c.ID,
-			GuildID:   g.ID,
-			GuildName: g.Name,
-		})
-	}()
+				c.Send(&protocol.GuildInfo{
+					GuildID:  uint64(g.ID),
+					Name:     g.Name,
+					Level:    g.Level,
+					MasterID: uint64(g.MasterID),
+					Members:  members,
+				})
+
+				sc.server.forward(c, sess, world.CmdGuildSync{
+					ConnID:    c.ID,
+					GuildID:   g.ID,
+					GuildName: g.Name,
+				})
+			}()
+		},
+	})
 }
 
 func (sc *SocialCoordinator) HandleGuildInvite(c *inet.Conn, sess *session, pkt *protocol.GuildInvite) {
@@ -1108,6 +1157,16 @@ func (sc *SocialCoordinator) HandleGuildInvite(c *inet.Conn, sess *session, pkt 
 				SenderID:   0,
 				SenderName: "System",
 				Message:    "You are not in a guild.",
+			})
+			return
+		}
+
+		if len(g.Members) >= 90 {
+			c.Send(&protocol.ChatBroadcast{
+				Type:       protocol.ChatTypeNotice,
+				SenderID:   0,
+				SenderName: "System",
+				Message:    "Your guild is full (max 90 members).",
 			})
 			return
 		}
@@ -1334,4 +1393,12 @@ func (sc *SocialCoordinator) ListOnlinePlayers() []OnlinePlayerSummary {
 		})
 	}
 	return out
+}
+
+func (sc *SocialCoordinator) UpdatePlayerLevel(charID int64, level int) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	if p, ok := sc.playersByCharID[charID]; ok {
+		p.Level = level
+	}
 }

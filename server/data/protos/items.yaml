@@ -209,6 +209,14 @@
   height: 1
   sell_price: 1000
 
+- vnum: 50300
+  name: Skill Book
+  type: skill_book
+  height: 1
+  stackable: true
+  buy_price: 20000
+  sell_price: 5000
+
 - vnum: 71107
   name: Fruit of Life
   type: potion

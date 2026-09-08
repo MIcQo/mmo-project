@@ -19,13 +19,14 @@ type CharacterSkill struct {
 	SkillVnum  int
 	Level      int
 	Mastery    int
+	BooksRead  int
 	LastReadAt *time.Time
 }
 
 // LoadCharacterSkills loads all learned skills for a character.
 func LoadCharacterSkills(ctx context.Context, pool *pgxpool.Pool, charID int64) ([]CharacterSkill, error) {
 	rows, err := pool.Query(ctx, `
-		SELECT char_id, skill_vnum, level, mastery, last_read_at
+		SELECT char_id, skill_vnum, level, mastery, books_read, last_read_at
 		FROM character_skills
 		WHERE char_id = $1
 		ORDER BY skill_vnum`, charID)
@@ -37,7 +38,7 @@ func LoadCharacterSkills(ctx context.Context, pool *pgxpool.Pool, charID int64) 
 	var skills []CharacterSkill
 	for rows.Next() {
 		var s CharacterSkill
-		if err := rows.Scan(&s.CharID, &s.SkillVnum, &s.Level, &s.Mastery, &s.LastReadAt); err != nil {
+		if err := rows.Scan(&s.CharID, &s.SkillVnum, &s.Level, &s.Mastery, &s.BooksRead, &s.LastReadAt); err != nil {
 			return nil, err
 		}
 		skills = append(skills, s)
@@ -45,14 +46,14 @@ func LoadCharacterSkills(ctx context.Context, pool *pgxpool.Pool, charID int64) 
 	return skills, rows.Err()
 }
 
-// SaveCharacterSkill upserts a character's skill level and mastery.
-func SaveCharacterSkill(ctx context.Context, pool *pgxpool.Pool, charID int64, skillVnum, level, mastery int) error {
+// SaveCharacterSkill upserts a character's skill level, mastery, and books read.
+func SaveCharacterSkill(ctx context.Context, pool *pgxpool.Pool, charID int64, skillVnum, level, mastery, booksRead int) error {
 	_, err := pool.Exec(ctx, `
-		INSERT INTO character_skills (char_id, skill_vnum, level, mastery)
-		VALUES ($1, $2, $3, $4)
+		INSERT INTO character_skills (char_id, skill_vnum, level, mastery, books_read, last_read_at)
+		VALUES ($1, $2, $3, $4, $5, now())
 		ON CONFLICT (char_id, skill_vnum)
-		DO UPDATE SET level = EXCLUDED.level, mastery = EXCLUDED.mastery`,
-		charID, skillVnum, level, mastery)
+		DO UPDATE SET level = EXCLUDED.level, mastery = EXCLUDED.mastery, books_read = EXCLUDED.books_read, last_read_at = EXCLUDED.last_read_at`,
+		charID, skillVnum, level, mastery, booksRead)
 	return err
 }
 

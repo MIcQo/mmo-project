@@ -207,8 +207,8 @@ func (z *Zone) onGMCommand(c CmdGMCommand) {
 			return
 		}
 		hlvl, err := strconv.Atoi(args[0])
-		if err != nil || hlvl < 0 || hlvl > 30 {
-			z.replyGM(c, player, false, "horse level must be 0..30")
+		if err != nil || hlvl < 0 || hlvl > 40 {
+			z.replyGM(c, player, false, "horse level must be 0..40")
 			return
 		}
 		player.horseLevel = hlvl

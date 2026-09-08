@@ -129,6 +129,7 @@ type SaveSkillResult struct {
 	SkillVnum int
 	Level     int
 	Mastery   int
+	BooksRead int
 	Err       error
 }
 
@@ -426,12 +427,12 @@ func (w *Writer) SetCharacterJob(charID int64, connID uint64,
 	}
 }
 
-// SaveSkill saves a character's skill level and mastery.
+// SaveSkill saves a character's skill level, mastery, and books read.
 func (w *Writer) SaveSkill(charID int64, connID uint64,
-	skillVnum, level, mastery int, reply chan<- Result) {
+	skillVnum, level, mastery, booksRead int, reply chan<- Result) {
 
 	j := func(ctx context.Context) {
-		err := db.SaveCharacterSkill(ctx, w.pool, charID, skillVnum, level, mastery)
+		err := db.SaveCharacterSkill(ctx, w.pool, charID, skillVnum, level, mastery, booksRead)
 		if reply != nil {
 			deliver(ctx, reply, SaveSkillResult{
 				ConnID:    connID,
@@ -439,6 +440,7 @@ func (w *Writer) SaveSkill(charID int64, connID uint64,
 				SkillVnum: skillVnum,
 				Level:     level,
 				Mastery:   mastery,
+				BooksRead: booksRead,
 				Err:       err,
 			})
 		}
@@ -453,6 +455,9 @@ func (w *Writer) SaveSkill(charID int64, connID uint64,
 				ConnID:    connID,
 				CharID:    charID,
 				SkillVnum: skillVnum,
+				Level:     level,
+				Mastery:   mastery,
+				BooksRead: booksRead,
 				Err:       ErrOverloaded,
 			})
 		}

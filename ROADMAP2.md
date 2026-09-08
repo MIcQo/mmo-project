@@ -542,7 +542,7 @@ Each row is a shipped system missing a documented rule.
 
 **Acceptance:** a 9th party invite is refused; a member 31 levels away is
 refused; a 91st guild member is refused; a stone drops a skill book, reading it
-advances mastery, and the level survives `kill -9`.
+advances mastery, and the level survives `kill -9`. (All passing in `phase15_test.go`)
 
 ---
 

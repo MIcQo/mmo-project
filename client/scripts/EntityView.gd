@@ -646,7 +646,13 @@ func _build_steed() -> Node3D:
 func _update_steed_visuals() -> void:
 	if _steed_coat_mat == null or _steed_saddle_mat == null:
 		return
-	if horse_level >= 21:
+	if horse_level >= 31:
+		_steed_coat_mat.albedo_color = Color(0.20, 0.05, 0.05)
+		_steed_coat_mat.roughness = 0.4
+		_steed_saddle_mat.albedo_color = Color(0.95, 0.85, 0.30)
+		_steed_saddle_mat.metallic = 0.9
+		_steed_saddle_mat.roughness = 0.2
+	elif horse_level >= 21:
 		_steed_coat_mat.albedo_color = Color(0.12, 0.12, 0.15)
 		_steed_coat_mat.roughness = 0.5
 		_steed_saddle_mat.albedo_color = Color(0.88, 0.75, 0.22)

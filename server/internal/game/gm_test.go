@@ -70,12 +70,12 @@ func TestGMKickAndBan(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	uname := fmt.Sprintf("baduser_%d", time.Now().UnixNano()%100000)
+	uname := fmt.Sprintf("baduser_%d", time.Now().UnixNano()%1_000_000_000)
 	acctID, err := db.CreateAccount(ctx, s.pool, uname, "hash")
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)
 	}
-	charName := fmt.Sprintf("BadChar_%d", time.Now().UnixNano()%100000)
+	charName := fmt.Sprintf("BadChar%d", time.Now().UnixNano()%1_000_000_000)
 	ch, err := db.CreateCharacter(ctx, s.pool, db.NewCharacter{
 		AccountID: acctID,
 		Name:      charName,
@@ -150,7 +150,7 @@ func TestTokenLogin(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	uname := fmt.Sprintf("tokenuser_%d", time.Now().UnixNano()%100000)
+	uname := fmt.Sprintf("tokenuser_%d", time.Now().UnixNano())
 	acctID, err := db.CreateAccount(ctx, s.pool, uname, "hash")
 	if err != nil {
 		t.Fatalf("CreateAccount: %v", err)

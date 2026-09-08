@@ -17,6 +17,8 @@ var (
 	ErrGuildNameTaken   = errors.New("guild name already taken")
 	ErrGuildLevelTooLow = errors.New("level 40 required to create a guild")
 	ErrNotGuildLeader   = errors.New("not the guild leader")
+	ErrGuildFull        = errors.New("guild is full (max 90 members)")
+	ErrGuildLockout     = errors.New("cannot join or create a guild within 7 days of leaving one")
 )
 
 type GuildMember struct {
@@ -55,17 +57,21 @@ func CreateGuild(ctx context.Context, pool *pgxpool.Pool, masterID int64, guildN
 	var level int
 	var gold int64
 	var currentGuildID *int64
+	var guildLeftAt *time.Time
 	err = tx.QueryRow(ctx, `
-		SELECT level, gold, guild_id
+		SELECT level, gold, guild_id, guild_left_at
 		FROM characters
 		WHERE id = $1
-		FOR UPDATE`, masterID).Scan(&level, &gold, &currentGuildID)
+		FOR UPDATE`, masterID).Scan(&level, &gold, &currentGuildID, &guildLeftAt)
 	if err != nil {
 		return nil, fmt.Errorf("lock master %d: %w", masterID, err)
 	}
 
 	if currentGuildID != nil {
 		return nil, ErrAlreadyInGuild
+	}
+	if guildLeftAt != nil && time.Since(*guildLeftAt) < 7*24*time.Hour {
+		return nil, ErrGuildLockout
 	}
 	if level < 40 {
 		return nil, ErrGuildLevelTooLow
@@ -114,13 +120,26 @@ func AddGuildMember(ctx context.Context, pool *pgxpool.Pool, guildID, charID int
 	}
 	defer tx.Rollback(ctx)
 
+	var memberCount int
+	err = tx.QueryRow(ctx, `SELECT count(*) FROM guild_members WHERE guild_id = $1`, guildID).Scan(&memberCount)
+	if err != nil {
+		return fmt.Errorf("count guild members %d: %w", guildID, err)
+	}
+	if memberCount >= 90 {
+		return ErrGuildFull
+	}
+
 	var currentGuildID *int64
-	err = tx.QueryRow(ctx, `SELECT guild_id FROM characters WHERE id = $1 FOR UPDATE`, charID).Scan(&currentGuildID)
+	var guildLeftAt *time.Time
+	err = tx.QueryRow(ctx, `SELECT guild_id, guild_left_at FROM characters WHERE id = $1 FOR UPDATE`, charID).Scan(&currentGuildID, &guildLeftAt)
 	if err != nil {
 		return fmt.Errorf("lock character %d: %w", charID, err)
 	}
 	if currentGuildID != nil {
 		return ErrAlreadyInGuild
+	}
+	if guildLeftAt != nil && time.Since(*guildLeftAt) < 7*24*time.Hour {
+		return ErrGuildLockout
 	}
 
 	if _, err := tx.Exec(ctx, `INSERT INTO guild_members (guild_id, char_id, rank) VALUES ($1, $2, $3)`, guildID, charID, rank); err != nil {
@@ -144,7 +163,7 @@ func RemoveGuildMember(ctx context.Context, pool *pgxpool.Pool, guildID, charID 
 	if _, err := tx.Exec(ctx, `DELETE FROM guild_members WHERE guild_id = $1 AND char_id = $2`, guildID, charID); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE characters SET guild_id = NULL WHERE id = $1 AND guild_id = $2`, charID, guildID); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE characters SET guild_id = NULL, guild_left_at = now() WHERE id = $1 AND guild_id = $2`, charID, guildID); err != nil {
 		return err
 	}
 

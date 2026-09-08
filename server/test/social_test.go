@@ -56,9 +56,12 @@ func TestPhase7SocialAcceptance(t *testing.T) {
 	listB := awaitPopulatedCharList(cB)
 	charIDB := listB.Chars[0].ID
 
-	// Seed level 40 and 500,000 gold for Alice so guild creation succeeds
+	// Seed level 40 and 500,000 gold for Alice so guild creation succeeds; Bob level 20 so party is within 30-level limit
 	if _, err := pool.Exec(ctx, `UPDATE characters SET level = 40, gold = 500000 WHERE id = $1`, charIDA); err != nil {
 		t.Fatalf("seed Alice stats: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE characters SET level = 20 WHERE id = $1`, charIDB); err != nil {
+		t.Fatalf("seed Bob stats: %v", err)
 	}
 
 	// Enter world

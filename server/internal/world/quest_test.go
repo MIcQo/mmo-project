@@ -93,11 +93,19 @@ func TestHorseMountTogglingAndSpeedBonus(t *testing.T) {
 		t.Fatalf("expected unmounted speed %.2f, got %.2f", PlayerMoveSpeed, p.effectiveMoveSpeed())
 	}
 
-	// Beginner Horse (Level 1): mount succeeds with 1.35x speed
+	// Player level < 10: mount attempt fails
 	p.horseLevel = 1
+	p.level = 9
+	z.onMountToggle(CmdMountToggle{ConnID: p.connID})
+	if p.isMounted {
+		t.Fatal("player should not be mounted when level < 10")
+	}
+
+	// Beginner Horse (Level 1, player level 10): mount succeeds with 1.35x speed
+	p.level = 10
 	z.onMountToggle(CmdMountToggle{ConnID: p.connID})
 	if !p.isMounted {
-		t.Fatal("player should be mounted after toggle with horseLevel 1")
+		t.Fatal("player should be mounted after toggle with horseLevel 1 and level 10")
 	}
 	expectedSpeed1 := float32(PlayerMoveSpeed * 1.35)
 	if p.effectiveMoveSpeed() != expectedSpeed1 {

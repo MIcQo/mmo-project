@@ -803,11 +803,13 @@ func (s *Set) validateSkills() error {
 		if sk.Vnum <= 0 {
 			return fmt.Errorf("skill vnum %d must be positive", sk.Vnum)
 		}
-		if sk.ClassID < 0 || sk.ClassID >= ClassCount {
-			return fmt.Errorf("skill %d (%s): invalid class_id %d", sk.Vnum, sk.Name, sk.ClassID)
-		}
-		if sk.TreeID < 1 || sk.TreeID > 2 {
-			return fmt.Errorf("skill %d (%s): tree_id %d must be 1 or 2", sk.Vnum, sk.Name, sk.TreeID)
+		if sk.TreeID != 0 {
+			if sk.ClassID < 0 || sk.ClassID >= ClassCount {
+				return fmt.Errorf("skill %d (%s): invalid class_id %d", sk.Vnum, sk.Name, sk.ClassID)
+			}
+			if sk.TreeID < 1 || sk.TreeID > 2 {
+				return fmt.Errorf("skill %d (%s): tree_id %d must be 1 or 2", sk.Vnum, sk.Name, sk.TreeID)
+			}
 		}
 		if !KnownSkillTypes[sk.Type] {
 			return fmt.Errorf("skill %d (%s): unknown type %q", sk.Vnum, sk.Name, sk.Type)

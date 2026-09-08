@@ -247,13 +247,19 @@ type CmdTradeApply struct {
 	Gold   int64
 }
 
-func (CmdChat) isCmd()               {}
-func (CmdPartySync) isCmd()          {}
-func (CmdGuildSync) isCmd()          {}
-func (CmdOpenPrivateShop) isCmd()    {}
-func (CmdClosePrivateShop) isCmd()   {}
-func (CmdTradeCheckDistance) isCmd() {}
-func (CmdTradeApply) isCmd()         {}
+type CmdCheckGuardianProximity struct {
+	ConnID   uint64
+	Callback func(ok bool, reason string)
+}
+
+func (CmdChat) isCmd()                   {}
+func (CmdPartySync) isCmd()              {}
+func (CmdGuildSync) isCmd()              {}
+func (CmdOpenPrivateShop) isCmd()        {}
+func (CmdClosePrivateShop) isCmd()       {}
+func (CmdTradeCheckDistance) isCmd()     {}
+func (CmdTradeApply) isCmd()             {}
+func (CmdCheckGuardianProximity) isCmd() {}
 
 // Phase 8: PvP & Empires
 type CmdSetPKMode struct {
@@ -707,6 +713,8 @@ func (z *Zone) handleCmd(cmd Cmd) {
 		z.onMountToggle(c)
 	case CmdGMCommand:
 		z.onGMCommand(c)
+	case CmdCheckGuardianProximity:
+		z.onCheckGuardianProximity(c)
 	}
 }
 
@@ -766,6 +774,7 @@ func (z *Zone) onEnter(c CmdEnter) {
 			Vnum:       s.SkillVnum,
 			Level:      s.Level,
 			Mastery:    s.Mastery,
+			BooksRead:  s.BooksRead,
 			LastReadAt: s.LastReadAt,
 		}
 	}
@@ -994,6 +1003,12 @@ func (z *Zone) onLeave(c CmdLeave) {
 	if !ok {
 		return
 	}
+	delete(z.byConn, c.ConnID)
+	e := z.slab.Get(id)
+	if e != nil && e.isPrivateShop {
+		e.conn = nil
+		return
+	}
 	z.removeEntity(id, false)
 }
 
@@ -1035,6 +1050,53 @@ func (z *Zone) recomputeStats(e *Entity) {
 	}
 	if buff, ok := e.activeBuffs["defense"]; ok {
 		e.stats.Defense += buff.Value
+	}
+	// Leadership buff for party members
+	if e.partyID != 0 && e.partyLeaderID != 0 {
+		var leader *Entity
+		if e.charID == e.partyLeaderID {
+			leader = e
+		} else if leaderID, ok := z.byChar[e.partyLeaderID]; ok {
+			leader = z.slab.Get(leaderID)
+		}
+		if leader != nil && (leader == e || dist2D(e.X, e.Y, leader.X, leader.Y) <= float32(GuaranteedVisionRadius)) {
+			if lsk, ok := leader.skills[121]; ok && (lsk.Level >= 5 || lsk.Mastery >= 1) { // 121: Leadership
+				baseBonus := lsk.Level
+				if lsk.Mastery == 1 {
+					baseBonus = 20 + lsk.Level
+				} else if lsk.Mastery >= 2 {
+					baseBonus = 30 + lsk.Level
+				}
+
+				if e == leader {
+					// Reflection to the leader: 5% at lvl 5, 10% at M1, 15% at G1
+					reflectPct := 5
+					if lsk.Mastery == 1 {
+						reflectPct = 10
+					} else if lsk.Mastery >= 2 {
+						reflectPct = 15
+					}
+					// Charisma (123) amplifies reflected bonus
+					if csk, ok := leader.skills[123]; ok && csk.Level > 0 {
+						reflectPct += csk.Level * 2
+					}
+					reflectVal := (baseBonus * reflectPct) / 100
+					if reflectVal < 1 {
+						reflectVal = 1
+					}
+					e.stats.AttackMin += reflectVal
+					e.stats.AttackMax += reflectVal
+				} else {
+					// Member buff amplified by Inspiration (122)
+					memberBonus := baseBonus
+					if isk, ok := e.skills[122]; ok && isk.Level > 0 {
+						memberBonus += (memberBonus * (isk.Level * 5)) / 100
+					}
+					e.stats.AttackMin += memberBonus
+					e.stats.AttackMax += memberBonus
+				}
+			}
+		}
 	}
 	e.MaxHP = e.stats.MaxHP
 	e.maxSP = e.stats.MaxSP
@@ -1816,6 +1878,27 @@ func (z *Zone) onTradeCheckDistance(c CmdTradeCheckDistance) {
 		return
 	}
 	c.Callback(p1.charID, uint32(p1.ID), p1.Name, p1.conn, p2.charID, uint32(p2.ID), p2.Name, p2.conn, true, "")
+}
+
+func (z *Zone) onCheckGuardianProximity(c CmdCheckGuardianProximity) {
+	p := z.playerByConn(c.ConnID)
+	if p == nil || p.HP <= 0 {
+		c.Callback(false, "player not found")
+		return
+	}
+	found := false
+	z.slab.Each(func(e *Entity) {
+		if !found && e.Kind == KindNPC && e.Vnum == 9006 {
+			if dist2D(p.X, p.Y, e.X, e.Y) <= NpcInteractionRange {
+				found = true
+			}
+		}
+	})
+	if !found {
+		c.Callback(false, "You must speak to the Village Guardian to create a guild.")
+		return
+	}
+	c.Callback(true, "")
 }
 
 func (z *Zone) onTradeApply(c CmdTradeApply) {

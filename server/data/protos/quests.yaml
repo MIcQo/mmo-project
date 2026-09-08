@@ -51,7 +51,7 @@
 
 - id: 4
   name: "The Steed Trial"
-  min_level: 3
+  min_level: 25
   start_npc: 9008
   end_npc: 9008
   type: "deliver"

@@ -244,7 +244,7 @@ func TestExpGainedSinceTheLastLevelUpSurvivesAGracefulStop(t *testing.T) {
 	}
 	t.Logf("holding %d exp at level 2, none of it written critically", banked.Exp)
 
-	srv.StopGracefully(25 * time.Second)
+	srv.StopGracefully(35 * time.Second)
 
 	var level int
 	var exp int64

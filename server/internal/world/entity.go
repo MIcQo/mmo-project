@@ -230,6 +230,7 @@ type SkillEntry struct {
 	Vnum       int
 	Level      int
 	Mastery    int
+	BooksRead  int
 	LastReadAt *time.Time
 }
 
@@ -248,15 +249,63 @@ type QuestProgress struct {
 	Progress int
 }
 
+type HorseTier int
+
+const (
+	HorseTierNone      HorseTier = iota
+	HorseTierBeginner            // Levels 1-10: Beginner Horse
+	HorseTierCombat              // Levels 11-20: War Horse
+	HorseTierMilitary            // Levels 21-30: Military Horse
+	HorseTierMightyWar           // Levels 31-40: Mighty War Horse
+)
+
+func GetHorseTier(level int) HorseTier {
+	switch {
+	case level <= 0:
+		return HorseTierNone
+	case level <= 10:
+		return HorseTierBeginner
+	case level <= 20:
+		return HorseTierCombat
+	case level <= 30:
+		return HorseTierMilitary
+	default:
+		return HorseTierMightyWar
+	}
+}
+
+func HorseTierName(level int) string {
+	switch GetHorseTier(level) {
+	case HorseTierBeginner:
+		return "Beginner Horse"
+	case HorseTierCombat:
+		return "War Horse"
+	case HorseTierMilitary:
+		return "Military Horse"
+	case HorseTierMightyWar:
+		return "Mighty War Horse"
+	default:
+		return "None"
+	}
+}
+
 // effectiveMoveSpeed returns the movement speed considering mount bonuses.
 func (e *Entity) effectiveMoveSpeed() float32 {
 	if !e.isMounted || e.horseLevel <= 0 {
 		return PlayerMoveSpeed
 	}
-	if e.horseLevel < 11 {
+	switch GetHorseTier(e.horseLevel) {
+	case HorseTierBeginner:
 		return PlayerMoveSpeed * 1.35
+	case HorseTierCombat:
+		return PlayerMoveSpeed * 1.50
+	case HorseTierMilitary:
+		return PlayerMoveSpeed * 1.60
+	case HorseTierMightyWar:
+		return PlayerMoveSpeed * 1.70
+	default:
+		return PlayerMoveSpeed
 	}
-	return PlayerMoveSpeed * 1.50
 }
 
 func (e *Entity) skillInfos() []protocol.SkillInfo {

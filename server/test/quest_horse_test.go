@@ -118,10 +118,10 @@ func TestPhase9QuestsAndHorsesAcceptance(t *testing.T) {
 		t.Fatalf("expected gold >= 500 after quest 1, got %d", goldUp.Gold)
 	}
 
-	// 5. Prepare character for Steed Trial (Quest 4): Level 3 + 1 Horse Medal (50005)
+	// 5. Prepare character for Steed Trial (Quest 4): Level 25 + 1 Horse Medal (50005)
 	c.Close()
 
-	_, err := pool.Exec(ctx, `UPDATE characters SET level = 3 WHERE id = $1`, charID)
+	_, err := pool.Exec(ctx, `UPDATE characters SET level = 25 WHERE id = $1`, charID)
 	if err != nil {
 		t.Fatalf("update character level: %v", err)
 	}
