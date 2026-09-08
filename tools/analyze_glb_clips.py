@@ -75,7 +75,11 @@ def rig_summary(doc):
 
 def analyze(path):
     doc = gltf_json(path)
-    d = {"file": os.path.basename(path)}
+    # Two-component label: every character's rig is `<slot>/rigged.glb`, so a
+    # basename alone would print the same name for all eight.
+    parent = os.path.basename(os.path.dirname(path))
+    d = {"file": os.path.join(parent, os.path.basename(path)) if parent
+         else os.path.basename(path)}
     d.update(rig_summary(doc))
     d["clips"] = clip_table(doc)
     return d

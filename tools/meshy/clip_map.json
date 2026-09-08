@@ -1,31 +1,33 @@
 {
-  "_comment": "Client clip name -> Meshy animation-library action. `action_id` values are pinned from https://api.meshy.ai/web/public/animations/resources (public, no key); they are not a 1..N range, so they are never guessed. The catalog's negative ids (-1 Running, -2 Walking) are UI defaults and are rejected by POST /openapi/v1/animations with a 400 -- only ids >= 0 work. `target` is the OG duration in seconds the assembler time-scales to; see README.md. `loop` marks a cycle whose root travel must be zeroed so the character animates in place.",
+  "_comment": "Client clip name -> Meshy animation-library action. `action_id` values are pinned from https://api.meshy.ai/web/public/animations/resources (public, no key); they are not a 1..N range, so they are never guessed. The catalog's negative ids (-1 Running, -2 Walking) are UI defaults and are rejected by POST /openapi/v1/animations with a 400 -- only ids >= 0 work.\n\nOnly the originals' role and timing are carried over from Metin2; no curve is reused. Each action was chosen for the role AND for a native duration close to the original's, so the retime below is a nudge rather than a 3x speed-up -- see README.md for how the library's durations were measured without spending a credit.\n\n`target`  the original Metin2 duration in seconds (README.md has the per-class table).\n`native`  keep the library clip's own duration instead of retiming to `target`. Set on idles: an idle loops forever, so its length is pacing rather than contract, and a calm 4s idle beats the same motion crushed into 2.7s. One-shots and locomotion cycles are always retimed -- EntityView._play_once blocks locomotion for a one-shot's whole length, and a run cycle that does not match movement speed slides the feet.\n`loop`    a cycle whose root travel is removed so it animates in place.\n`trim`    [start, end] as fractions of the source, applied before retiming. Some library clips finish the action early and then stand idle; trimming to the active window avoids retiming the dead tail.",
   "clips": [
     {
       "name": "Idle",
       "action_id": 0,
       "action": "Idle",
       "target": 2.7,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "Unarmed_Idle",
       "action_id": 11,
       "action": "Idle 1",
       "target": 2.7,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "Walking_A",
-      "action_id": 30,
-      "action": "Casual Walk",
+      "action_id": 1,
+      "action": "Walking Woman",
       "target": 1.0,
       "loop": true
     },
     {
       "name": "Running_A",
-      "action_id": 15,
-      "action": "Run 3",
+      "action_id": 14,
+      "action": "Run 2",
       "target": 0.7,
       "loop": true
     },
@@ -33,37 +35,37 @@
       "name": "Hit_A",
       "action_id": 178,
       "action": "Hit Reaction",
-      "target": 0.57,
-      "loop": false
+      "target": 0.57
     },
     {
       "name": "Death_A",
       "action_id": 189,
       "action": "Dying Backwards",
-      "target": 2.5,
-      "loop": false,
-      "settle": true
+      "target": 2.5
     },
     {
       "name": "PickUp",
       "action_id": 276,
       "action": "Male Bend Over Pick Up",
       "target": 1.03,
-      "loop": false
+      "trim": [
+        0.0,
+        0.45
+      ]
     },
     {
       "name": "Unarmed_Melee_Attack_Punch_A",
-      "action_id": 198,
-      "action": "Punch Combo",
-      "target": 1.03,
-      "loop": false
+      "action_id": 193,
+      "action": "Left Hook from Guard",
+      "target": 1.03
     },
     {
       "name": "1H_Melee_Idle",
       "action_id": 89,
       "action": "Combat Idel",
       "target": 2.37,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "1H_Melee_Run",
@@ -74,22 +76,22 @@
     },
     {
       "name": "1H_Melee_Attack_Slice_Diagonal",
-      "action_id": 97,
-      "action": "Left Slash",
-      "target": 1.2,
-      "loop": false
+      "action_id": 219,
+      "action": "Right-hand Sword Slash",
+      "target": 1.2
     },
     {
       "name": "Dual_Melee_Idle",
-      "action_id": 12,
-      "action": "Idle 2",
+      "action_id": 138,
+      "action": "Block1",
       "target": 2.37,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "Dual_Melee_Run",
-      "action_id": 16,
-      "action": "Run Fast",
+      "action_id": 532,
+      "action": "Run Fast 4",
       "target": 0.7,
       "loop": true
     },
@@ -97,36 +99,36 @@
       "name": "1H_Melee_Attack_Stab",
       "action_id": 240,
       "action": "Thrust Slash",
-      "target": 1.1,
-      "loop": false
+      "target": 1.7
     },
     {
       "name": "2H_Melee_Idle",
-      "action_id": 85,
-      "action": "Axe Stance",
+      "action_id": 250,
+      "action": "Idle 10",
       "target": 2.7,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "2H_Melee_Run",
-      "action_id": 512,
-      "action": "Male Head-down Charge",
+      "action_id": 530,
+      "action": "Run Fast 3",
       "target": 0.7,
       "loop": true
     },
     {
       "name": "2H_Melee_Attack_Chop",
-      "action_id": 237,
-      "action": "Charged Axe Chop",
-      "target": 1.2,
-      "loop": false
+      "action_id": 128,
+      "action": "Heavy Hammer Swing",
+      "target": 1.2
     },
     {
       "name": "Spellcast_Idle",
-      "action_id": 243,
-      "action": "Idle 3",
+      "action_id": 246,
+      "action": "Idle 6",
       "target": 2.37,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "Spellcast_Run",
@@ -137,17 +139,17 @@
     },
     {
       "name": "Spellcast_Shoot",
-      "action_id": 129,
-      "action": "Mage Soell Cast",
-      "target": 1.2,
-      "loop": false
+      "action_id": 137,
+      "action": "Mage Soell Cast 8",
+      "target": 1.2
     },
     {
       "name": "1H_Ranged_Aiming",
       "action_id": 231,
       "action": "Archery Aim with Lateral Scan",
       "target": 2.37,
-      "loop": true
+      "loop": true,
+      "native": true
     },
     {
       "name": "1H_Ranged_Run",
@@ -158,10 +160,9 @@
     },
     {
       "name": "1H_Ranged_Shoot",
-      "action_id": 224,
-      "action": "Archery Shot",
-      "target": 1.2,
-      "loop": false
+      "action_id": 225,
+      "action": "Archery Shot 1",
+      "target": 1.2
     }
   ]
 }

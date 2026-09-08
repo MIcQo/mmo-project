@@ -140,6 +140,32 @@ def action_span(action):
     return lo, hi
 
 
+def trim(action, window):
+    """Cut the action down to [start, end] as fractions of its own length.
+
+    Several library clips finish the motion in the first half and then stand
+    idle -- `Male Bend Over Pick Up` picks the item up by 45% and spends the
+    rest standing. Retiming that whole thing to a one-second PickUp would run
+    the useful part at a seventh speed; cutting the dead tail first keeps the
+    retime gentle.
+    """
+    lo, hi = action_span(action)
+    span = hi - lo
+    if span <= 0:
+        return
+    a = lo + span * float(window[0])
+    b = lo + span * float(window[1])
+    for fc in fcurves(action):
+        kps = fc.keyframe_points
+        # Walk backwards so removal does not shift the indices still to check,
+        # and keep the keys bracketing the window so the ends stay interpolated.
+        for i in range(len(kps) - 1, -1, -1):
+            x = kps[i].co.x
+            if x < a - 1e-6 or x > b + 1e-6:
+                kps.remove(kps[i])
+        fc.update()
+
+
 def time_scale(action, target_seconds):
     """Rescale the action in time so it lasts exactly target_seconds."""
     lo, hi = action_span(action)
@@ -164,11 +190,18 @@ def deloop_travel(action):
     position, so a travelling loop makes the model slide away from where the
     game thinks it is. Subtracting the straight line from first to last key
     leaves the sway and bob and takes out only the net displacement.
+
+    All three axes are treated the same. `location` here is in the bone's own
+    rest space, not world space -- a bone's local +Y runs along the bone, so
+    for an upright Hips the "horizontal" pair is not a fixed pair of indices.
+    A cycle should not net-translate on any axis, and an axis with no drift is
+    skipped by the guard below, so widening this costs nothing and removes the
+    chance of zeroing the wrong two.
     """
     path = 'pose.bones["%s"].location' % ROOT_BONE
     touched = 0
     for fc in fcurves(action):
-        if fc.data_path != path or fc.array_index not in (0, 1):
+        if fc.data_path != path:
             continue
         kps = fc.keyframe_points
         if len(kps) < 2:
@@ -189,20 +222,21 @@ def deloop_travel(action):
     return touched
 
 
-def scale_root_translation(action, ratio):
-    """Rescale the root bone's location curves for a rig of a different height.
+def scale_translation(action, ratio):
+    """Rescale every bone's location curves for a rig at a different scale.
 
     Bone rotations are proportion-independent, so one set of library clips
-    drives every character. Root *translation* is not: it is in Blender units,
-    so a clip authored on a taller rig lifts a shorter one off the ground.
-    Scaling by the hip-height ratio puts the feet back down.
+    drives every character. Translation is not: a pose-bone `location` is an
+    offset from rest in Blender units, so a clip authored on a rig of another
+    size lifts the target off the ground. This covers two cases at once -- the
+    metre-vs-centimetre unit gap opened by normalise_scale below, and genuine
+    hip-height differences between two characters.
     """
     if abs(ratio - 1.0) < 1e-4:
         return 0
-    path = 'pose.bones["%s"].location' % ROOT_BONE
     touched = 0
     for fc in fcurves(action):
-        if fc.data_path != path:
+        if not fc.data_path.endswith(".location"):
             continue
         for kp in fc.keyframe_points:
             kp.co.y *= ratio
@@ -211,6 +245,28 @@ def scale_root_translation(action, ratio):
         fc.update()
         touched += 1
     return touched
+
+
+def normalise_scale(arm, meshes):
+    """Bake the rig's import scale away so the exported file is in metres.
+
+    Meshy delivers the character with its bones in centimetres and a 0.01
+    scale on the armature object. Godot honours that scale on the Skeleton3D,
+    which means a BoneAttachment3D under it -- how EntityView hangs a weapon
+    off `handslot.r` -- renders the weapon at one percent size. Applying the
+    scale here leaves bone rest positions in metres and the object at unit
+    scale, matching every other character model in the project.
+    """
+    if abs(arm.scale.x - 1.0) < 1e-6:
+        return 1.0
+    factor = arm.scale.x
+    bpy.ops.object.select_all(action="DESELECT")
+    arm.select_set(True)
+    for m in meshes:
+        m.select_set(True)
+    bpy.context.view_layer.objects.active = arm
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    return factor
 
 
 def hip_height(arm):
@@ -275,6 +331,8 @@ def main():
         m.name = "%s_%d_Body" % (args["name"], i) if len(body) > 1 \
             else "%s_Body" % args["name"]
 
+    scale_factor = normalise_scale(arm, body)
+
     # The rigged glb ships a one-frame bind clip; it is not one of ours.
     if arm.animation_data:
         arm.animation_data_clear()
@@ -306,9 +364,14 @@ def main():
             bpy.data.objects.remove(o, do_unlink=True)
 
         patch_paths(action)
-        scale_root_translation(action, ratio)
+        scale_translation(action, ratio)
         before = action_span(action)
-        k = time_scale(action, entry["target"])
+        if entry.get("trim"):
+            trim(action, entry["trim"])
+        if entry.get("native"):
+            k = 1.0
+        else:
+            k = time_scale(action, entry["target"])
         if entry.get("loop"):
             deloop_travel(action)
 
@@ -320,9 +383,16 @@ def main():
         bind_slot(st, action)
         st.mute = False
         made.append(clip)
-        notes.append("%-34s %5.2fs -> %4.2fs (time x%.2f, root x%.2f) %s"
-                     % (clip, (before[1] - before[0]) / FPS, entry["target"],
-                        k, ratio, "loop" if entry.get("loop") else ""))
+        tags = []
+        if entry.get("trim"):
+            tags.append("trim %g-%g" % tuple(entry["trim"]))
+        if entry.get("native"):
+            tags.append("native")
+        if entry.get("loop"):
+            tags.append("loop")
+        notes.append("%-34s %5.2fs -> %5.2fs (time x%.2f, root x%.3g) %s"
+                     % (clip, (before[1] - before[0]) / FPS, (hi - lo) / FPS,
+                        k, ratio, " ".join(tags)))
 
     for tr in ad.nla_tracks:
         tr.mute = False
@@ -350,6 +420,7 @@ def main():
 
     print("ASSEMBLE-OK", args["out"])
     print("  meshes :", [o.name for o in bpy.data.objects if o.type == "MESH"])
+    print("  scale  : baked x%.4g, hips now %.3fm" % (scale_factor, hip_height(arm)))
     print("  clips  :", len(made))
     for n in notes:
         print("  ", n)
